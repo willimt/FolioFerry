@@ -1,0 +1,396 @@
+use super::*;
+use crate::find_input::FindInput;
+use crate::pdf::{
+    graphics::{Graphic, Kind, Picture, Vertex},
+    highlights::TextStyle,
+};
+mod lettering;
+mod tools;
+
+#[derive(Default)]
+pub(in crate::ui) struct MarkupTool {
+    pub(in crate::ui) recovery: Option<super::highlights::draft::Store>,
+    pub(in crate::ui) draft_cleanup_pending: bool,
+    pub(in crate::ui) draft_task: Option<Task<()>>,
+    panel: bool,
+    mode: Option<Kind>,
+    page: usize,
+    stroke: Vec<Vertex>,
+    preview: Option<Graphic>,
+    pub(in crate::ui) text_style: TextStyle,
+    pad: bool,
+    pad_bounds: Rc<Cell<Bounds<Pixels>>>,
+    drawing_pad: bool,
+    sample: Vec<Vec<Vertex>>,
+    template: Option<Template>,
+    images: HashMap<usize, Arc<gpui::Image>>,
+    text_input: Option<Entity<FindInput>>,
+    summary: bool,
+    original_rows: Vec<crate::pdf::graphics::Listing>,
+    scanned: usize,
+    loading: bool,
+    filter: u8,
+    summary_page: usize,
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+struct TemplateData {
+    paths: Vec<Vec<Vertex>>,
+    aspect: f32,
+}
+#[derive(Clone)]
+struct Template {
+    data: TemplateData,
+    picture: Option<Arc<Picture>>,
+    caption: Option<String>,
+}
+const INKS: [[u8; 3]; 4] = [[35, 49, 67], [191, 61, 65], [43, 108, 170], [46, 130, 87]];
+impl Reader {
+    pub(in crate::ui) fn ink_color(&self) -> [u8; 3] {
+        INKS[self.prefs.pen_color.min(3)]
+    }
+}
+impl MarkupTool {
+    pub(in crate::ui) fn close_panel(&mut self) {
+        self.panel = false;
+        self.text_input = None;
+    }
+    pub(in crate::ui) fn cache_image(&mut self, pic: &Arc<Picture>) {
+        self.images
+            .entry(Arc::as_ptr(pic) as usize)
+            .or_insert_with(|| {
+                Arc::new(gpui::Image::from_bytes(ImageFormat::Png, pic.png.clone()))
+            });
+    }
+}
+
+impl Reader {
+    pub(super) fn stop_drawing(&mut self) {
+        if self.markup_hint().is_some_and(|hint| hint == self.message) {
+            self.message.clear();
+        }
+        self.markup.mode = None;
+        self.markup.preview = None;
+        self.markup.stroke.clear();
+        self.markup.drawing_pad = false;
+    }
+    pub(super) fn toggle_markup(&mut self, cx: &mut Context<Self>) {
+        if self.count == 0 {
+            return;
+        }
+        self.markup.panel = !self.markup.panel;
+        self.stop_drawing();
+        self.notes.placing = false;
+        cx.notify();
+    }
+    pub(super) fn markup_hint(&self) -> Option<&'static str> {
+        self.markup.mode.map(|k| match k {
+            Kind::Ink => "画笔 · 按住拖动，Esc 结束",
+            Kind::Signature | Kind::Stamp | Kind::Text => "单击放置，或拖动调整大小 · Esc 取消",
+            _ => "拖动绘制图形 · Esc 结束",
+        })
+    }
+    pub(super) fn markup_key(
+        &mut self,
+        event: &KeyDownEvent,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if event.keystroke.key == "escape" && (self.markup.mode.is_some() || self.markup.panel) {
+            self.markup.panel = false;
+            self.stop_drawing();
+            self.markup.text_input = None;
+            self.markup.drawing_pad = false;
+            w.focus(&self.focus);
+            cx.stop_propagation();
+            cx.notify();
+            return true;
+        }
+        self.markup.panel
+            && self
+                .markup
+                .text_input
+                .as_ref()
+                .is_some_and(|i| i.focus_handle(cx).is_focused(w))
+    }
+    fn select_draw(&mut self, kind: Kind, w: &mut Window, cx: &mut Context<Self>) {
+        if self.saving_annotations() || !self.can_annotate {
+            return;
+        }
+        if !self.apply_note_draft(cx) {
+            return;
+        }
+        self.cancel_page_interaction();
+        self.selection = Default::default();
+        self.markup.mode = Some(kind);
+        self.markup.panel = false;
+        self.markup.pad = false;
+        self.markup.text_input = None;
+        self.message = self.markup_hint().unwrap_or_default().to_owned();
+        w.focus(&self.focus);
+        cx.notify();
+    }
+    pub(super) fn markup_down(
+        &mut self,
+        e: &MouseDownEvent,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.markup.mode.is_none() || self.saving_annotations() {
+            return false;
+        }
+        if let Some(pos) = self.text_point(e.position, false) {
+            self.markup.page = pos.page;
+            self.markup.stroke = vec![[pos.x as f32, pos.y as f32]];
+            self.markup.preview = self.shape_graphic(*self.markup.stroke.last().unwrap());
+            w.focus(&self.focus);
+            cx.notify();
+        }
+        cx.stop_propagation();
+        true
+    }
+    fn pad_vertex(&self, pos: Point<Pixels>) -> Vertex {
+        let b = self.markup.pad_bounds.get();
+        [
+            (f32::from(pos.x - b.left()) / f32::from(b.size.width).max(1.)).clamp(0., 1.),
+            (f32::from(pos.y - b.top()) / f32::from(b.size.height).max(1.)).clamp(0., 1.),
+        ]
+    }
+    pub(super) fn markup_move(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) -> bool {
+        if self.markup.drawing_pad {
+            let pt = self.pad_vertex(pos);
+            if let Some(path) = self.markup.sample.last_mut() {
+                if path.len() < 8192 && path.last() != Some(&pt) {
+                    path.push(pt);
+                }
+            }
+            cx.notify();
+            return true;
+        }
+        if self.markup.stroke.is_empty() {
+            return false;
+        }
+        if let Some(p) = self
+            .text_point(pos, true)
+            .filter(|p| p.page == self.markup.page)
+        {
+            let pt = [p.x as f32, p.y as f32];
+            if self.markup.mode == Some(Kind::Ink)
+                && self.markup.stroke.len() < 16_384
+                && self.markup.stroke.last() != Some(&pt)
+            {
+                self.markup.stroke.push(pt);
+            }
+            self.markup.preview = self.shape_graphic(pt);
+            cx.notify();
+        }
+        true
+    }
+    pub(super) fn markup_up(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) -> bool {
+        if !self.markup_move(pos, cx) {
+            return false;
+        }
+        if self.markup.drawing_pad {
+            self.markup.drawing_pad = false;
+            return true;
+        }
+        if let Some(graphic) = self.markup.preview.take() {
+            if matches!(graphic.kind, Kind::Signature | Kind::Stamp | Kind::Text) {
+                self.stop_drawing();
+            }
+            self.annotations.add_graphic(graphic);
+            self.notify_annotation_change(cx);
+        }
+        self.markup.stroke.clear();
+        cx.notify();
+        true
+    }
+    fn shape_graphic(&self, end: Vertex) -> Option<Graphic> {
+        let mode = self.markup.mode?;
+        let page = self.markup.page;
+        let &(pw, ph) = self.sizes.get(page)?;
+        let (pw, ph) = (pw as f32, ph as f32);
+        let &[ax, ay] = self.markup.stroke.first()?;
+        let [bx, by] = end;
+        let color = self.ink_color();
+        let mut image = None;
+        let mut caption = None;
+        let paths = match mode {
+            Kind::Ink => {
+                if self.markup.stroke.len() < 2 {
+                    return None;
+                }
+                vec![self.markup.stroke.clone()]
+            }
+            Kind::Rectangle => vec![vec![[ax, ay], [bx, ay], [bx, by], [ax, by], [ax, ay]]],
+            Kind::Ellipse => {
+                let mut path = Vec::new();
+                for n in 0..=60 {
+                    let a = std::f32::consts::TAU * n as f32 / 60.;
+                    path.push([
+                        (ax + bx + (bx - ax) * a.cos()) / 2.,
+                        (ay + by + (by - ay) * a.sin()) / 2.,
+                    ]);
+                }
+                vec![path]
+            }
+            Kind::Arrow => {
+                let dx = (bx - ax) * pw;
+                let dy = (by - ay) * ph;
+                let length = dx.hypot(dy);
+                if length < 1. {
+                    return None;
+                }
+                let ux = dx / length;
+                let uy = dy / length;
+                let head = 9.0f32.min(length * 0.35);
+                let side = |s: f32| {
+                    [
+                        (bx - (ux + s * uy * 0.55) * head / pw).clamp(0., 1.),
+                        (by - (uy - s * ux * 0.55) * head / ph).clamp(0., 1.),
+                    ]
+                };
+                vec![vec![[ax, ay], end], vec![side(1.), end, side(-1.)]]
+            }
+            Kind::Signature | Kind::Stamp | Kind::Text => {
+                let template = self.markup.template.as_ref()?;
+                let asp = template.data.aspect;
+                let extent = if ((bx - ax) * pw).abs().max(((by - ay) * ph).abs()) < 4. {
+                    125.
+                } else {
+                    ((bx - ax) * pw).abs().max(((by - ay) * ph).abs() * asp)
+                };
+                let width = extent.clamp(1., pw.min(ph * asp).max(1.));
+                let height = width / asp;
+                let w = (width / pw).min(1.);
+                let h = (height / ph).min(1.);
+                let x = ax.min(bx).min(1. - w);
+                let y = ay.min(by).min(1. - h);
+                image = template.picture.clone();
+                caption = template.caption.clone();
+                template
+                    .data
+                    .paths
+                    .iter()
+                    .map(|p| {
+                        p.iter()
+                            .map(|v| [(x + v[0] * w).clamp(0., 1.), (y + v[1] * h).clamp(0., 1.)])
+                            .collect()
+                    })
+                    .collect()
+            }
+        };
+        Some(Graphic {
+            page,
+            kind: mode,
+            color,
+            weight: if self.prefs.thick_pen { 2.8 } else { 1.4 },
+            paths,
+            image,
+            caption,
+        })
+    }
+    pub(super) fn markup_sheet(
+        &self,
+        mut sheet: Stateful<Div>,
+        page: usize,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        if self.markup.mode.is_some() {
+            sheet = sheet.cursor(CursorStyle::Crosshair);
+        }
+        let slot = self.layout.sheets[page];
+        for g in self
+            .annotations
+            .graphics_on_page(page)
+            .chain(self.markup.preview.iter())
+            .filter(|g| g.page == page && g.image.is_some())
+        {
+            let picture = g.image.as_ref().unwrap();
+            let Some(img) = self.markup.images.get(&(Arc::as_ptr(picture) as usize)) else {
+                continue;
+            };
+            let corners = &g.paths[0];
+            let a = corners[0];
+            let b = corners[1];
+            sheet = sheet.child(
+                gpui::img(img.clone())
+                    .absolute()
+                    .left(px(a[0] * slot.width))
+                    .top(px(a[1] * slot.height))
+                    .w(px((b[0] - a[0]) * slot.width))
+                    .h(px((b[1] - a[1]) * slot.height)),
+            );
+        }
+        if self.annotations.graphics_on_page(page).next().is_some()
+            || self.markup.preview.as_ref().is_some_and(|g| g.page == page)
+        {
+            let reader = cx.entity();
+            sheet = sheet.child(
+                canvas(
+                    |_, _, _| (),
+                    move |b, _, w, cx| {
+                        let r = reader.read(cx);
+                        let scale = f32::from(b.size.width) / r.sizes[page].0 as f32;
+                        for g in r
+                            .annotations
+                            .graphics_on_page(page)
+                            .chain(r.markup.preview.iter())
+                            .filter(|g| g.page == page && g.image.is_none())
+                        {
+                            paint_paths(
+                                &g.paths,
+                                b,
+                                g.color,
+                                g.weight * scale,
+                                g.kind == Kind::Text,
+                                w,
+                            );
+                        }
+                    },
+                )
+                .absolute()
+                .inset_0()
+                .size_full(),
+            );
+        }
+        sheet
+    }
+}
+fn paint_paths(
+    strokes: &[Vec<Vertex>],
+    b: Bounds<Pixels>,
+    color: [u8; 3],
+    weight: f32,
+    fill: bool,
+    w: &mut Window,
+) {
+    let mut builder = if fill {
+        PathBuilder::fill()
+    } else {
+        PathBuilder::stroke(px(weight.max(0.5)))
+    };
+    for stroke in strokes {
+        if stroke.len() < 2 {
+            continue;
+        }
+        for (i, v) in stroke.iter().enumerate() {
+            let p = point(
+                b.left() + b.size.width * v[0],
+                b.top() + b.size.height * v[1],
+            );
+            if i == 0 {
+                builder.move_to(p)
+            } else {
+                builder.line_to(p)
+            }
+        }
+        if fill {
+            builder.close();
+        }
+    }
+    if let Ok(path) = builder.build() {
+        let [r, g, bl] = color;
+        w.paint_path(path, rgba(u32::from_be_bytes([r, g, bl, 255])));
+    }
+}

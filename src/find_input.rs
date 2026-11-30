@@ -1,0 +1,541 @@
+use gpui::{prelude::*, *};
+use std::ops::Range;
+mod multiline;
+use multiline::Multiline;
+
+pub(crate) struct QueryChanged;
+
+pub(crate) struct FindInput {
+    hint: &'static str,
+    focus: FocusHandle,
+    text: String,
+    anchor: usize,
+    caret: usize,
+    marked: Option<Range<usize>>,
+    line: Option<ShapedLine>,
+    origin: Point<Pixels>,
+    scroll_x: Pixels,
+    dragging: bool,
+    multiline: Option<Multiline>,
+    secret: bool,
+}
+
+fn utf8_index(text: &str, units: usize) -> usize {
+    let mut count = 0;
+    for (index, ch) in text.char_indices() {
+        if count + ch.len_utf16() > units {
+            return index;
+        }
+        count += ch.len_utf16();
+    }
+    text.len()
+}
+
+fn byte_range(text: &str, units: Range<usize>) -> Range<usize> {
+    utf8_index(text, units.start)..utf8_index(text, units.end.max(units.start))
+}
+
+impl EventEmitter<QueryChanged> for FindInput {}
+
+impl Focusable for FindInput {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl FindInput {
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        Self {
+            hint: "查找文档中的文字",
+            focus: cx.focus_handle(),
+            text: String::new(),
+            caret: 0,
+            anchor: 0,
+            marked: None,
+            line: None,
+            origin: Point::default(),
+            scroll_x: px(0.),
+            dragging: false,
+            multiline: None,
+            secret: false,
+        }
+    }
+
+    pub fn with_hint(hint: &'static str, cx: &mut Context<Self>) -> Self {
+        Self {
+            hint,
+            ..Self::new(cx)
+        }
+    }
+
+    pub fn note(text: String, cx: &mut Context<Self>) -> Self {
+        let mut input = Self::new(cx);
+        input.caret = text.len();
+        input.anchor = input.caret;
+        input.text = text;
+        let mut layout = Multiline::default();
+        layout.follow_caret = true;
+        input.multiline = Some(layout);
+        input
+    }
+
+    pub fn value(&self) -> &str {
+        &self.text
+    }
+
+    pub(crate) fn field(
+        value: String,
+        hint: &'static str,
+        secret: bool,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut s = Self::with_hint(hint, cx);
+        s.caret = value.len();
+        s.anchor = s.caret;
+        s.text = value;
+        s.secret = secret;
+        s
+    }
+
+    fn shaped_index(&self, byte: usize) -> usize {
+        if self.secret {
+            self.text[..byte].chars().count() * '•'.len_utf8()
+        } else {
+            byte
+        }
+    }
+
+    pub fn is_composing(&self) -> bool {
+        self.marked.is_some()
+    }
+
+    pub fn finish_composition(&mut self, cx: &mut Context<Self>) {
+        if self.marked.take().is_some() {
+            cx.emit(QueryChanged);
+            cx.notify();
+        }
+    }
+
+    pub fn select_all(&mut self, cx: &mut Context<Self>) {
+        self.anchor = 0;
+        self.caret = self.text.len();
+        cx.notify();
+    }
+
+    pub fn clear(&mut self, cx: &mut Context<Self>) {
+        self.marked = None;
+        self.select_all(cx);
+        self.replace(None, "", false, None, cx);
+    }
+
+    fn selection(&self) -> Range<usize> {
+        self.anchor.min(self.caret)..self.anchor.max(self.caret)
+    }
+
+    fn utf16_range(&self, bytes: Range<usize>) -> Range<usize> {
+        self.text[..bytes.start].encode_utf16().count()
+            ..self.text[..bytes.end].encode_utf16().count()
+    }
+
+    fn replace(
+        &mut self,
+        range: Option<Range<usize>>,
+        value: &str,
+        composing: bool,
+        ime_selection: Option<Range<usize>>,
+        cx: &mut Context<Self>,
+    ) {
+        let range = range
+            .map(|r| byte_range(&self.text, r))
+            .or_else(|| self.marked.clone())
+            .unwrap_or_else(|| self.selection());
+        let value = if self.multiline.is_some() {
+            value.replace("\r\n", "\n").replace('\r', "\n")
+        } else {
+            value.replace(['\r', '\n', '\t'], " ")
+        };
+        let start = range.start;
+        self.text.replace_range(range, &value);
+        self.marked = (composing && !value.is_empty()).then_some(start..start + value.len());
+        let next = ime_selection
+            .map(|r| byte_range(&value, r))
+            .unwrap_or(value.len()..value.len());
+        self.anchor = start + next.start;
+        self.caret = start + next.end;
+        if let Some(layout) = &mut self.multiline {
+            layout.follow_caret = true;
+        }
+        if self.marked.is_none() || self.multiline.is_some() {
+            cx.emit(QueryChanged);
+        }
+        cx.notify();
+    }
+
+    fn index_at(&self, pos: Point<Pixels>) -> usize {
+        if let Some(layout) = &self.multiline {
+            return self
+                .text
+                .floor_char_boundary(layout.hit(pos).min(self.text.len()));
+        }
+        self.line.as_ref().map_or(0, |line| {
+            let shown = line.closest_index_for_x(pos.x - self.origin.x);
+            if self.secret {
+                return self
+                    .text
+                    .char_indices()
+                    .nth(shown / '•'.len_utf8())
+                    .map_or(self.text.len(), |(i, _)| i);
+            }
+            let byte = shown.min(self.text.len());
+            self.text.floor_char_boundary(byte)
+        })
+    }
+
+    fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_composing() {
+            return;
+        }
+        let key = &event.keystroke;
+        let modifiers = key.modifiers;
+        if modifiers.alt || modifiers.platform {
+            return;
+        }
+        let range = self.selection();
+        let previous = || {
+            self.text[..self.caret]
+                .char_indices()
+                .next_back()
+                .map_or(0, |p| p.0)
+        };
+        let next = || {
+            self.caret
+                + self.text[self.caret..]
+                    .chars()
+                    .next()
+                    .map_or(0, char::len_utf8)
+        };
+        match (modifiers.control, key.key.as_str()) {
+            (true, "a") => self.select_all(cx),
+            (true, "v") => {
+                if let Some(value) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                    self.replace(None, &value, false, None, cx);
+                }
+            }
+            (true, "c" | "x") => {
+                if !self.secret && !range.is_empty() {
+                    cx.write_to_clipboard(ClipboardItem::new_string(self.text[range].to_owned()));
+                    if key.key == "x" {
+                        self.replace(None, "", false, None, cx);
+                    }
+                }
+            }
+            (false, "enter") if self.multiline.is_some() => {
+                self.replace(None, "\n", false, None, cx)
+            }
+            (false, "up" | "down" | "home" | "end") if self.multiline.is_some() => {
+                let layout = self.multiline.as_ref().unwrap();
+                let mut pos = layout.position(self.caret);
+                match key.key.as_str() {
+                    "up" => pos.y -= multiline::line_height(),
+                    "down" => pos.y += multiline::line_height(),
+                    "home" => pos.x = layout.origin.x,
+                    _ => pos.x = layout.origin.x + layout.width,
+                }
+                self.caret = self.index_at(pos);
+                if !modifiers.shift {
+                    self.anchor = self.caret;
+                }
+            }
+            (true, "home" | "end") if self.multiline.is_some() => {
+                self.caret = if key.key == "home" {
+                    0
+                } else {
+                    self.text.len()
+                };
+                if !modifiers.shift {
+                    self.anchor = self.caret;
+                }
+            }
+            (false, "left" | "right" | "home" | "end") => {
+                self.caret = match key.key.as_str() {
+                    "home" => 0,
+                    "end" => self.text.len(),
+                    "left" if !modifiers.shift && !range.is_empty() => range.start,
+                    "right" if !modifiers.shift && !range.is_empty() => range.end,
+                    "left" => previous(),
+                    _ => next(),
+                };
+                if !modifiers.shift {
+                    self.anchor = self.caret;
+                }
+            }
+            (false, "delete" | "backspace") => {
+                if range.is_empty() {
+                    self.anchor = if key.key == "backspace" {
+                        previous()
+                    } else {
+                        next()
+                    };
+                }
+                self.replace(None, "", false, None, cx);
+            }
+            _ => return,
+        }
+        window.prevent_default();
+        cx.stop_propagation();
+        if let Some(layout) = &mut self.multiline {
+            layout.follow_caret = true;
+        }
+        cx.notify();
+    }
+}
+
+impl EntityInputHandler for FindInput {
+    fn text_for_range(
+        &mut self,
+        range: Range<usize>,
+        actual: &mut Option<Range<usize>>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<String> {
+        let bytes = byte_range(&self.text, range);
+        *actual = Some(self.utf16_range(bytes.clone()));
+        Some(self.text[bytes].to_owned())
+    }
+    fn selected_text_range(
+        &mut self,
+        _: bool,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        Some(UTF16Selection {
+            range: self.utf16_range(self.selection()),
+            reversed: self.caret < self.anchor,
+        })
+    }
+    fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
+        self.marked.clone().map(|r| self.utf16_range(r))
+    }
+    fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.finish_composition(cx);
+    }
+    fn replace_text_in_range(
+        &mut self,
+        range: Option<Range<usize>>,
+        value: &str,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.replace(range, value, false, None, cx);
+    }
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        range: Option<Range<usize>>,
+        value: &str,
+        selection: Option<Range<usize>>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.replace(range, value, true, selection, cx);
+    }
+    fn bounds_for_range(
+        &mut self,
+        range: Range<usize>,
+        bounds: Bounds<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        let bytes = byte_range(&self.text, range);
+        if let Some(layout) = &self.multiline {
+            let a = layout.position(bytes.start);
+            let b = layout.position(bytes.end);
+            let end = if a.y == b.y {
+                b.x + px(1.)
+            } else {
+                bounds.right()
+            };
+            return Some(Bounds::from_corners(
+                a,
+                point(end, a.y + multiline::line_height()),
+            ));
+        }
+        let line = self.line.as_ref()?;
+        Some(Bounds::from_corners(
+            point(
+                self.origin.x + line.x_for_index(self.shaped_index(bytes.start)),
+                bounds.top(),
+            ),
+            point(
+                self.origin.x + line.x_for_index(self.shaped_index(bytes.end)) + px(1.),
+                bounds.bottom(),
+            ),
+        ))
+    }
+    fn character_index_for_point(
+        &mut self,
+        pos: Point<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<usize> {
+        let i = self.index_at(pos);
+        Some(self.text[..i].encode_utf16().count())
+    }
+}
+
+impl Render for FindInput {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let input = cx.entity();
+        div()
+            .id(if self.multiline.is_some() {
+                "note-input"
+            } else {
+                "query-input"
+            })
+            .w_full()
+            .min_w_0()
+            .when(self.multiline.is_some(), |d| d.h_full())
+            .when(self.multiline.is_none(), |d| d.h(px(26.)))
+            .overflow_hidden()
+            .track_focus(&self.focus)
+            .cursor(CursorStyle::IBeam)
+            .on_key_down(cx.listener(Self::key))
+            .when(self.multiline.is_some(), |d| {
+                d.on_scroll_wheel(cx.listener(|s, e: &ScrollWheelEvent, _, cx| {
+                    if let Some(layout) = &mut s.multiline {
+                        layout.pan(e.delta.pixel_delta(multiline::line_height()).y);
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                }))
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|s, e: &MouseDownEvent, w, cx| {
+                    w.focus(&s.focus);
+                    s.dragging = true;
+                    s.caret = s.index_at(e.position);
+                    if !e.modifiers.shift {
+                        s.anchor = s.caret;
+                    }
+                    cx.notify();
+                }),
+            )
+            .on_mouse_move(cx.listener(|s, e: &MouseMoveEvent, _, cx| {
+                if s.dragging {
+                    s.caret = s.index_at(e.position);
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|s, _, _, _| s.dragging = false),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|s, _, _, _| s.dragging = false),
+            )
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, (), window, cx| {
+                        let focus = input.read(cx).focus.clone();
+                        window.handle_input(
+                            &focus,
+                            ElementInputHandler::new(bounds, input.clone()),
+                            cx,
+                        );
+                        input.update(cx, |s, cx| {
+                            if s.multiline.is_some() {
+                                s.paint_multiline(bounds, window, cx);
+                                return;
+                            }
+                            let style = window.text_style();
+                            let empty = s.text.is_empty();
+                            let label: SharedString = if empty {
+                                s.hint.into()
+                            } else if s.secret {
+                                "•".repeat(s.text.chars().count()).into()
+                            } else {
+                                s.text.clone().into()
+                            };
+                            let run = TextRun {
+                                len: label.len(),
+                                font: style.font(),
+                                color: if empty {
+                                    style.color.opacity(0.62)
+                                } else {
+                                    style.color
+                                },
+                                background_color: None,
+                                underline: None,
+                                strikethrough: None,
+                            };
+                            let font_size = style.font_size.to_pixels(window.rem_size());
+                            let line =
+                                window
+                                    .text_system()
+                                    .shape_line(label, font_size, &[run], None);
+                            let caret_x = line.x_for_index(s.shaped_index(s.caret));
+                            let width = (bounds.size.width - px(3.)).max(px(1.));
+                            s.scroll_x = s.scroll_x.min(caret_x).max(caret_x - width).max(px(0.));
+                            let origin = point(bounds.left() - s.scroll_x, bounds.top());
+                            let x_at = |i| origin.x + line.x_for_index(s.shaped_index(i));
+                            let draw_range = |r: Range<usize>, top, bottom| {
+                                Bounds::from_corners(
+                                    point(x_at(r.start), top),
+                                    point(x_at(r.end), bottom),
+                                )
+                            };
+                            if focus.is_focused(window) {
+                                let selection = s.selection();
+                                if !selection.is_empty() {
+                                    window.paint_quad(fill(
+                                        draw_range(
+                                            selection,
+                                            bounds.top() + px(2.),
+                                            bounds.bottom() - px(2.),
+                                        ),
+                                        style.color.opacity(0.19),
+                                    ));
+                                }
+                            }
+                            let _ = line.paint(origin, bounds.size.height, window, cx);
+                            if let Some(marked) = &s.marked {
+                                window.paint_quad(fill(
+                                    draw_range(
+                                        marked.clone(),
+                                        bounds.bottom() - px(3.),
+                                        bounds.bottom() - px(2.),
+                                    ),
+                                    style.color,
+                                ));
+                            }
+                            if focus.is_focused(window) && s.selection().is_empty() {
+                                window.paint_quad(fill(
+                                    Bounds::new(
+                                        point(x_at(s.caret), bounds.top() + px(4.)),
+                                        size(px(1.), (bounds.size.height - px(8.)).max(px(1.))),
+                                    ),
+                                    style.color,
+                                ));
+                            }
+                            s.origin = origin;
+                            s.line = Some(line);
+                        });
+                    },
+                )
+                .size_full(),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::byte_range;
+    #[test]
+    fn windows_composition_offsets_are_relative_to_the_replacement() {
+        assert_eq!(byte_range("河🌊川", 1..3), 3..7);
+        assert_eq!(byte_range("河🌊川", 1..2), 3..3);
+        assert_eq!(byte_range("河🌊川", 4..20), 10..10);
+    }
+}

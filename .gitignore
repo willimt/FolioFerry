@@ -1,0 +1,4 @@
+/.build/
+/target/
+/vendor/pdfium/
+/dist/

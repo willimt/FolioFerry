@@ -1,0 +1,601 @@
+use super::*;
+use crate::{
+    find_input::{FindInput, QueryChanged},
+    pdf::{
+        SearchRect,
+        notes::{EmbeddedNote, MAX_NOTE_UNITS, Note},
+        selection::TextPoint,
+    },
+};
+
+#[derive(Default)]
+pub(super) struct NoteTool {
+    pub(super) placing: bool,
+    card: Option<NoteCard>,
+}
+
+enum NoteCard {
+    Draft(Draft),
+    Embedded {
+        page: usize,
+        rect: SearchRect,
+        text: String,
+    },
+}
+
+enum DraftOrigin {
+    Local { id: Option<u64>, x: f32, y: f32 },
+    Embedded { index: usize, original: String },
+}
+
+struct Draft {
+    origin: DraftOrigin,
+    page: usize,
+    initial: String,
+    input: Entity<FindInput>,
+    dirty: bool,
+    error: Option<String>,
+    _subscription: Subscription,
+}
+
+impl Reader {
+    pub(in crate::ui) fn recovery_note(
+        &self,
+        cx: &App,
+    ) -> Option<super::highlights::draft::Pending> {
+        use super::highlights::draft::Pending;
+        let NoteCard::Draft(d) = self.notes.card.as_ref()? else {
+            return None;
+        };
+        let text = d.input.read(cx).value();
+        if text.trim().is_empty()
+            || text == d.initial
+            || text.contains('\0')
+            || text.encode_utf16().count() > MAX_NOTE_UNITS
+        {
+            return None;
+        }
+        Some(match &d.origin {
+            DraftOrigin::Local { id, x, y } => Pending::Local(
+                *id,
+                Note {
+                    page: d.page,
+                    x: *x,
+                    y: *y,
+                    text: text.into(),
+                },
+            ),
+            DraftOrigin::Embedded { index, original } => {
+                Pending::Embedded(d.page, *index, original.clone(), text.into())
+            }
+        })
+    }
+    pub(super) fn restore_tab_focus(&self, window: &mut Window, cx: &App) {
+        if let Some(prompt) = &self.unlock {
+            prompt.focus(window, cx);
+            return;
+        }
+        if let Some(NoteCard::Draft(draft)) = &self.notes.card {
+            window.focus(&draft.input.focus_handle(cx));
+        } else {
+            window.focus(&self.focus);
+        }
+    }
+
+    pub(super) fn prepare_note_history(&mut self, cx: &mut Context<Self>) -> bool {
+        if let Some(NoteCard::Draft(d)) = &mut self.notes.card
+            && d.dirty
+        {
+            d.error = Some("请先应用或取消当前便签。".into());
+            cx.notify();
+            return false;
+        }
+        if self.notes.card.is_some() || self.notes.placing {
+            self.notes = Default::default();
+            cx.notify();
+        }
+        true
+    }
+    pub(super) fn note_draft_dirty(&self) -> bool {
+        matches!(&self.notes.card, Some(NoteCard::Draft(d)) if d.dirty)
+    }
+
+    fn discard_note_card(&mut self, cx: &mut Context<Self>) {
+        self.notes = NoteTool::default();
+        self.queue_draft(cx);
+        cx.emit(TabRequest::AnnotationsChanged(self.annotations_dirty()));
+        cx.notify();
+    }
+
+    fn keep_draft(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        if let Some(NoteCard::Draft(d)) = &mut self.notes.card
+            && d.dirty
+        {
+            d.error = Some("请先应用或取消当前便签。".into());
+            w.focus(&d.input.focus_handle(cx));
+            cx.notify();
+            return true;
+        }
+        false
+    }
+
+    pub(super) fn toggle_note_tool(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.count == 0 || self.saving_annotations() || self.keep_draft(w, cx) {
+            return;
+        }
+        if !self.can_annotate {
+            self.message = "此 PDF 的权限限制了添加便签。".into();
+            cx.notify();
+            return;
+        }
+        self.stop_drawing();
+        self.markup.close_panel();
+        self.cancel_page_interaction();
+        self.selection = Default::default();
+        self.notes.card = None;
+        self.notes.placing = !self.notes.placing;
+        self.recent_open = false;
+        w.focus(&self.focus);
+        cx.notify();
+    }
+
+    pub(super) fn place_note(&mut self, p: TextPoint, w: &mut Window, cx: &mut Context<Self>) {
+        self.edit_note(
+            p.page,
+            DraftOrigin::Local {
+                id: None,
+                x: p.x as f32,
+                y: p.y as f32,
+            },
+            String::new(),
+            w,
+            cx,
+        );
+    }
+
+    fn edit_note(
+        &mut self,
+        page: usize,
+        origin: DraftOrigin,
+        initial: String,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.saving_annotations() || self.keep_draft(w, cx) {
+            return;
+        }
+        self.cancel_page_interaction();
+        self.notes.placing = false;
+        let input = cx.new(|cx| FindInput::note(initial.clone(), cx));
+        let subscription = cx.subscribe(&input, |r, input, _: &QueryChanged, cx| {
+            if let Some(NoteCard::Draft(draft)) = &mut r.notes.card {
+                let changed = input.read(cx).value() != draft.initial;
+                let update = draft.dirty != changed;
+                draft.dirty = changed;
+                draft.error = None;
+                r.queue_draft(cx);
+                if update {
+                    cx.emit(TabRequest::AnnotationsChanged(r.annotations_dirty()));
+                }
+                cx.notify();
+            }
+        });
+        w.focus(&input.focus_handle(cx));
+        self.notes.card = Some(NoteCard::Draft(Draft {
+            origin,
+            page,
+            initial,
+            input,
+            dirty: false,
+            error: None,
+            _subscription: subscription,
+        }));
+        cx.notify();
+    }
+
+    fn show_embedded(
+        &mut self,
+        page: usize,
+        note: EmbeddedNote,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.keep_draft(w, cx) {
+            return;
+        }
+        if note.editable {
+            let text = self
+                .annotations
+                .embedded_text(page, note.index)
+                .unwrap_or(&note.text)
+                .to_owned();
+            self.edit_note(
+                page,
+                DraftOrigin::Embedded {
+                    index: note.index,
+                    original: note.text,
+                },
+                text,
+                w,
+                cx,
+            );
+        } else {
+            self.cancel_page_interaction();
+            self.notes.placing = false;
+            self.notes.card = Some(NoteCard::Embedded {
+                page,
+                rect: note.rect,
+                text: note.text,
+            });
+            w.focus(&self.focus);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn apply_note_draft(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(NoteCard::Draft(d)) = &mut self.notes.card else {
+            return true;
+        };
+        let text = d.input.read(cx).value();
+        // Empty new cards can be ignored when saving unrelated annotations.
+        if text == d.initial {
+            self.discard_note_card(cx);
+            return true;
+        }
+        d.error = if text.trim().is_empty() {
+            Some("请输入便签内容。".into())
+        } else if text.contains('\0') || text.encode_utf16().count() > MAX_NOTE_UNITS {
+            Some("便签包含无效字符或超过长度上限，请缩短内容。".into())
+        } else {
+            None
+        };
+        if d.error.is_some() {
+            cx.notify();
+            return false;
+        }
+        let text = text.to_owned();
+        let Some(NoteCard::Draft(d)) = self.notes.card.take() else {
+            unreachable!()
+        };
+        match d.origin {
+            DraftOrigin::Local { id, x, y } => self.change_note(
+                id,
+                Some(Note {
+                    page: d.page,
+                    x,
+                    y,
+                    text,
+                }),
+                cx,
+            ),
+            DraftOrigin::Embedded { index, original } => {
+                self.change_embedded_note(d.page, index, &original, text, cx)
+            }
+        }
+        true
+    }
+
+    fn accept_note(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(NoteCard::Draft(d)) = &mut self.notes.card
+            && d.input.read(cx).value().trim().is_empty()
+        {
+            d.error = Some("请输入便签内容。".into());
+            cx.notify();
+            return;
+        }
+        if self.apply_note_draft(cx) {
+            w.focus(&self.focus);
+        }
+    }
+
+    fn cancel_note(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.discard_note_card(cx);
+        w.focus(&self.focus);
+    }
+
+    fn delete_note(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(NoteCard::Draft(Draft {
+            origin: DraftOrigin::Local { id: Some(id), .. },
+            ..
+        })) = &self.notes.card
+        {
+            let id = *id;
+            self.notes.card = None;
+            self.change_note(Some(id), None, cx);
+            w.focus(&self.focus);
+        }
+    }
+
+    pub(super) fn note_key(
+        &mut self,
+        event: &KeyDownEvent,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let k = &event.keystroke;
+        let input = match &self.notes.card {
+            Some(NoteCard::Draft(d)) => Some(&d.input),
+            _ => None,
+        };
+        let typing = input.is_some_and(|i| i.focus_handle(cx).is_focused(w));
+        if typing && input.is_some_and(|i| i.read(cx).is_composing()) {
+            return true;
+        }
+        match (k.modifiers.control, k.key.as_str()) {
+            (true, "n") if k.modifiers.shift && !k.modifiers.alt && !event.is_held => {
+                self.toggle_note_tool(w, cx)
+            }
+            (false, "escape") if self.notes.placing || self.notes.card.is_some() => {
+                self.cancel_note(w, cx)
+            }
+            (true, "enter") if input.is_some() => self.accept_note(w, cx),
+            (true, "delete") if k.modifiers.shift && input.is_some() => self.delete_note(w, cx),
+            (true, "tab" | "w" | "s" | "o") => return false,
+            (false, "tab") => return false,
+            _ => return typing,
+        }
+        cx.stop_propagation();
+        w.prevent_default();
+        true
+    }
+
+    pub(super) fn add_note_markers(
+        &self,
+        mut sheet: Stateful<Div>,
+        page: usize,
+        raster: &Raster,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let slot = self.layout.sheets[page];
+        let area = |r: SearchRect| {
+            div()
+                .absolute()
+                .left(px(r.left * slot.width))
+                .top(px(r.top * slot.height))
+                .w(px((r.right - r.left) * slot.width))
+                .h(px((r.bottom - r.top) * slot.height))
+                .cursor_pointer()
+        };
+        for item in &raster.notes {
+            // The file's appearance is already painted on the page. Only add a hit target.
+            let index = item.index;
+            sheet = sheet.child(
+                area(item.rect.clone())
+                    .id(("file-note", index))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |r, _, w, cx| {
+                            cx.stop_propagation();
+                            if let Some(note) = r
+                                .cache
+                                .get(&page)
+                                .and_then(|p| p.notes.iter().find(|n| n.index == index))
+                                .cloned()
+                            {
+                                r.show_embedded(page, note, w, cx);
+                            }
+                        }),
+                    ),
+            );
+        }
+        for (id, note) in self.annotations.notes_on_page(page) {
+            let bounds = note.rect(self.sizes[page]);
+            sheet = sheet.child(
+                area(bounds)
+                    .id(("local-note", id))
+                    .border_1()
+                    .border_color(rgb(0xb08527))
+                    .rounded_sm()
+                    .bg(rgb(0xffdc76))
+                    .flex()
+                    .flex_col()
+                    .justify_center()
+                    .items_center()
+                    .gap(px(2.))
+                    .child(div().w(relative(0.56)).h(px(1.)).bg(rgb(0x806325)))
+                    .child(div().w(relative(0.40)).h(px(1.)).bg(rgb(0x806325)))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |r, _, w, cx| {
+                            cx.stop_propagation();
+                            let note = r
+                                .annotations
+                                .notes_on_page(page)
+                                .find(|(i, _)| *i == id)
+                                .map(|(_, n)| n.clone());
+                            if let Some(n) = note {
+                                r.edit_note(
+                                    page,
+                                    DraftOrigin::Local {
+                                        id: Some(id),
+                                        x: n.x,
+                                        y: n.y,
+                                    },
+                                    n.text,
+                                    w,
+                                    cx,
+                                );
+                            }
+                        }),
+                    ),
+            );
+        }
+        // This canvas is paint-only: selecting a pin uses the same hit area at every state.
+        sheet.when_some(
+            self.active_note_rect(page, raster),
+            |sheet, (rect, preview)| {
+                sheet.child(
+                    canvas(
+                        |_, _, _| (),
+                        move |bounds, (), window, _| {
+                            let origin = point(
+                                bounds.left() + bounds.size.width * rect.left,
+                                bounds.top() + bounds.size.height * rect.top,
+                            );
+                            let marker = Bounds::new(
+                                origin,
+                                size(
+                                    bounds.size.width * (rect.right - rect.left),
+                                    bounds.size.height * (rect.bottom - rect.top),
+                                ),
+                            );
+                            if preview {
+                                window.paint_quad(quad(
+                                    marker,
+                                    px(3.),
+                                    rgba(0xffdc767a),
+                                    px(1.5),
+                                    rgb(0x9d7423),
+                                    BorderStyle::Dashed,
+                                ));
+                            } else {
+                                window.paint_quad(quad(
+                                    marker.dilate(px(2.)),
+                                    px(3.),
+                                    transparent_black(),
+                                    px(1.5),
+                                    rgb(0x806125),
+                                    BorderStyle::Solid,
+                                ));
+                            }
+                        },
+                    )
+                    .absolute()
+                    .inset_0()
+                    .size_full(),
+                )
+            },
+        )
+    }
+
+    fn active_note_rect(&self, page: usize, raster: &Raster) -> Option<(SearchRect, bool)> {
+        match self.notes.card.as_ref()? {
+            NoteCard::Embedded { page: p, rect, .. } if page == *p => Some((rect.clone(), false)),
+            NoteCard::Draft(d) if page == d.page => match d.origin {
+                DraftOrigin::Local { id, x, y } => {
+                    let note = Note {
+                        page,
+                        x,
+                        y,
+                        text: String::new(),
+                    };
+                    Some((note.rect(self.sizes[page]), id.is_none()))
+                }
+                DraftOrigin::Embedded { index, .. } => raster
+                    .notes
+                    .iter()
+                    .find(|n| n.index == index)
+                    .map(|n| (n.rect.clone(), false)),
+            },
+            _ => None,
+        }
+    }
+
+    pub(super) fn note_card(&self, c: Colors, window: &Window, cx: &Context<Self>) -> Option<Div> {
+        let card = self.notes.card.as_ref()?;
+        let top = header::HEIGHT
+            + self.tab_height()
+            + if self.search.visible {
+                search::BAR_HEIGHT
+            } else {
+                0.
+            }
+            + 12.;
+        let mut container = div()
+            .absolute()
+            .right(px(14.))
+            .top(px(top))
+            .w(px(318.))
+            .p_3()
+            .gap_2()
+            .flex()
+            .flex_col()
+            .rounded_md()
+            .border_1()
+            .border_color(c.line)
+            .shadow_md()
+            .bg(c.paper)
+            .occlude();
+        let page = match card {
+            NoteCard::Draft(d) => d.page,
+            NoteCard::Embedded { page, .. } => *page,
+        };
+        container = container.child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(div().size(px(8.)).rounded_sm().bg(rgb(0xe3b643)))
+                .child(div().flex_1().text_sm().child(match card {
+                    NoteCard::Embedded { .. } => "便签 · 只读",
+                    NoteCard::Draft(_) => "便签",
+                }))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(c.muted)
+                        .child(format!("第 {} 页", page + 1)),
+                ),
+        );
+        let field_h = (f32::from(window.viewport_size().height) - top - 154.).clamp(54., 120.);
+        match card {
+            NoteCard::Embedded { text, .. } => {
+                container = container
+                    .child(
+                        div()
+                            .id("read-note-body")
+                            .max_h(px(field_h + 32.))
+                            .overflow_y_scroll()
+                            .text_sm()
+                            .child(text.clone()),
+                    )
+                    .child(div().flex().justify_end().child(self.button(
+                        "close-note",
+                        "关闭",
+                        c,
+                        false,
+                        Self::cancel_note,
+                        cx,
+                    )));
+            }
+            NoteCard::Draft(d) => {
+                container = container.child(
+                    div()
+                        .h(px(field_h))
+                        .p_2()
+                        .bg(c.panel)
+                        .border_1()
+                        .border_color(c.line)
+                        .rounded_sm()
+                        .child(d.input.clone()),
+                );
+                if let Some(e) = &d.error {
+                    container = container.child(div().text_xs().text_color(c.ink).child(e.clone()));
+                }
+                container = container.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .when(
+                            matches!(d.origin, DraftOrigin::Local { id: Some(_), .. }),
+                            |s| {
+                                s.child(self.button(
+                                    "delete-note",
+                                    "删除",
+                                    c,
+                                    false,
+                                    Self::delete_note,
+                                    cx,
+                                ))
+                            },
+                        )
+                        .child(div().flex_1())
+                        .child(self.button("cancel-note", "取消", c, false, Self::cancel_note, cx))
+                        .child(self.button("apply-note", "应用", c, true, Self::accept_note, cx)),
+                );
+            }
+        }
+        Some(container)
+    }
+}

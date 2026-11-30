@@ -1,0 +1,224 @@
+use super::{Api, OwnedHandle, PdfDocument, Raw};
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
+pub(crate) struct SearchRect {
+    pub left: f32,
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct SearchHit {
+    pub rects: Vec<SearchRect>,
+    pub excerpt: String,
+}
+
+/// PDFium's FS_RECTF in unrotated PDF user space.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub(super) struct PageBounds {
+    pub(super) left: f32,
+    pub(super) top: f32,
+    pub(super) right: f32,
+    pub(super) bottom: f32,
+}
+
+impl PageBounds {
+    pub(super) fn glyph_box(&self, api: &Api, text: Raw, index: i32) -> Option<[f64; 4]> {
+        let (mut l, mut r, mut b, mut t) = (0., 0., 0., 0.);
+        let ok = unsafe { (api.FPDFText_GetCharBox)(text, index, &mut l, &mut r, &mut b, &mut t) };
+        if ok == 0 || ![l, r, b, t].iter().all(|v| v.is_finite()) {
+            return None;
+        }
+        let clipped = [
+            l.max(self.left.into()),
+            r.min(self.right.into()),
+            b.max(self.bottom.into()),
+            t.min(self.top.into()),
+        ];
+        (clipped[0] <= clipped[1] && clipped[2] <= clipped[3]).then_some(clipped)
+    }
+}
+
+#[derive(Default, Debug)]
+pub(crate) struct PageMatches {
+    pub hits: Vec<SearchHit>,
+    /// At least one more hit with visible geometry exists on this page.
+    pub truncated: bool,
+}
+
+impl PdfDocument {
+    pub(crate) fn search_page(
+        &self,
+        index: usize,
+        query: &str,
+        limit: usize,
+    ) -> Result<PageMatches, String> {
+        let mut matches = PageMatches::default();
+        if query.trim().is_empty() {
+            return Ok(matches);
+        }
+        if query.contains('\0') {
+            return Err("查找文字包含无效字符".into());
+        }
+        let limit = limit.min(1000);
+        let page = self.page(index)?;
+        let text = self.text_page(&page)?;
+        let api = &self.runtime.api;
+        let mut bounds = PageBounds::default();
+        if unsafe { (api.FPDF_GetPageBoundingBox)(page.raw, &mut bounds) } == 0 {
+            return Err("无法读取页面裁剪范围".into());
+        }
+        let chars = unsafe { (api.FPDFText_CountChars)(text.raw) };
+        let query: Vec<_> = query.encode_utf16().chain(Some(0)).collect();
+        // Flags 0 performs a case-insensitive substring search from character zero.
+        let raw = unsafe { (api.FPDFText_FindStart)(text.raw, query.as_ptr(), 0, 0) };
+        if raw.is_null() {
+            return Err("无法开始 PDF 文字查找".into());
+        }
+        let search = OwnedHandle {
+            raw,
+            close: api.FPDFText_FindClose,
+        };
+        while unsafe { (api.FPDFText_FindNext)(search.raw) } != 0 {
+            let start = unsafe { (api.FPDFText_GetSchResultIndex)(search.raw) };
+            let len = unsafe { (api.FPDFText_GetSchCount)(search.raw) };
+            if start < 0 || len <= 0 {
+                return Err("PDF 返回了无效的文字范围".into());
+            }
+            let count = unsafe { (api.FPDFText_CountRects)(text.raw, start, len) };
+            if count < 0 {
+                return Err("无法定位 PDF 查找结果".into());
+            }
+            let mut rects = Vec::new();
+            for rect_index in 0..count {
+                if let Some(rect) = visible_rect(api, page.raw, text.raw, rect_index)? {
+                    if matches.hits.len() == limit {
+                        matches.truncated = true;
+                        return Ok(matches);
+                    }
+                    rects.push(rect);
+                }
+            }
+            if !rects.is_empty() {
+                let excerpt = excerpt(api, text.raw, &bounds, chars, start, len);
+                matches.hits.push(SearchHit { rects, excerpt });
+            }
+        }
+        Ok(matches)
+    }
+}
+
+fn excerpt(api: &Api, text: Raw, bounds: &PageBounds, chars: i32, start: i32, len: i32) -> String {
+    const LEADING: i32 = 13;
+    const TRAILING: i32 = 30;
+    const MATCH_PREVIEW: i32 = 42;
+    let first = (start - LEADING).max(0);
+    let match_end = start.saturating_add(len).min(chars);
+    let preview_end = start.saturating_add(MATCH_PREVIEW).min(match_end);
+    let end = match_end.saturating_add(TRAILING).min(chars);
+    let mut line_ended = false;
+    let mut units = Vec::with_capacity(90);
+    if first > 0 {
+        units.push('…' as u16);
+    }
+    // Preserve PDFium character indices, including generated line breaks. Skip
+    // glyphs outside the crop box even when they neighbor a visible match.
+    for i in (first..preview_end).chain(match_end..end) {
+        if i == match_end && preview_end < match_end {
+            units.push('…' as u16);
+        }
+        let value = unsafe { (api.FPDFText_GetUnicode)(text, i) };
+        // A short preceding heading can otherwise push the actual match off the result row.
+        if matches!(value, 10 | 13 | 0x2028 | 0x2029) {
+            if i < start {
+                units.clear();
+                continue;
+            }
+            if i >= match_end {
+                line_ended = true;
+                break;
+            }
+        }
+        if value == 0 {
+            continue;
+        }
+        if !char::from_u32(value).is_some_and(char::is_whitespace)
+            && bounds.glyph_box(api, text, i).is_none()
+        {
+            continue;
+        }
+        if let Ok(unit) = u16::try_from(value) {
+            units.push(unit);
+        } else if let Some(ch) = char::from_u32(value) {
+            units.extend_from_slice(ch.encode_utf16(&mut [0; 2]));
+        }
+    }
+    if (!line_ended && end < chars) || (preview_end < match_end && match_end == end) {
+        units.push('…' as u16);
+    }
+    let snippet: String = char::decode_utf16(units).filter_map(Result::ok).collect();
+    snippet.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+pub(super) fn visible_rect(
+    api: &Api,
+    page: Raw,
+    text: Raw,
+    index: i32,
+) -> Result<Option<SearchRect>, String> {
+    match text_bounds(api, text, index)? {
+        Some(bounds) => project_rect(api, page, bounds),
+        None => Ok(None),
+    }
+}
+
+pub(super) fn text_bounds(api: &Api, text: Raw, index: i32) -> Result<Option<PageBounds>, String> {
+    let (mut left, mut top, mut right, mut bottom) = (0., 0., 0., 0.);
+    let ok = unsafe {
+        (api.FPDFText_GetRect)(text, index, &mut left, &mut top, &mut right, &mut bottom)
+    };
+    if ok == 0 {
+        return Err("无法读取文字区域的位置".into());
+    }
+    if ![left, top, right, bottom].iter().all(|v| v.is_finite()) {
+        return Ok(None);
+    }
+    Ok((right != left && top != bottom).then_some(PageBounds {
+        left: left.min(right) as f32,
+        top: top.max(bottom) as f32,
+        right: right.max(left) as f32,
+        bottom: bottom.min(top) as f32,
+    }))
+}
+
+pub(super) fn project_rect(
+    api: &Api,
+    page: Raw,
+    bounds: PageBounds,
+) -> Result<Option<SearchRect>, String> {
+    // PageToDevice applies the same crop and page rotation as RenderPageBitmap.
+    // For the four PDF page rotations, opposite corners suffice to recover both extrema.
+    const GRID: i32 = 1 << 16;
+    let project = |x, y| -> Result<(f32, f32), String> {
+        let (mut dx, mut dy) = (0, 0);
+        if unsafe { (api.FPDF_PageToDevice)(page, 0, 0, GRID, GRID, 0, x, y, &mut dx, &mut dy) }
+            == 0
+        {
+            return Err("无法换算文字区域的页面坐标".into());
+        }
+        Ok((
+            dx.clamp(0, GRID) as f32 / GRID as f32,
+            dy.clamp(0, GRID) as f32 / GRID as f32,
+        ))
+    };
+    let (x0, y0) = project(bounds.left.into(), bounds.top.into())?;
+    let (x1, y1) = project(bounds.right.into(), bounds.bottom.into())?;
+    Ok((x0 != x1 && y0 != y1).then_some(SearchRect {
+        left: x0.min(x1),
+        top: y0.min(y1),
+        right: x0.max(x1),
+        bottom: y0.max(y1),
+    }))
+}

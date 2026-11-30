@@ -1,0 +1,648 @@
+use crate::pdf::highlights::Highlight;
+use crate::pdf::links::{LinkLocation, LinkTarget};
+use crate::pdf::notes::{Note, NoteTextEdit};
+use crate::pdf::selection::{SelectionQuery, TextSelection};
+use crate::pdf::{PageMatches, PdfDocument, PdfEngine, RenderedPage, outline::Outline};
+use futures_channel::oneshot::{self, Receiver, Sender};
+use std::{
+    cell::Cell,
+    collections::HashMap,
+    path::PathBuf,
+    sync::{Arc, Weak, mpsc},
+    thread,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Zoom {
+    Percent(u16),
+    FitWidth { previous_percent: u16 },
+}
+
+impl Zoom {
+    pub const MIN_PERCENT: u16 = 25;
+    pub const MAX_PERCENT: u16 = 400;
+
+    pub fn is_fit_width(self) -> bool {
+        matches!(self, Self::FitWidth { .. })
+    }
+
+    pub fn manual_percent(self) -> u16 {
+        match self {
+            Self::Percent(percent) => percent,
+            Self::FitWidth { previous_percent } => previous_percent,
+        }
+    }
+
+    pub fn toggle_fit_width(self) -> Self {
+        match self {
+            Self::Percent(percent) => Self::FitWidth {
+                previous_percent: percent,
+            },
+            Self::FitWidth { previous_percent } => Self::Percent(previous_percent),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub struct Viewport {
+    pub zoom: Zoom,
+    pub available_width: f32,
+    pub scale: f32,
+}
+
+impl Viewport {
+    pub fn device_size(self, size: (f64, f64)) -> (u32, u32) {
+        let (w, h) = self.display_size(size);
+        let pixels = |v: f32| (v * self.scale).round().max(1.) as u32;
+        (pixels(w), pixels(h))
+    }
+    pub fn needs_tiles(self, size: (f64, f64)) -> bool {
+        let (w, h) = self.device_size(size);
+        w.max(h) > 4096
+    }
+    pub fn raster_width(self, size @ (w, h): (f64, f64)) -> u32 {
+        let (display_width, _) = self.display_size(size);
+        // Bound both texture dimensions even on large-format pages and high-DPI screens.
+        // Large pages get a cheap overview while the visible tiles render at device resolution.
+        let edge: f64 = if self.needs_tiles(size) {
+            1536.0
+        } else {
+            4096.0
+        };
+        let limit = edge.min(edge * w / h);
+        (f64::from(display_width) * f64::from(self.scale))
+            .min(limit)
+            .round()
+            .min(limit.floor())
+            .max(1.0) as u32
+    }
+
+    pub fn display_size(self, (width, height): (f64, f64)) -> (f32, f32) {
+        let display_width = match self.zoom {
+            Zoom::FitWidth { .. } => f64::from(self.available_width),
+            Zoom::Percent(percent) => width * (96.0 / 72.0) * f64::from(percent) / 100.0,
+        };
+        let scale = (display_width / width).min(65_536.0 / width.max(height));
+        (
+            (width * scale).max(1.0) as f32,
+            (height * scale).max(1.0) as f32,
+        )
+    }
+
+    pub fn percent(self, size: (f64, f64)) -> u16 {
+        let (width, _) = self.display_size(size);
+        (f64::from(width) / (size.0 * 96.0 / 72.0) * 100.0).round() as u16
+    }
+}
+
+pub struct Page {
+    pub bitmap: RenderedPage,
+}
+
+pub struct OpenedDocument {
+    pub draft_key: Option<String>,
+    pub properties: crate::pdf::properties::Properties,
+    pub sizes: Vec<(f64, f64)>,
+    pub measured: std::ops::Range<usize>,
+    pub can_annotate: bool,
+}
+
+mod ocr;
+pub(crate) use ocr::Tool;
+type Documents = HashMap<u64, (u64, PdfDocument)>;
+type Reply<T> = Sender<Result<T, String>>;
+
+enum Command {
+    OcrStep(ocr::Step),
+    CommitOriginal(
+        u64,
+        u64,
+        tempfile::TempDir,
+        Reply<(Option<String>, crate::pdf::properties::Properties)>,
+    ),
+    AnnotationListing(u64, usize, Reply<Vec<crate::pdf::graphics::Listing>>),
+    DocumentTool(
+        u64,
+        Option<PathBuf>,
+        crate::pdf::doc_tools::Job,
+        Reply<crate::pdf::doc_tools::Outcome>,
+    ),
+    Open(
+        u64,
+        PathBuf,
+        Option<String>,
+        usize,
+        Weak<()>,
+        Reply<OpenedDocument>,
+    ),
+    Render(u64, usize, Viewport, Reply<Page>),
+    Measure(u64, std::ops::Range<usize>, Reply<Vec<Option<(f64, f64)>>>),
+    RenderTile(u64, usize, crate::pdf::RasterRegion, Reply<Vec<u8>>),
+    SelectText(u64, SelectionQuery, Reply<TextSelection>),
+    ExportAnnotations(
+        u64,
+        PathBuf,
+        Vec<Highlight>,
+        Vec<Note>,
+        Vec<NoteTextEdit>,
+        Vec<crate::pdf::graphics::Graphic>,
+        Reply<()>,
+    ),
+    SearchPage(u64, usize, String, usize, Reply<PageMatches>),
+    Outline(u64, Reply<Outline>),
+    ResolveLink(u64, LinkTarget, Reply<LinkLocation>),
+    ResolveChapters(u64, Vec<LinkTarget>, Reply<Vec<LinkLocation>>),
+    Close,
+}
+
+pub struct PdfService {
+    tx: mpsc::Sender<(u64, Command)>,
+    next_tab: Cell<u64>,
+}
+
+impl PdfService {
+    pub fn start() -> Self {
+        let (tx, rx) = mpsc::channel::<(u64, Command)>();
+        thread::spawn(move || {
+            let mut engine = None;
+            let mut documents = Documents::new();
+            let mut exports = ocr::Exports::new();
+            for (tab, command) in rx {
+                let current = |id| {
+                    documents
+                        .get(&tab)
+                        .filter(|(active, _)| *active == id)
+                        .map(|(_, doc)| doc)
+                        .ok_or_else(|| "文档已切换".to_owned())
+                };
+                match command {
+                    Command::OcrStep(step) => step(&documents, &mut exports),
+                    Command::CommitOriginal(id, new_id, dir, reply) if !reply.is_canceled() => {
+                        let staged = dir.path().join("new.pdf");
+                        let result = current(id).and_then(|doc| {
+                            doc.replace_original(&staged, documents.values().map(|(_, d)| d))
+                        });
+                        match result {
+                            Ok(doc) => {
+                                let details = (doc.draft_key(), doc.properties());
+                                documents.insert(tab, (new_id, doc));
+                                let _ = reply.send(Ok(details));
+                            }
+                            Err(e) => {
+                                if dir.path().join("previous.pdf").is_file() {
+                                    let _ = dir.keep();
+                                }
+                                let _ = reply.send(Err(e));
+                            }
+                        }
+                    }
+                    Command::AnnotationListing(id, page, reply) if !reply.is_canceled() => {
+                        let _ =
+                            reply.send(current(id).and_then(|doc| doc.annotation_listing(page)));
+                    }
+                    Command::DocumentTool(id, snapshot, job, reply) if !reply.is_canceled() => {
+                        let result = current(id).and_then(|doc| {
+                            doc.run_document_tool(
+                                snapshot.as_deref(),
+                                job,
+                                documents.values().map(|(_, d)| d),
+                                || reply.is_canceled(),
+                            )
+                        });
+                        let _ = reply.send(result);
+                    }
+                    Command::Open(id, path, password, preferred_page, owner, reply)
+                        if !reply.is_canceled() && owner.strong_count() != 0 =>
+                    {
+                        let result = (|| {
+                            if engine.is_none() {
+                                engine = Some(PdfEngine::load()?);
+                            }
+                            let new_doc =
+                                engine.as_ref().unwrap().open(&path, password.as_deref())?;
+                            let first = new_doc.page_size(0)?;
+                            let mut sizes = Vec::new();
+                            sizes
+                                .try_reserve_exact(new_doc.page_count())
+                                .map_err(|_| "内存不足，无法载入页面尺寸")?;
+                            let count = new_doc.page_count();
+                            sizes.resize(count, first);
+                            let anchor = preferred_page.min(count - 1);
+                            let measured = anchor.saturating_sub(2)..(anchor + 3).min(count);
+                            for index in measured.clone().filter(|i| *i != 0) {
+                                sizes[index] = new_doc.page_size(index).unwrap_or(first);
+                            }
+                            Ok((new_doc, sizes, measured))
+                        })();
+                        match result {
+                            Ok((new_doc, sizes, measured)) => {
+                                let opened = OpenedDocument {
+                                    draft_key: new_doc.draft_key(),
+                                    properties: new_doc.properties(),
+                                    sizes,
+                                    measured,
+                                    can_annotate: new_doc.can_annotate(),
+                                };
+                                if reply.send(Ok(opened)).is_ok() {
+                                    documents.insert(tab, (id, new_doc));
+                                }
+                            }
+                            Err(error) => {
+                                let _ = reply.send(Err(error));
+                            }
+                        }
+                    }
+                    Command::Measure(id, range, reply) if !reply.is_canceled() => {
+                        let sizes = current(id).map(|doc| {
+                            range
+                                .take_while(|_| !reply.is_canceled())
+                                .map(|i| doc.page_size(i).ok())
+                                .collect()
+                        });
+                        let _ = reply.send(sizes);
+                    }
+                    Command::Render(id, index, viewport, reply) if !reply.is_canceled() => {
+                        let _ =
+                            reply.send(current(id).and_then(|doc| render(doc, index, viewport)));
+                    }
+                    Command::RenderTile(id, index, region, reply) if !reply.is_canceled() => {
+                        let _ =
+                            reply.send(current(id).and_then(|doc| doc.render_tile(index, region)));
+                    }
+                    Command::SelectText(id, query, reply) if !reply.is_canceled() => {
+                        let result = current(id)
+                            .and_then(|doc| doc.select_text(query, || reply.is_canceled()));
+                        let _ = reply.send(result);
+                    }
+                    Command::SearchPage(id, page, query, limit, reply) if !reply.is_canceled() => {
+                        let _ = reply
+                            .send(current(id).and_then(|doc| doc.search_page(page, &query, limit)));
+                    }
+                    Command::ExportAnnotations(
+                        id,
+                        path,
+                        highlights,
+                        notes,
+                        edits,
+                        graphics,
+                        reply,
+                    ) if !reply.is_canceled() => {
+                        let result = current(id).and_then(|doc| {
+                            doc.export_markup(
+                                &path,
+                                &highlights,
+                                &notes,
+                                &edits,
+                                &graphics,
+                                documents.values().map(|(_, d)| d),
+                            )
+                        });
+                        let _ = reply.send(result);
+                    }
+                    Command::Outline(id, reply) if !reply.is_canceled() => {
+                        let _ = reply.send(current(id).map(PdfDocument::outline));
+                    }
+                    Command::ResolveLink(id, target, reply) if !reply.is_canceled() => {
+                        let _ = reply.send(current(id).and_then(|doc| doc.resolve_link(target)));
+                    }
+                    Command::ResolveChapters(id, targets, reply) if !reply.is_canceled() => {
+                        let result = current(id).and_then(|doc| doc.resolve_chapters(&targets));
+                        let _ = reply.send(result);
+                    }
+                    Command::Close => {
+                        documents.remove(&tab);
+                    }
+                    _ => {}
+                }
+            }
+        });
+        Self {
+            tx,
+            next_tab: Cell::new(0),
+        }
+    }
+
+    pub fn new_tab(&self) -> PdfWorker {
+        let tab = self.next_tab.get();
+        self.next_tab.set(tab + 1);
+        PdfWorker {
+            tab,
+            tx: self.tx.clone(),
+            owner: Arc::new(()),
+        }
+    }
+}
+
+/// A single tab's channel to the PDFium thread. Dropping it also releases its mapped PDF.
+pub struct PdfWorker {
+    tab: u64,
+    tx: mpsc::Sender<(u64, Command)>,
+    owner: Arc<()>,
+}
+
+impl Drop for PdfWorker {
+    fn drop(&mut self) {
+        let _ = self.tx.send((self.tab, Command::Close));
+    }
+}
+
+impl PdfWorker {
+    pub fn commit_original(
+        &self,
+        id: u64,
+        new_id: u64,
+        dir: tempfile::TempDir,
+    ) -> Receiver<Result<(Option<String>, crate::pdf::properties::Properties), String>> {
+        self.request(|reply| Command::CommitOriginal(id, new_id, dir, reply))
+    }
+    pub fn annotation_listing(
+        &self,
+        id: u64,
+        page: usize,
+    ) -> Receiver<Result<Vec<crate::pdf::graphics::Listing>, String>> {
+        self.request(|r| Command::AnnotationListing(id, page, r))
+    }
+    pub fn document_tool(
+        &self,
+        id: u64,
+        snapshot: Option<PathBuf>,
+        tool: impl Into<Tool>,
+    ) -> Receiver<Result<crate::pdf::doc_tools::Outcome, String>> {
+        match tool.into() {
+            Tool::Document(job) => {
+                self.request(move |reply| Command::DocumentTool(id, snapshot, job, reply))
+            }
+            ocr => ocr::start(self, id, snapshot, ocr),
+        }
+    }
+    fn request<T>(&self, make: impl FnOnce(Reply<T>) -> Command) -> Receiver<Result<T, String>> {
+        let (tx, rx) = oneshot::channel();
+        let _ = self.tx.send((self.tab, make(tx)));
+        rx
+    }
+
+    #[cfg(test)]
+    pub fn open(&self, id: u64, path: PathBuf) -> Receiver<Result<OpenedDocument, String>> {
+        self.open_with_password(id, path, None, 0)
+    }
+
+    pub fn open_with_password(
+        &self,
+        id: u64,
+        path: PathBuf,
+        password: Option<String>,
+        preferred_page: usize,
+    ) -> Receiver<Result<OpenedDocument, String>> {
+        self.request(|reply| {
+            Command::Open(
+                id,
+                path,
+                password,
+                preferred_page,
+                Arc::downgrade(&self.owner),
+                reply,
+            )
+        })
+    }
+
+    pub fn measure(
+        &self,
+        id: u64,
+        range: std::ops::Range<usize>,
+    ) -> Receiver<Result<Vec<Option<(f64, f64)>>, String>> {
+        self.request(|reply| Command::Measure(id, range, reply))
+    }
+
+    pub fn render(&self, id: u64, index: usize, view: Viewport) -> Receiver<Result<Page, String>> {
+        self.request(|reply| Command::Render(id, index, view, reply))
+    }
+
+    pub fn render_tile(
+        &self,
+        id: u64,
+        index: usize,
+        region: crate::pdf::RasterRegion,
+    ) -> Receiver<Result<Vec<u8>, String>> {
+        self.request(|reply| Command::RenderTile(id, index, region, reply))
+    }
+
+    // A single page per request lets display and word lookup work arrive between search pages.
+    pub fn search_page(
+        &self,
+        id: u64,
+        page: usize,
+        query: String,
+        limit: usize,
+    ) -> Receiver<Result<PageMatches, String>> {
+        self.request(|reply| Command::SearchPage(id, page, query, limit, reply))
+    }
+
+    pub fn outline(&self, id: u64) -> Receiver<Result<Outline, String>> {
+        self.request(|reply| Command::Outline(id, reply))
+    }
+
+    #[cfg(test)]
+    pub fn export_annotations(
+        &self,
+        id: u64,
+        path: PathBuf,
+        highlights: Vec<Highlight>,
+        notes: Vec<Note>,
+        edits: Vec<NoteTextEdit>,
+    ) -> Receiver<Result<(), String>> {
+        self.export_markup(id, path, highlights, notes, edits, vec![])
+    }
+    pub fn export_markup(
+        &self,
+        id: u64,
+        path: PathBuf,
+        highlights: Vec<Highlight>,
+        notes: Vec<Note>,
+        edits: Vec<NoteTextEdit>,
+        graphics: Vec<crate::pdf::graphics::Graphic>,
+    ) -> Receiver<Result<(), String>> {
+        self.request(|reply| {
+            Command::ExportAnnotations(id, path, highlights, notes, edits, graphics, reply)
+        })
+    }
+
+    pub fn resolve_link(
+        &self,
+        id: u64,
+        target: LinkTarget,
+    ) -> Receiver<Result<LinkLocation, String>> {
+        self.request(|reply| Command::ResolveLink(id, target, reply))
+    }
+
+    pub fn resolve_chapters(
+        &self,
+        id: u64,
+        targets: Vec<LinkTarget>,
+    ) -> Receiver<Result<Vec<LinkLocation>, String>> {
+        self.request(|reply| Command::ResolveChapters(id, targets, reply))
+    }
+
+    pub fn select_text(
+        &self,
+        id: u64,
+        query: SelectionQuery,
+    ) -> Receiver<Result<TextSelection, String>> {
+        self.request(|reply| Command::SelectText(id, query, reply))
+    }
+}
+
+fn render(doc: &PdfDocument, index: usize, viewport: Viewport) -> Result<Page, String> {
+    let width = viewport.raster_width(doc.page_size(index)?);
+    Ok(Page {
+        bitmap: doc.render(index, width)?,
+    })
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    pub(super) fn receive<T>(mut rx: Receiver<Result<T, String>>) -> Result<T, String> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            if let Some(response) = rx.try_recv().expect("PDF worker stopped") {
+                return response;
+            }
+            assert!(std::time::Instant::now() < deadline, "PDF worker timed out");
+            thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
+    /// The backend PDFium integration test calls this after releasing its sole engine.
+    pub(crate) fn check_document_tabs(first_path: &std::path::Path) {
+        let second_path = first_path.with_extension("second.pdf");
+        // Equal-length replacement keeps the fixture's cross-reference offsets intact.
+        let pdf = std::fs::read_to_string(first_path).unwrap();
+        std::fs::write(
+            &second_path,
+            pdf.replace("(River sediment)", "(River currents)"),
+        )
+        .unwrap();
+        let service = PdfService::start();
+        let first = service.new_tab();
+        let second = service.new_tab();
+        let a = first.open(1, first_path.to_owned());
+        let b = second.open(1, second_path.clone());
+        let first_doc = receive(a).unwrap();
+        assert!(first_doc.can_annotate);
+        assert_eq!(first_doc.sizes.len(), 2);
+        assert_eq!(receive(b).unwrap().sizes.len(), 2);
+        let marks = vec![Highlight {
+            style: Default::default(),
+            pages: vec![(
+                0,
+                receive(first.search_page(1, 0, "sediment".into(), 4))
+                    .unwrap()
+                    .hits
+                    .remove(0)
+                    .rects,
+            )],
+            color: [255, 195, 70],
+        }];
+        let alias = second_path.with_extension("alias.pdf");
+        std::fs::hard_link(&second_path, &alias).unwrap();
+        for target in [&second_path, &alias] {
+            let error = receive(first.export_annotations(
+                1,
+                target.to_owned(),
+                marks.clone(),
+                vec![],
+                vec![],
+            ))
+            .unwrap_err();
+            assert!(error.contains("打开"));
+        }
+        std::fs::remove_file(alias).unwrap();
+
+        // Generations are local to each tab. A failed open preserves that tab's current PDF.
+        assert!(receive(first.open(2, first_path.with_extension("missing"))).is_err());
+        assert!(receive(first.outline(2)).is_err());
+        assert_eq!(
+            receive(first.search_page(1, 0, "sediment".into(), 4))
+                .unwrap()
+                .hits
+                .len(),
+            1
+        );
+        assert!(
+            receive(second.search_page(1, 0, "sediment".into(), 4))
+                .unwrap()
+                .hits
+                .is_empty()
+        );
+
+        let sample = tempfile::tempdir().unwrap();
+        let scanned = sample.path().join("scan.pdf");
+        std::fs::write(&scanned, include_bytes!("pdf/fixtures/document-tools.pdf")).unwrap();
+        let owner = service.new_tab();
+        receive(owner.open(1, scanned.clone())).unwrap();
+        super::ocr::check_interleaving(
+            &owner,
+            &second,
+            scanned.clone(),
+            sample.path().join("canceled.pdf"),
+        );
+        if std::env::var_os("PAPERRIPPLE_TEST_OCR").is_some() {
+            let output = sample.path().join("finished.pdf");
+            let job = owner.document_tool(1, Some(scanned), Tool::Searchable(output.clone()));
+            assert!(matches!(
+                receive(job),
+                Ok(crate::pdf::doc_tools::Outcome::Done(_))
+            ));
+            let review = service.new_tab();
+            receive(review.open(1, output)).unwrap();
+            assert!(
+                !receive(review.search_page(1, 1, "River".into(), 8))
+                    .unwrap()
+                    .hits
+                    .is_empty()
+            );
+        }
+        drop(owner);
+        drop(first);
+        assert_eq!(
+            receive(second.search_page(1, 0, "currents".into(), 4))
+                .unwrap()
+                .hits
+                .len(),
+            1
+        );
+        let writable =
+            |path: &std::path::Path| std::fs::File::options().write(true).open(path).is_ok();
+        assert!(writable(first_path));
+        assert!(!writable(&second_path));
+        drop(second);
+        // A reply on the same thread ensures it has processed both close requests.
+        assert!(receive(service.new_tab().outline(1)).is_err());
+        assert!(writable(&second_path));
+        std::fs::remove_file(second_path).unwrap();
+    }
+
+    #[test]
+    fn portrait_and_landscape_share_fit_width_but_keep_their_heights() {
+        let view = Viewport {
+            zoom: Zoom::FitWidth {
+                previous_percent: 100,
+            },
+            available_width: 600.0,
+            scale: 2.0,
+        };
+        let portrait = (300.0, 600.0);
+        let landscape = (600.0, 300.0);
+        assert_eq!(view.display_size(portrait), (600.0, 1200.0));
+        assert_eq!(view.percent(portrait), 150);
+        assert_eq!(view.display_size(landscape), (600.0, 300.0));
+        assert_eq!(view.percent(landscape), 75);
+        let view = Viewport {
+            zoom: Zoom::Percent(100),
+            ..view
+        };
+        assert_eq!(view.display_size(portrait), (400.0, 800.0));
+        assert_eq!(view.display_size(landscape), (800.0, 400.0));
+    }
+}

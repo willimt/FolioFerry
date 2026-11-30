@@ -1,0 +1,509 @@
+use super::{Colors, Reader};
+use crate::pdf::outline::Outline;
+use gpui::{prelude::*, *};
+use std::collections::{HashMap, HashSet};
+use std::ops::Range;
+
+#[derive(Default, Clone, Copy, Eq, PartialEq)]
+pub(super) enum NavigationTab {
+    #[default]
+    Outline,
+    Bookmarks,
+    Pages,
+}
+
+#[derive(Default)]
+pub(super) struct OutlinePanel {
+    pub(super) tab: NavigationTab,
+    pub(super) clicked: Option<usize>,
+    load: Option<Task<()>>,
+    anchors_load: Option<(usize, Task<()>)>,
+    content: Option<Result<Chapters, String>>,
+    scroll: UniformListScrollHandle,
+}
+
+struct Chapters {
+    outline: Outline,
+    branches: Vec<usize>,
+    collapsed: HashSet<usize>,
+    visible: Vec<usize>,
+    page_order: Vec<(usize, usize)>,
+    // Normalized vertical anchor and entry index, only for visited pages with several bookmarks.
+    anchors: HashMap<usize, Vec<(f32, usize)>>,
+}
+
+impl Chapters {
+    fn new(outline: Outline) -> Self {
+        let mut page_order: Vec<_> = outline
+            .entries
+            .iter()
+            .enumerate()
+            .filter_map(|(index, item)| item.target.map(|target| (target.page, index)))
+            .collect();
+        page_order.sort_unstable();
+        let branches = outline
+            .entries
+            .windows(2)
+            .enumerate()
+            .filter_map(|(i, pair)| (pair[1].depth > pair[0].depth).then_some(i))
+            .collect();
+        Self {
+            visible: (0..outline.entries.len()).collect(),
+            collapsed: HashSet::new(),
+            outline,
+            branches,
+            page_order,
+            anchors: HashMap::new(),
+        }
+    }
+
+    fn page_range(&self, page: usize) -> Range<usize> {
+        let first = self.page_order.partition_point(|(p, _)| *p < page);
+        let end = self.page_order.partition_point(|(p, _)| *p <= page);
+        first..end
+    }
+
+    fn chapter_at(&self, page: usize, y: f32) -> Option<usize> {
+        let rows = self.page_range(page);
+        let previous = rows.start.checked_sub(1).map(|i| self.page_order[i].1);
+        let first = self.page_order[rows].first().map(|row| row.1);
+        if let Some(anchors) = self.anchors.get(&page).filter(|a| !a.is_empty()) {
+            let end = anchors.partition_point(|(top, _)| *top <= y);
+            return end
+                .checked_sub(1)
+                .map(|i| anchors[i].1)
+                .or(previous)
+                .or(first);
+        }
+        first.or(previous)
+    }
+
+    fn toggle(&mut self, index: usize) {
+        if !self.collapsed.remove(&index) {
+            self.collapsed.insert(index);
+        }
+        self.rebuild_visible();
+    }
+
+    fn set_all_expanded(&mut self, expanded: bool) {
+        self.collapsed.clear();
+        if !expanded {
+            self.collapsed.extend(self.branches.iter().copied());
+        }
+        self.rebuild_visible();
+    }
+
+    // A hidden chapter follows its closest visible ancestor in preorder.
+    fn visible_row(&self, chapter: usize) -> usize {
+        self.visible
+            .partition_point(|&i| i <= chapter)
+            .saturating_sub(1)
+    }
+
+    fn rebuild_visible(&mut self) {
+        self.visible.clear();
+        let mut hidden_below = None;
+        for (i, entry) in self.outline.entries.iter().enumerate() {
+            if hidden_below.is_some_and(|d| entry.depth > d) {
+                continue;
+            }
+            self.visible.push(i);
+            hidden_below = self.collapsed.contains(&i).then_some(entry.depth);
+        }
+    }
+}
+
+struct ChapterTip(String, Colors);
+impl Render for ChapterTip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_2()
+            .py_1()
+            .rounded_sm()
+            .max_w(px(400.))
+            .bg(self.1.paper)
+            .text_color(self.1.ink)
+            .text_sm()
+            .shadow_sm()
+            .child(self.0.clone())
+    }
+}
+
+impl Reader {
+    pub(super) fn prepare_chapter_anchors(&mut self, cx: &mut Context<Self>) {
+        let page = self.page;
+        if !self.pages_open
+            || self.outline.tab != NavigationTab::Outline
+            || self.search.results_open
+            || self.opening
+            || self.focus_mode
+        {
+            self.outline.anchors_load = None;
+            return;
+        }
+        if self.outline.content.is_none() {
+            self.request_outline(cx);
+            return;
+        }
+        if self
+            .outline
+            .anchors_load
+            .as_ref()
+            .is_some_and(|(p, _)| *p == page)
+        {
+            return;
+        }
+        self.outline.anchors_load = None;
+        let Some(Ok(chapters)) = &self.outline.content else {
+            return;
+        };
+        let rows = &chapters.page_order[chapters.page_range(page)];
+        if rows.len() < 2 || chapters.anchors.contains_key(&page) {
+            return;
+        }
+        let indices: Vec<_> = rows.iter().map(|&(_, i)| i).collect();
+        let targets = indices
+            .iter()
+            .filter_map(|&i| chapters.outline.entries[i].target)
+            .collect();
+        let document = self.document_id;
+        let request = self.worker.resolve_chapters(document, targets);
+        self.outline.anchors_load = Some((
+            page,
+            cx.spawn(async move |reader, cx| {
+                let locations = request.await.ok().and_then(Result::ok).unwrap_or_default();
+                let _ = reader.update(cx, |r, cx| {
+                    if r.document_id != document {
+                        return;
+                    }
+                    let Some(Ok(chapters)) = &mut r.outline.content else {
+                        return;
+                    };
+                    let mut anchors: Vec<_> = locations
+                        .into_iter()
+                        .zip(indices)
+                        .map(|(location, i)| (location.y.unwrap_or(0.), i))
+                        .collect();
+                    // At identical coordinates, passive scrolling prefers the first outline entry.
+                    anchors.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(b.1.cmp(&a.1)));
+                    chapters.anchors.insert(page, anchors);
+                    r.outline.anchors_load = None;
+                    cx.notify();
+                });
+            }),
+        ));
+    }
+
+    fn request_outline(&mut self, cx: &mut Context<Self>) {
+        if self.outline.load.is_some() {
+            return;
+        }
+        let document = self.document_id;
+        let request = self.worker.outline(document);
+        self.outline.load = Some(cx.spawn(async move |reader, cx| {
+            let result = request
+                .await
+                .unwrap_or_else(|_| Err("PDF 工作线程已停止。".into()));
+            let _ = reader.update(cx, |reader, cx| {
+                if reader.document_id == document {
+                    reader.outline.load = None;
+                    reader.outline.content = Some(result.map(Chapters::new));
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    pub(super) fn navigation_tabs(&self, c: Colors, cx: &Context<Self>) -> Div {
+        let mut tabs = div().flex().items_center().gap_1().pb_2();
+        for (tab, name, label) in [
+            (NavigationTab::Outline, "nav-outline", "目录"),
+            (NavigationTab::Bookmarks, "nav-bookmarks", "书签"),
+            (NavigationTab::Pages, "nav-pages", "页面"),
+        ] {
+            let selected = self.outline.tab == tab;
+            tabs = tabs.child(
+                div()
+                    .id(name)
+                    .tab_index(0)
+                    .cursor_pointer()
+                    .px(px(9.))
+                    .h(px(28.))
+                    .flex()
+                    .items_center()
+                    .rounded_sm()
+                    .text_size(px(13.))
+                    .text_color(if selected { c.accent } else { c.muted })
+                    .when(selected, |d| d.bg(c.canvas))
+                    .hover(move |d| d.bg(c.canvas))
+                    .focus(move |d| d.border_1().border_color(c.accent))
+                    .on_click(cx.listener(move |reader, _, _, cx| {
+                        reader.cancel_page_interaction();
+                        if tab == NavigationTab::Bookmarks {
+                            reader.show_bookmarks(cx);
+                        } else {
+                            reader.outline.tab = tab;
+                            cx.notify();
+                        }
+                    }))
+                    .child(label),
+            );
+        }
+        if self.outline.tab == NavigationTab::Outline
+            && let Some(Ok(chapters)) = &self.outline.content
+            && !chapters.branches.is_empty()
+        {
+            tabs = tabs.child(div().flex_1());
+            for (expand, id, glyph, tip, enabled) in [
+                (
+                    true,
+                    "outline-expand-all",
+                    "\u{e70d}",
+                    "全部展开",
+                    !chapters.collapsed.is_empty(),
+                ),
+                (
+                    false,
+                    "outline-collapse-all",
+                    "\u{e70e}",
+                    "全部折叠",
+                    chapters.collapsed.len() < chapters.branches.len(),
+                ),
+            ] {
+                tabs = tabs.child(
+                    div()
+                        .id(id)
+                        .w(px(22.))
+                        .h(px(26.))
+                        .flex_none()
+                        .flex()
+                        .justify_center()
+                        .items_center()
+                        .rounded_sm()
+                        .font_family("Segoe MDL2 Assets")
+                        .text_size(px(12.))
+                        .text_color(if enabled {
+                            c.muted
+                        } else {
+                            c.muted.opacity(0.45)
+                        })
+                        .tooltip(move |_, cx| cx.new(|_| ChapterTip(tip.into(), c)).into())
+                        .when(enabled, |d| {
+                            d.tab_index(0)
+                                .cursor_pointer()
+                                .hover(move |d| d.bg(c.canvas).text_color(c.ink))
+                                .focus(move |d| d.border_1().border_color(c.accent))
+                                .on_click(cx.listener(move |r, _, _, cx| {
+                                    r.set_all_chapters_expanded(expand, cx)
+                                }))
+                        })
+                        .child(glyph),
+                );
+            }
+        }
+        tabs
+    }
+
+    fn active_chapter(&self) -> Option<usize> {
+        self.outline.clicked.or_else(|| {
+            let chapters = self.outline.content.as_ref()?.as_ref().ok()?;
+            let sheet = self.layout.sheets.get(self.page)?;
+            let scroll_y = -f32::from(self.scroll.offset().y);
+            let top = (scroll_y - self.layout.offset(self.page, 0.) + 1.) / sheet.height;
+            chapters.chapter_at(self.page, top)
+        })
+    }
+
+    fn set_all_chapters_expanded(&mut self, expanded: bool, cx: &mut Context<Self>) {
+        let active = self.active_chapter();
+        if let Some(Ok(chapters)) = &mut self.outline.content {
+            chapters.set_all_expanded(expanded);
+            let row = active.map_or(0, |index| chapters.visible_row(index));
+            self.outline
+                .scroll
+                .scroll_to_item(row, ScrollStrategy::Center);
+            cx.notify();
+        }
+    }
+
+    fn toggle_chapter(&mut self, index: usize, cx: &mut Context<Self>) {
+        if let Some(Ok(chapters)) = &mut self.outline.content {
+            chapters.toggle(index);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn outline_list(&self, c: Colors, cx: &Context<Self>) -> AnyElement {
+        let message = |label: String| {
+            div()
+                .px_2()
+                .py_3()
+                .text_size(px(13.))
+                .text_color(c.muted)
+                .child(label)
+                .into_any_element()
+        };
+        let chapters = match &self.outline.content {
+            Some(Ok(chapters)) if !chapters.visible.is_empty() => chapters,
+            Some(Ok(_)) => return message("此文档没有内嵌目录".into()),
+            Some(Err(error)) => return message(error.clone()),
+            None => return message("正在读取目录…".into()),
+        };
+        let active = self
+            .active_chapter()
+            .map(|index| chapters.visible[chapters.visible_row(index)]);
+        let list = uniform_list(
+            "pdf-outline",
+            chapters.visible.len(),
+            cx.processor(move |reader, range: std::ops::Range<usize>, _, cx| {
+                let Some(Ok(chapters)) = &reader.outline.content else {
+                    return Vec::new();
+                };
+                chapters
+                    .visible
+                    .get(range)
+                    .unwrap_or(&[])
+                    .iter()
+                    .map(|&i| {
+                        let entry = &chapters.outline.entries[i];
+                        let target = entry.target;
+                        let has_children = chapters
+                            .outline
+                            .entries
+                            .get(i + 1)
+                            .is_some_and(|next| next.depth > entry.depth);
+                        let mut row = div()
+                            .id(("chapter", i))
+                            .w_full()
+                            .h(px(32.))
+                            .flex()
+                            .items_center()
+                            .pl(px(2. + 10. * entry.depth.min(6) as f32))
+                            .pr_1()
+                            .text_size(px(13.))
+                            .rounded_sm()
+                            .text_color(if active == Some(i) { c.accent } else { c.ink })
+                            .when(active == Some(i), |d| d.bg(c.canvas))
+                            .when(target.is_some() || has_children, |d| {
+                                d.cursor_pointer()
+                                    .tab_index(0)
+                                    .hover(move |d| d.bg(c.canvas))
+                                    .on_click(cx.listener(move |r, _, window, cx| {
+                                        if let Some(target) = target {
+                                            if window.viewport_size().width < px(820.) {
+                                                r.pages_open = false;
+                                            }
+                                            r.follow_link(target, Some(i), window, cx);
+                                        } else {
+                                            r.toggle_chapter(i, cx);
+                                        }
+                                    }))
+                            });
+                        if has_children {
+                            row = row.child(
+                                div()
+                                    .id(("chapter-fold", i))
+                                    .w(px(18.))
+                                    .h_full()
+                                    .flex_none()
+                                    .flex()
+                                    .justify_center()
+                                    .items_center()
+                                    .cursor_pointer()
+                                    .text_color(c.muted)
+                                    .on_click(cx.listener(move |r, _, _, cx| {
+                                        cx.stop_propagation();
+                                        r.toggle_chapter(i, cx);
+                                    }))
+                                    .child(if chapters.collapsed.contains(&i) {
+                                        "▸"
+                                    } else {
+                                        "▾"
+                                    }),
+                            );
+                        } else {
+                            row = row.child(div().w(px(18.)).flex_none());
+                        }
+                        let title = entry.title.clone();
+                        let tip = title.clone();
+                        row.child(
+                            div()
+                                .id(("chapter-title", i))
+                                .flex()
+                                .items_center()
+                                .h_full()
+                                .flex_1()
+                                .min_w_0()
+                                .gap_1()
+                                .tooltip(move |_, cx| cx.new(|_| ChapterTip(tip.clone(), c)).into())
+                                .child(div().flex_1().min_w_0().truncate().child(title))
+                                .when_some(target, |d, target| {
+                                    d.child(
+                                        div()
+                                            .flex_none()
+                                            .text_xs()
+                                            .text_color(c.muted)
+                                            .child((target.page + 1).to_string()),
+                                    )
+                                }),
+                        )
+                    })
+                    .collect()
+            }),
+        )
+        .track_scroll(self.outline.scroll.clone())
+        .w_full()
+        .flex_1()
+        .min_h_0();
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .child(list)
+            .when(chapters.outline.truncated, |d| {
+                d.child(message("仅列出前 8192 项".into()))
+            })
+            .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Chapters;
+    use crate::pdf::outline::{Outline, OutlineEntry};
+
+    fn chapters(depths: &[usize]) -> Chapters {
+        Chapters::new(Outline {
+            entries: depths
+                .iter()
+                .map(|&depth| OutlineEntry {
+                    title: String::new(),
+                    depth,
+                    open: true,
+                    uri: None,
+                    target: None,
+                })
+                .collect(),
+            truncated: false,
+        })
+    }
+
+    #[test]
+    fn bulk_folding_covers_nested_branches_and_preserves_the_chapter_index() {
+        let mut tree = chapters(&[0, 1, 2, 3, 1, 0, 1, 0]);
+        tree.toggle(2);
+        tree.set_all_expanded(false);
+        assert_eq!(tree.visible, [0, 5, 7]);
+        assert_eq!(tree.visible[tree.visible_row(3)], 0);
+        assert_eq!(tree.visible[tree.visible_row(6)], 5);
+        tree.toggle(0);
+        assert_eq!(tree.visible, [0, 1, 4, 5, 7]);
+        tree.set_all_expanded(true);
+        assert_eq!(tree.visible, (0..8).collect::<Vec<_>>());
+        assert_eq!(tree.visible[tree.visible_row(3)], 3);
+        assert!(tree.collapsed.is_empty());
+        assert!(chapters(&[0, 0]).branches.is_empty());
+    }
+}

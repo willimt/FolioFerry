@@ -1,0 +1,139 @@
+use super::{Colors, Reader, tabs::HeaderTip};
+use gpui::{prelude::*, *};
+
+const TOP_RESIZE_INSET: f32 = 4.;
+
+impl Reader {
+    pub(crate) fn settings_titlebar(&self, window: &Window, cx: &Context<Self>) -> Div {
+        let system_dark = matches!(
+            window.appearance(),
+            WindowAppearance::Dark | WindowAppearance::VibrantDark
+        );
+        let colors = Colors::new(self.prefs.palette, self.prefs.uses_dark(system_dark));
+        div()
+            .h(px(34.))
+            .w_full()
+            .flex()
+            .flex_none()
+            .items_center()
+            .bg(if window.is_window_active() {
+                colors.chrome
+            } else {
+                colors.panel
+            })
+            .border_b_1()
+            .border_color(colors.line)
+            .child(
+                drag_region().child(
+                    div()
+                        .pl(px(14.))
+                        .text_size(px(13.))
+                        .text_color(colors.ink)
+                        .child("设置"),
+                ),
+            )
+            .child(caption_controls(colors, window, cx))
+    }
+}
+
+/// Only put non-interactive content in this region. The window manager owns
+/// its drag, double-click, and system-menu gestures.
+pub(super) fn drag_region() -> Div {
+    div()
+        .relative()
+        .h_full()
+        .min_w_0()
+        .flex_1()
+        .flex()
+        .items_center()
+        .child(
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .top(px(TOP_RESIZE_INSET))
+                .bottom_0()
+                .window_control_area(WindowControlArea::Drag),
+        )
+}
+
+pub(super) fn caption_controls(c: Colors, window: &Window, _: &Context<Reader>) -> Div {
+    let maximized = window.is_maximized();
+    let ink = if window.is_window_active() {
+        c.ink
+    } else {
+        c.muted
+    };
+    let inset = if maximized { 0. } else { TOP_RESIZE_INSET };
+    let mut controls = div().h_full().flex_none().flex();
+    for (id, glyph, area) in [
+        ("caption-minimize", '\u{e921}', WindowControlArea::Min),
+        (
+            "caption-maximize",
+            if maximized { '\u{e923}' } else { '\u{e922}' },
+            WindowControlArea::Max,
+        ),
+        ("caption-close", '\u{e8bb}', WindowControlArea::Close),
+    ] {
+        let is_close = area == WindowControlArea::Close;
+        let native_hover = area == WindowControlArea::Max;
+        controls = controls.child(
+            div()
+                .id(id)
+                .relative()
+                .w(px(46.))
+                .h_full()
+                .text_color(ink)
+                .hover(move |style| {
+                    if is_close {
+                        style.bg(rgb(0xc42b1c)).text_color(white())
+                    } else {
+                        style.bg(c.canvas).text_color(c.ink)
+                    }
+                })
+                // Let Windows handle hover over Max for its snap layout flyout.
+                // Other caption buttons show the same tooltip as our tools.
+                .when(!native_hover, |d| {
+                    d.on_mouse_move(|_, _, cx| cx.stop_propagation())
+                })
+                .child(
+                    canvas(
+                        |_, _, _| (),
+                        move |bounds, (), window, cx| {
+                            // Text elements shape before hover styles are resolved.
+                            // Paint the symbol in the same hover color as its surface.
+                            let glyph: SharedString = glyph.to_string().into();
+                            let mut run = window.text_style().to_run(glyph.len());
+                            run.font = font("Segoe MDL2 Assets");
+                            let line =
+                                window
+                                    .text_system()
+                                    .shape_line(glyph, px(10.), &[run], None);
+                            let origin = point(bounds.center().x - line.width * 0.5, bounds.top());
+                            let _ = line.paint(origin, bounds.size.height, window, cx);
+                        },
+                    )
+                    .size_full(),
+                )
+                // Only the native hit area has a top inset so the entire button
+                // can be painted while Windows keeps its resize edge.
+                .child(
+                    div()
+                        .id("caption-hit")
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .top(px(inset))
+                        .bottom_0()
+                        .window_control_area(area)
+                        .when(!native_hover, |d| {
+                            d.tooltip(move |_, cx| {
+                                let label = if is_close { "关闭" } else { "最小化" };
+                                cx.new(|_| HeaderTip(label.into(), c)).into()
+                            })
+                        }),
+                ),
+        );
+    }
+    controls
+}

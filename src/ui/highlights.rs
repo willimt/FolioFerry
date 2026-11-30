@@ -1,0 +1,418 @@
+use super::*;
+use crate::pdf::{
+    highlights::{HIGHLIGHT_ALPHA, Highlight},
+    notes::Note,
+    selection::SelectedRun,
+};
+use futures_channel::oneshot;
+use std::path::Path;
+
+pub(in crate::ui) mod draft;
+mod history;
+mod original;
+pub(super) use history::AnnotationEditor;
+
+impl Reader {
+    pub(super) fn export_working_copy(
+        &mut self,
+        path: PathBuf,
+        cx: &mut Context<Self>,
+    ) -> oneshot::Receiver<Result<(), String>> {
+        if !self.apply_note_draft(cx) {
+            let (tx, rx) = oneshot::channel();
+            let _ = tx.send(Err("请检查便签内容后重试".into()));
+            return rx;
+        }
+        let (highlights, notes, edits) = self.annotations.snapshot();
+        self.export_with_forms(
+            path,
+            highlights,
+            notes,
+            edits,
+            self.annotations.graphics().cloned().collect(),
+            cx,
+        )
+    }
+    pub(super) fn annotations_dirty(&self) -> bool {
+        self.annotations.dirty() || self.note_draft_dirty() || self.forms_dirty()
+    }
+
+    pub(super) fn has_edits_to_save(&self) -> bool {
+        self.annotations_dirty() || self.annotations.has_annotations() || self.has_form_changes()
+    }
+
+    pub(super) fn saving_annotations(&self) -> bool {
+        self.annotations.saving
+    }
+
+    pub(super) fn add_highlight(
+        &mut self,
+        pages: Vec<(usize, Vec<SelectedRun>)>,
+        cx: &mut Context<Self>,
+    ) {
+        let style = std::mem::take(&mut self.markup.text_style);
+        let is_highlight = style == crate::pdf::highlights::TextStyle::Highlight;
+        let pages = pages
+            .into_iter()
+            .map(|(page, runs)| {
+                (
+                    page,
+                    runs.into_iter()
+                        .map(|run| if is_highlight { run.band } else { run.ink })
+                        .collect(),
+                )
+            })
+            .collect();
+        self.annotations.add_highlight(Highlight {
+            style,
+            pages,
+            color: if is_highlight {
+                self.prefs.highlight_color.rgb()
+            } else {
+                self.ink_color()
+            },
+        });
+        self.notify_annotation_change(cx);
+    }
+
+    pub(super) fn change_note(
+        &mut self,
+        id: Option<u64>,
+        note: Option<Note>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.saving_annotations() {
+            return;
+        }
+        self.annotations.change_note(id, note);
+        self.notify_annotation_change(cx);
+    }
+
+    pub(super) fn change_embedded_note(
+        &mut self,
+        page: usize,
+        index: usize,
+        original: &str,
+        text: String,
+        cx: &mut Context<Self>,
+    ) {
+        if self.saving_annotations() {
+            return;
+        }
+        self.annotations
+            .change_embedded_note(page, index, original, text);
+        self.notify_annotation_change(cx);
+    }
+
+    pub(super) fn notify_annotation_change(&mut self, cx: &mut Context<Self>) {
+        self.selection.error = None;
+        self.message.clear();
+        cx.emit(TabRequest::AnnotationsChanged(self.annotations_dirty()));
+        self.queue_draft(cx);
+        cx.notify();
+    }
+
+    pub(super) fn step_annotation_history(&mut self, redo: bool, cx: &mut Context<Self>) {
+        if self.saving_annotations() || !self.prepare_note_history(cx) {
+            return;
+        }
+        if self.annotations.step(redo) {
+            self.notify_annotation_change(cx);
+        }
+    }
+
+    pub(super) fn annotation_layer(
+        &self,
+        page: usize,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let reader = cx.entity();
+        canvas(
+            |_, _, _| (),
+            move |bounds, _, window, cx| {
+                let editor = &reader.read(cx).annotations;
+                for (mark, index) in editor.highlights_on_page(page) {
+                    let [r, g, b] = mark.color;
+                    let tint = rgba(u32::from_be_bytes([r, g, b, HIGHLIGHT_ALPHA]));
+                    for rect in &mark.pages[index].1 {
+                        let start = point(
+                            bounds.left() + bounds.size.width * rect.left,
+                            bounds.top() + bounds.size.height * rect.top,
+                        );
+                        let end = point(
+                            bounds.left() + bounds.size.width * rect.right,
+                            bounds.top() + bounds.size.height * rect.bottom,
+                        );
+                        if mark.style == crate::pdf::highlights::TextStyle::Highlight {
+                            window.paint_quad(fill(Bounds::from_corners(start, end), tint));
+                        } else {
+                            let percent =
+                                if mark.style == crate::pdf::highlights::TextStyle::Underline {
+                                    0.93
+                                } else {
+                                    0.5
+                                };
+                            let y = start.y + (end.y - start.y) * percent;
+                            let thickness =
+                                (bounds.size.width / reader.read(cx).sizes[page].0 as f32 * 0.85)
+                                    .max(px(0.65));
+                            window.paint_quad(fill(
+                                Bounds::new(
+                                    point(start.x, y - thickness * 0.5),
+                                    size(end.x - start.x, thickness),
+                                ),
+                                rgba(u32::from_be_bytes([r, g, b, 255])),
+                            ));
+                        }
+                    }
+                }
+            },
+        )
+        .absolute()
+        .inset_0()
+        .size_full()
+    }
+
+    pub(super) fn annotation_controls(
+        &self,
+        mut footer: Div,
+        colors: Colors,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Div {
+        // Use icons when space is shared with navigation in a narrow window.
+        let compact = f32::from(window.viewport_size().width) < 820.;
+        let action = |id,
+                      label: &'static str,
+                      glyph: &'static str,
+                      tip: &'static str,
+                      f: fn(&mut Self, &mut Window, &mut Context<Self>)| {
+            self.button(
+                id,
+                if compact { glyph } else { label },
+                colors,
+                false,
+                move |r, window, cx| {
+                    window.focus(&r.focus);
+                    f(r, window, cx);
+                },
+                cx,
+            )
+            .flex_none()
+            .px(px(if compact { 6. } else { 8. }))
+            .when(compact, |d| {
+                d.font_family("Segoe MDL2 Assets").text_size(px(13.))
+            })
+            .tooltip(move |_, cx| cx.new(|_| tabs::HeaderTip(tip.into(), colors)).into())
+        };
+        if self.has_selection() {
+            footer = footer.child(action(
+                "copy-selection",
+                "复制选区",
+                "\u{e8c8}",
+                "复制选区（Ctrl+C）",
+                |r, _, cx| r.copy_selection(cx),
+            ));
+            if !self.saving_annotations() {
+                footer = footer.child(action(
+                    "mark-selection",
+                    "高亮",
+                    "\u{e7e6}",
+                    "添加高亮（Ctrl+Shift+H）",
+                    |r, _, cx| r.mark_selection(cx),
+                ));
+            }
+        }
+        if self.saving_annotations() {
+            return footer;
+        }
+        if self.annotations.can_undo() {
+            footer = footer.child(action(
+                "undo-highlight",
+                "撤销",
+                "\u{e7a7}",
+                "撤销批注（Ctrl+Z）",
+                |r, _, cx| r.step_annotation_history(false, cx),
+            ));
+        }
+        if self.annotations.can_redo() {
+            footer = footer.child(action(
+                "redo-highlight",
+                "重做",
+                "\u{e7a6}",
+                "重做批注（Ctrl+Y）",
+                |r, _, cx| r.step_annotation_history(true, cx),
+            ));
+        }
+        if self.annotations_dirty() || self.annotations.has_annotations() || self.has_form_changes()
+        {
+            footer = footer.child(action(
+                "save-highlights",
+                "保存副本",
+                "\u{e792}",
+                "保存带批注的 PDF 副本（Ctrl+S）",
+                |r, w, cx| {
+                    r.save_annotations(w, cx);
+                },
+            ));
+        }
+        footer
+    }
+
+    pub(super) fn saved_copy_link(&self, colors: Colors, cx: &Context<Self>) -> Option<AnyElement> {
+        if self.saving_annotations()
+            || self.annotations_dirty()
+            || !self.message.is_empty()
+            || self.selection.error.is_some()
+        {
+            return None;
+        }
+        let path = self.annotations.last_copy.clone()?;
+        let label = format!("已保存 · 打开副本 {}", path.file_name()?.to_string_lossy());
+        let location = path.display().to_string();
+        Some(
+            div()
+                .id("open-highlight-copy")
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_color(colors.accent)
+                .cursor_pointer()
+                .tab_index(0)
+                .hover(|style| style.underline())
+                .focus(|style| style.underline())
+                .tooltip(move |_, cx| cx.new(|_| tabs::HeaderTip(location.clone(), colors)).into())
+                .on_click(
+                    cx.listener(move |_, _, _, cx| cx.emit(TabRequest::Open(vec![path.clone()]))),
+                )
+                .child(label)
+                .into_any_element(),
+        )
+    }
+
+    /// The close guard awaits the same save operation as the toolbar. Edits are
+    /// paused through the dialog and export so its savepoint is unambiguous.
+    pub(super) fn save_annotations(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<oneshot::Receiver<bool>> {
+        if self.count == 0 || self.saving_annotations() || !self.apply_note_draft(cx) {
+            return None;
+        }
+        // Applying a draft removes its editor. Restore the active reader's
+        // keyboard focus before opening the native Save As dialog.
+        if self
+            .workspace
+            .upgrade()
+            .is_some_and(|ws| ws.read(cx).is_active_tab(cx.entity_id()))
+        {
+            window.focus(&self.focus);
+        }
+        let source = self.path.as_ref()?;
+        let suffix = if self.has_edits_to_save() {
+            "批注"
+        } else {
+            "副本"
+        };
+        let default = source.with_file_name(format!(
+            "{}-{suffix}.pdf",
+            source.file_stem()?.to_string_lossy()
+        ));
+        let suggested = self.annotations.last_copy.as_deref().unwrap_or(&default);
+        let picker = cx.prompt_for_new_path(
+            suggested.parent().unwrap_or(Path::new(".")),
+            suggested.file_name().and_then(|s| s.to_str()),
+        );
+        let (done, result) = oneshot::channel();
+        self.annotations.saving = true;
+        self.selection.error = None;
+        self.message.clear();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let outcome: Result<Option<PathBuf>, String> = async {
+                let chosen = picker
+                    .await
+                    .map_err(|_| "保存对话框已断开".to_string())?
+                    .map_err(|e| format!("无法打开保存对话框：{e}"))?;
+                let Some(path) = chosen else {
+                    return Ok(None);
+                };
+                let path = pdf_destination(path)?;
+                let export = this
+                    .update(cx, |r, cx| {
+                        let workspace = r.workspace.upgrade().ok_or("阅读窗口已经关闭")?;
+                        if workspace
+                            .read(cx)
+                            .open_document_paths()
+                            .iter()
+                            .any(|p| crate::session::same_path(p, &path))
+                        {
+                            return Err(
+                                "该 PDF 已在当前窗口打开，请为副本选择其他文件名。".to_string()
+                            );
+                        }
+                        let (highlights, notes, edits) = r.annotations.snapshot();
+                        Ok(r.export_with_forms(
+                            path.clone(),
+                            highlights,
+                            notes,
+                            edits,
+                            r.annotations.graphics().cloned().collect(),
+                            cx,
+                        ))
+                    })
+                    .map_err(|e| e.to_string())??;
+                export
+                    .await
+                    .map_err(|_| "PDF 工作线程已停止".to_string())??;
+                Ok(Some(path))
+            }
+            .await;
+            let _ = this.update(cx, |r, cx| {
+                r.annotations.saving = false;
+                let saved = match outcome {
+                    Ok(Some(path)) => {
+                        r.message.clear();
+                        r.selection.error = None;
+                        r.annotations.mark_saved();
+                        r.mark_forms_saved();
+                        r.annotations.last_copy = Some(path);
+                        cx.emit(TabRequest::AnnotationsChanged(false));
+                        match r.clear_markup_draft() {
+                            Ok(()) => true,
+                            Err(e) => {
+                                r.message = format!("PDF 副本已保存。{e}");
+                                false
+                            }
+                        }
+                    }
+                    Ok(None) => false,
+                    Err(e) => {
+                        r.selection.error = None;
+                        r.message = format!("保存失败：{e}");
+                        false
+                    }
+                };
+                let _ = done.send(saved);
+                cx.notify();
+            });
+        })
+        .detach();
+        Some(result)
+    }
+}
+
+fn pdf_destination(mut path: PathBuf) -> Result<PathBuf, String> {
+    match path.extension() {
+        Some(ext) if ext.eq_ignore_ascii_case("pdf") => (),
+        None => {
+            path.set_extension("pdf");
+            if path.try_exists().map_err(|e| e.to_string())? {
+                return Err("补全 .pdf 后目标文件已存在，请在保存对话框中选择完整文件名。".into());
+            }
+        }
+        Some(_) => return Err("请使用 .pdf 文件扩展名保存副本。".into()),
+    }
+    Ok(path)
+}

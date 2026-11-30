@@ -1,0 +1,424 @@
+use super::{Api, OwnedHandle, Raw, page_point};
+use std::{fmt::Write as _, sync::Arc};
+
+pub type Vertex = [f32; 2];
+#[derive(Clone)]
+pub struct Listing {
+    pub page: usize,
+    pub index: usize,
+    pub label: &'static str,
+    pub text: String,
+}
+
+impl super::PdfDocument {
+    pub fn draft_key(&self) -> Option<String> {
+        use sha2::{Digest, Sha256};
+        use std::os::windows::{ffi::OsStrExt, io::AsRawHandle};
+        use windows::Win32::{
+            Foundation::HANDLE,
+            Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle},
+        };
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        unsafe {
+            GetFileInformationByHandle(HANDLE(self._memory._file.as_raw_handle()), &mut info)
+        }
+        .ok()?;
+        let mut hash = Sha256::new();
+        for c in self
+            .path
+            .canonicalize()
+            .unwrap_or_else(|_| self.path.clone())
+            .as_os_str()
+            .encode_wide()
+        {
+            hash.update(c.to_le_bytes());
+        }
+        for value in [
+            info.dwVolumeSerialNumber,
+            info.nFileIndexHigh,
+            info.nFileIndexLow,
+            info.nFileSizeHigh,
+            info.nFileSizeLow,
+            info.ftLastWriteTime.dwHighDateTime,
+            info.ftLastWriteTime.dwLowDateTime,
+        ] {
+            hash.update(value.to_le_bytes());
+        }
+        let bytes = unsafe {
+            std::slice::from_raw_parts(self._memory.start.as_ptr().cast::<u8>(), self._memory.len)
+        };
+        hash.update(&bytes[..bytes.len().min(65536)]);
+        hash.update(&bytes[bytes.len().saturating_sub(65536)..]);
+        Some(format!("{:x}", hash.finalize()))
+    }
+    pub fn annotation_listing(&self, index: usize) -> Result<Vec<Listing>, String> {
+        let p = self.page(index)?;
+        let api = &self.runtime.api;
+        let mut rows = Vec::new();
+        for i in 0..unsafe { (api.FPDFPage_GetAnnotCount)(p.raw) } {
+            let raw = unsafe { (api.FPDFPage_GetAnnot)(p.raw, i) };
+            if raw.is_null() {
+                continue;
+            }
+            let a = OwnedHandle {
+                raw,
+                close: api.FPDFPage_CloseAnnot,
+            };
+            let label = match unsafe { (api.FPDFAnnot_GetSubtype)(a.raw) } {
+                1 => "便签",
+                3 => "文本框",
+                4 => "直线",
+                5 => "矩形",
+                6 => "椭圆",
+                7 => "多边形",
+                8 => "折线",
+                9 => "高亮",
+                10 => "下划线",
+                11 => "波浪线",
+                12 => "删除线",
+                13 => "图章",
+                15 => "笔迹",
+                _ => continue,
+            };
+            let text =
+                super::notes::string_value(api, a.raw, c"Contents", 32_768).unwrap_or_default();
+            rows.push(Listing {
+                page: index,
+                index: i as usize,
+                label,
+                text,
+            });
+        }
+        Ok(rows)
+    }
+}
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
+pub enum Kind {
+    Ink,
+    Signature,
+    Rectangle,
+    Ellipse,
+    Arrow,
+    Stamp,
+    Text,
+}
+impl Kind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Ink => "画笔",
+            Self::Signature => "手写签名",
+            Self::Rectangle => "矩形",
+            Self::Ellipse => "椭圆",
+            Self::Arrow => "箭头",
+            Self::Stamp => "图片签名",
+            Self::Text => "文本框",
+        }
+    }
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
+pub struct Picture {
+    pub width: u32,
+    pub height: u32,
+    pub bgra: Vec<u8>,
+    pub png: Vec<u8>,
+}
+impl Picture {
+    pub(crate) fn from_image(img: image::DynamicImage, png: Vec<u8>) -> Self {
+        let (width, height) = (img.width(), img.height());
+        let mut bgra = img.into_rgba8().into_raw();
+        for pixel in bgra.chunks_exact_mut(4) {
+            pixel.swap(0, 2);
+        }
+        Self {
+            width,
+            height,
+            bgra,
+            png,
+        }
+    }
+    pub(crate) fn from_draft_png(png: Vec<u8>) -> Result<Self, String> {
+        let mut reader =
+            image::ImageReader::with_format(std::io::Cursor::new(&png), image::ImageFormat::Png);
+        let mut limits = image::Limits::default();
+        limits.max_image_width = Some(2048);
+        limits.max_image_height = Some(2048);
+        reader.limits(limits);
+        let decoded = reader
+            .decode()
+            .map_err(|e| format!("无法读取草稿图片：{e}"))?;
+        Ok(Self::from_image(decoded, png))
+    }
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
+pub struct Graphic {
+    pub page: usize,
+    pub kind: Kind,
+    pub color: [u8; 3],
+    pub weight: f32,
+    /// Normalized displayed-page coordinates. An image uses its top-left and bottom-right corners.
+    pub paths: Vec<Vec<Vertex>>,
+    pub image: Option<Arc<Picture>>,
+    pub caption: Option<String>,
+}
+
+pub(super) fn write(api: &Api, doc: Raw, page: Raw, g: &Graphic) -> Result<(), String> {
+    let mut paths = Vec::new();
+    let mut bounds = [f32::MAX, f32::MIN, f32::MIN, f32::MAX];
+    for stroke in &g.paths {
+        if stroke.len() < 2 {
+            return Err("批注笔迹为空".into());
+        }
+        let mut path = Vec::with_capacity(stroke.len());
+        for &[x, y] in stroke {
+            if !(0.0..=1.).contains(&x) || !(0.0..=1.).contains(&y) {
+                return Err("批注坐标超出页面".into());
+            }
+            let (x, y) = page_point(api, page, x.into(), y.into())?;
+            let v = [x as f32, y as f32];
+            bounds = [
+                bounds[0].min(v[0]),
+                bounds[1].max(v[1]),
+                bounds[2].max(v[0]),
+                bounds[3].min(v[1]),
+            ];
+            path.push(v);
+        }
+        paths.push(path);
+    }
+    if paths.is_empty() {
+        return Err("没有可写入的批注".into());
+    }
+    let subtype = match g.kind {
+        Kind::Rectangle => 5,
+        Kind::Ellipse => 6,
+        Kind::Stamp => 13,
+        Kind::Text => 3,
+        _ => 15,
+    };
+    let raw = unsafe { (api.FPDFPage_CreateAnnot)(page, subtype) };
+    if raw.is_null() {
+        return Err("PDF 引擎未能创建批注".into());
+    }
+    let a = OwnedHandle {
+        raw,
+        close: api.FPDFPage_CloseAnnot,
+    };
+    let [r, bg, b] = g.color.map(u32::from);
+    if subtype != 13 {
+        let pad = g.weight;
+        bounds = [
+            bounds[0] - pad,
+            bounds[1] + pad,
+            bounds[2] + pad,
+            bounds[3] - pad,
+        ];
+    }
+    if unsafe {
+        (api.FPDFAnnot_SetFlags)(a.raw, 4) == 0
+            || (api.FPDFAnnot_SetRect)(a.raw, &bounds) == 0
+            || (api.FPDFAnnot_SetColor)(a.raw, 0, r, bg, b, 255) == 0
+    } {
+        return Err("无法设置批注属性".into());
+    }
+    let title: Vec<u16> = g
+        .caption
+        .as_deref()
+        .unwrap_or(g.kind.label())
+        .encode_utf16()
+        .chain(Some(0))
+        .collect();
+    if unsafe { (api.FPDFAnnot_SetStringValue)(a.raw, c"Contents".as_ptr(), title.as_ptr()) } == 0 {
+        return Err("无法写入批注说明".into());
+    }
+    if let Some(picture) = &g.image {
+        let stroke = &g.paths[0];
+        let (&[left, top], &[right, bottom]) = (stroke.first().unwrap(), stroke.last().unwrap());
+        let project = |x: f32, y: f32| page_point(api, page, x.into(), y.into());
+        let (x, y) = project(left, bottom)?;
+        let (u, v) = project(right, bottom)?;
+        let (s, t) = project(left, top)?;
+        let matrix = [
+            (u - x) as f32,
+            (v - y) as f32,
+            (s - x) as f32,
+            (t - y) as f32,
+            x as f32,
+            y as f32,
+        ];
+        let w = picture.width as i32;
+        let h = picture.height as i32;
+        if w <= 0 || h <= 0 || picture.bgra.len() != w as usize * h as usize * 4 {
+            return Err("签名图像无效".into());
+        }
+        let raw =
+            unsafe { (api.FPDFBitmap_CreateEx)(w, h, 4, picture.bgra.as_ptr() as Raw, w * 4) };
+        if raw.is_null() {
+            return Err("无法创建签名位图".into());
+        }
+        let bitmap = OwnedHandle {
+            raw,
+            close: api.FPDFBitmap_Destroy,
+        };
+        let raw = unsafe { (api.FPDFPageObj_NewImageObj)(doc) };
+        if raw.is_null() {
+            return Err("无法创建签名图像".into());
+        }
+        let obj = OwnedHandle {
+            raw,
+            close: api.FPDFPageObj_Destroy,
+        };
+        let inserted = unsafe {
+            (api.FPDFImageObj_SetBitmap)(std::ptr::null_mut(), 0, obj.raw, bitmap.raw) != 0
+                && (api.FPDFPageObj_SetMatrix)(obj.raw, &matrix) != 0
+                && (api.FPDFAnnot_AppendObject)(a.raw, obj.raw) != 0
+        };
+        if !inserted {
+            return Err("无法嵌入签名图像".into());
+        }
+        std::mem::forget(obj); // Annotation owns the image after AppendObject.
+        return Ok(());
+    }
+    let [r, green, b] = g.color.map(|v| f32::from(v) / 255.);
+    let mut appearance = format!(
+        "q {r:.4} {green:.4} {b:.4} RG {r:.4} {green:.4} {b:.4} rg {:.3} w 1 J 1 j\n",
+        g.weight
+    );
+    for path in &paths {
+        if subtype == 15
+            && unsafe { (api.FPDFAnnot_AddInkStroke)(a.raw, path.as_ptr(), path.len()) } < 0
+        {
+            return Err("无法保存笔迹坐标".into());
+        }
+        for (i, [x, y]) in path.iter().enumerate() {
+            writeln!(
+                appearance,
+                "{x:.4} {y:.4} {}",
+                if i == 0 { "m" } else { "l" }
+            )
+            .unwrap();
+        }
+        appearance.push_str(if g.kind == Kind::Text { "h\n" } else { "S\n" });
+    }
+    if g.kind == Kind::Text {
+        appearance.push_str("f*\n");
+    }
+    appearance.push('Q');
+    let wide: Vec<u16> = appearance.encode_utf16().chain(Some(0)).collect();
+    if unsafe { (api.FPDFAnnot_SetAP)(a.raw, 0, wide.as_ptr()) } == 0 {
+        return Err("无法写入批注外观".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+pub(super) fn check_export(engine: &super::PdfEngine, doc: &super::PdfDocument) {
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("签名.pdf");
+    let image = Arc::new(Picture {
+        width: 2,
+        height: 2,
+        bgra: vec![0, 0, 250, 255, 0, 0, 0, 0, 0, 0, 250, 255, 0, 0, 0, 0],
+        png: vec![],
+    });
+    let mut graphics = vec![];
+    for page in 0..2 {
+        for (i, kind) in [
+            Kind::Ink,
+            Kind::Signature,
+            Kind::Rectangle,
+            Kind::Ellipse,
+            Kind::Arrow,
+            Kind::Text,
+            Kind::Stamp,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let x = 0.05 + 0.13 * i as f32;
+            let y = 0.8;
+            let paths = if kind == Kind::Stamp {
+                vec![vec![[x, y], [x + 0.09, y + 0.1]]]
+            } else {
+                vec![vec![[x, y], [x + 0.09, y + 0.1], [x, y + 0.1], [x, y]]]
+            };
+            graphics.push(Graphic {
+                page,
+                kind,
+                paths,
+                color: [170, 20, 50],
+                weight: 1.6,
+                image: (kind == Kind::Stamp).then(|| image.clone()),
+                caption: (kind == Kind::Text).then(|| "图例".to_owned()),
+            });
+        }
+    }
+    use super::SearchRect;
+    use super::highlights::{Highlight, TextStyle};
+    let marks = [TextStyle::Underline, TextStyle::Strike].map(|style| Highlight {
+        pages: vec![(
+            0,
+            vec![SearchRect {
+                left: 0.2,
+                top: 0.1,
+                right: 0.6,
+                bottom: 0.15,
+            }],
+        )],
+        style,
+        color: [170, 20, 50],
+    });
+    doc.export_markup(&target, &marks, &[], &[], &graphics, std::iter::once(doc))
+        .unwrap();
+    let output = engine.open(&target, None).unwrap();
+    for page in 0..2 {
+        let rows = output.annotation_listing(page).unwrap();
+        assert!(rows.iter().any(|r| r.text == "图例" && r.label == "文本框"));
+        for t in ["画笔", "手写签名", "图片签名", "箭头"] {
+            assert!(rows.iter().any(|r| r.text == t));
+        }
+        if page == 0 {
+            for t in ["下划线", "删除线"] {
+                assert!(rows.iter().any(|r| r.label == t));
+            }
+        }
+        let clean = doc.render(page, 500).unwrap();
+        let render = output.render(page, 500).unwrap();
+        for i in 0..7 {
+            let x = 0.05 + 0.13 * i as f32;
+            let sample = |col: f32| {
+                let ix = ((col * render.width as f32) as usize
+                    + ((0.85 * render.height as f32) as usize) * render.width as usize)
+                    * 4;
+                &render.bgra[ix..ix + 4]
+            };
+            if i == 6 {
+                assert!(
+                    sample(x + 0.018)[2] > 180 && sample(x + 0.018)[0] < 50,
+                    "page {page} stamp pixels {:?}",
+                    sample(x + 0.018)
+                );
+                assert!(
+                    sample(x + 0.073)[0] > 200,
+                    "PNG alpha mask lost: {:?}",
+                    sample(x + 0.073)
+                );
+            }
+            let mut changed = 0;
+            for row in
+                ((0.78 * render.height as f32) as usize)..((0.92 * render.height as f32) as usize)
+            {
+                for col in ((x * render.width as f32) as usize)
+                    ..(((x + 0.1) * render.width as f32) as usize)
+                {
+                    let n = (row * render.width as usize + col) * 4;
+                    if render.bgra[n..n + 3] != clean.bgra[n..n + 3] {
+                        changed += 1;
+                    }
+                }
+            }
+            assert!(changed > 5, "page {page}, missing graphic {i}");
+        }
+    }
+}

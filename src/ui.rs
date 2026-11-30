@@ -1,0 +1,1627 @@
+use crate::{
+    pdf::links::PageLink,
+    preferences::{Palette, Preferences},
+    reader::{Page, PdfWorker, Viewport, Zoom},
+    settings_ui::lookup::LookupState,
+};
+use gpui::{prelude::*, *};
+use std::{
+    cell::Cell,
+    collections::{HashMap, HashSet, VecDeque},
+    ops::Range,
+    path::PathBuf,
+    rc::Rc,
+    sync::Arc,
+    time::Duration,
+};
+
+mod capture;
+mod commands;
+mod doc_tools;
+mod header;
+mod highlights;
+mod library;
+mod links;
+pub(super) mod markup;
+mod notes;
+mod outline_panel;
+mod page_number;
+mod page_sizes;
+mod properties;
+mod search;
+mod selection;
+mod sidebar;
+mod tabs;
+mod tiles;
+mod unlock;
+mod window_chrome;
+use tabs::TabRequest;
+pub(crate) use tabs::Workspace;
+#[path = "viewport.rs"]
+mod viewport;
+use crate::session::{ReadingPosition, Session};
+use search::SearchState;
+use viewport::{Layout, WheelAnchor};
+
+#[derive(Clone, Copy)]
+struct Colors {
+    chrome: Hsla,
+    paper: Hsla,
+    panel: Hsla,
+    canvas: Hsla,
+    ink: Hsla,
+    muted: Hsla,
+    line: Hsla,
+    accent: Hsla,
+}
+
+pub(crate) fn workspace_palette(palette: Palette, dark: bool) -> [u32; 7] {
+    match (palette, dark) {
+        (Palette::Zed, false) => [
+            0xfafafa, 0xebebec, 0xe4e4e5, 0x242529, 0x58585a, 0xc9c9ca, 0x5c78e2,
+        ],
+        (Palette::Zed, true) => [
+            0x282c33, 0x2f343e, 0x22252b, 0xdce0e5, 0xa9afbc, 0x464b57, 0x74ade8,
+        ],
+        (Palette::Fresh, false) => [
+            0xfcfdfe, 0xf5f7f9, 0xe8edf1, 0x243140, 0x5b6b7b, 0xd7dfe6, 0x4d7096,
+        ],
+        (Palette::Fresh, true) => [
+            0x222c35, 0x1c252e, 0x151b21, 0xe7edf2, 0xafbdca, 0x37424e, 0xacc9e3,
+        ],
+        (Palette::Ink, false) => [
+            0xfdfbf7, 0xf6f3ed, 0xe9e5db, 0x302b24, 0x776c60, 0xded7ca, 0x935d3b,
+        ],
+        (Palette::Ink, true) => [
+            0x29241f, 0x211e1a, 0x181612, 0xeee8df, 0xbcb0a1, 0x413930, 0xdfac7f,
+        ],
+    }
+}
+
+impl Colors {
+    fn new(palette: Palette, dark: bool) -> Self {
+        let [paper, panel, canvas, ink, muted, line, accent] =
+            workspace_palette(palette, dark).map(|color| Hsla::from(rgb(color)));
+        Self {
+            chrome: if palette == Palette::Zed {
+                rgb(if dark { 0x3b414d } else { 0xdcdcdd }).into()
+            } else {
+                panel
+            },
+            paper,
+            panel,
+            canvas,
+            ink,
+            muted,
+            line,
+            accent,
+        }
+    }
+}
+
+struct Raster {
+    label: String,
+    image: Arc<RenderImage>,
+    links: Rc<[PageLink]>,
+    notes: Vec<crate::pdf::notes::EmbeddedNote>,
+    bytes: usize,
+}
+
+impl Raster {
+    fn make_image(width: u32, height: u32, bgra: Vec<u8>) -> Result<Arc<RenderImage>, String> {
+        // PDFium and GPUI both use BGRA. RgbaImage is GPUI's byte container.
+        let buffer = image::RgbaImage::from_raw(width, height, bgra)
+            .ok_or_else(|| "页面像素数据不完整。".to_string())?;
+        Ok(Arc::new(RenderImage::new([image::Frame::new(buffer)])))
+    }
+    fn new(page: Page) -> Result<Self, String> {
+        let bitmap = page.bitmap;
+        let bytes = bitmap.bgra.len();
+        Ok(Self {
+            label: bitmap.label,
+            image: Self::make_image(bitmap.width, bitmap.height, bitmap.bgra)?,
+            links: bitmap.links.into(),
+            notes: bitmap.notes,
+            bytes,
+        })
+    }
+}
+
+struct Definition {
+    query: String,
+    word: String,
+    phonetic: String,
+    meaning: String,
+    anchor: Point<Pixels>,
+}
+
+pub(crate) struct Reader {
+    crop: capture::Crop,
+    properties: crate::pdf::properties::Properties,
+    unlock: Option<unlock::Prompt>,
+    pub(crate) prefs: Preferences,
+    pub(crate) dictionary: Entity<LookupState>,
+    workspace: WeakEntity<Workspace>,
+    document_tab: bool,
+    remember_open_file: bool,
+    pub(crate) settings_tab: usize,
+    pub(crate) message: String,
+    worker: PdfWorker,
+    view: Option<Viewport>,
+    document_id: u64,
+    next_id: u64,
+    generation: u64,
+    interaction_generation: u64,
+    path: Option<PathBuf>,
+    sizes: Vec<(f64, f64)>,
+    page_sizes: page_sizes::PageSizeLoader,
+    layout_dirty: bool,
+    layout_view: Option<(Viewport, Option<f32>)>,
+    layout: Layout,
+    visible: Range<usize>,
+    page: usize,
+    page_entry: Option<page_number::PageEntry>,
+    navigation_target: Option<usize>,
+    link_history: VecDeque<links::LinkOrigin>,
+    count: usize,
+    zoom: Zoom,
+    opening: bool,
+    busy_picker: bool,
+    render_task: Option<(usize, Task<()>)>,
+    page_interaction_task: Option<Task<()>>,
+    cache: HashMap<usize, Raster>,
+    tiles: tiles::TileCache,
+    failed: HashSet<usize>,
+    pub(crate) session: crate::session::Session,
+    pending_position: Option<ReadingPosition>,
+    last_position: Option<ReadingPosition>,
+    last_saved_position: Option<ReadingPosition>,
+    save_task: Option<Task<()>>,
+    viewport_width: f32,
+    viewport_height: f32,
+    wheel_remainder: f32,
+    wheel_anchor: Option<(Zoom, WheelAnchor)>,
+    definition: Option<Definition>,
+    selection: selection::Selection,
+    annotations: highlights::AnnotationEditor,
+    notes: notes::NoteTool,
+    can_annotate: bool,
+    search: SearchState,
+    recent_open: bool,
+    recent_anchor: Rc<Cell<Bounds<Pixels>>>,
+    pages_open: bool,
+    workspace_sidebar_width: Rc<Cell<Option<u16>>>,
+    sidebar_drag: Option<sidebar::Resize>,
+    palette: commands::CommandPalette,
+    library: library::Library,
+    markup: markup::MarkupTool,
+    tools: doc_tools::DocumentTools,
+    focus_mode: bool,
+    view_mode: viewport::ViewMode,
+    fit_page: bool,
+    pages_scroll: UniformListScrollHandle,
+    outline: outline_panel::OutlinePanel,
+    focus: FocusHandle,
+    scroll: ScrollHandle,
+    icon: Arc<Image>,
+}
+
+impl Reader {
+    fn new(
+        workspace: WeakEntity<Workspace>,
+        worker: PdfWorker,
+        dictionary: Entity<LookupState>,
+        workspace_sidebar_width: Rc<Cell<Option<u16>>>,
+        defaults: Option<&Entity<Reader>>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut errors = vec![];
+        let (prefs, session, icon) = if let Some(entity) = defaults {
+            let reader = entity.read(cx);
+            (
+                reader.prefs.clone(),
+                reader.session.clone(),
+                reader.icon.clone(),
+            )
+        } else {
+            let prefs = Preferences::load().unwrap_or_else(|e| {
+                errors.push(e);
+                Preferences::default()
+            });
+            let session = Session::load().unwrap_or_else(|e| {
+                errors.push(e);
+                Session::default()
+            });
+            let icon = Arc::new(Image::from_bytes(
+                ImageFormat::Png,
+                include_bytes!("../assets/icons/PaperRipple.png").to_vec(),
+            ));
+            (prefs, session, icon)
+        };
+        let focus = cx.focus_handle();
+        crate::settings_ui::updates::observe(cx);
+        cx.observe(&dictionary, |reader, dictionary, cx| {
+            let enabled = dictionary.read(cx).enabled();
+            let changed = reader.prefs.lookup_enabled != enabled;
+            reader.prefs.lookup_enabled = enabled;
+            if !changed && reader.definition.is_none() && reader.document_tab {
+                return;
+            }
+            if !reader.prefs.lookup_enabled {
+                reader.definition = None;
+                reader.selection.lookup_at = None;
+            } else if let Some(definition) = &reader.definition {
+                reader.define_word(&definition.query.clone(), definition.anchor, cx);
+            }
+            cx.notify();
+        })
+        .detach();
+        Self {
+            workspace,
+            crop: Default::default(),
+            unlock: None,
+            properties: Default::default(),
+            document_tab: defaults.is_some(),
+            remember_open_file: true,
+            zoom: Zoom::Percent(prefs.default_zoom),
+            prefs,
+            dictionary,
+            settings_tab: 0,
+            message: errors.join("　"),
+            worker,
+            view: None,
+            document_id: 0,
+            next_id: 0,
+            generation: 0,
+            session,
+            pending_position: None,
+            last_position: None,
+            last_saved_position: None,
+            save_task: None,
+            viewport_height: 0.,
+            viewport_width: 0.,
+            wheel_remainder: 0.,
+            wheel_anchor: None,
+            layout: Layout::default(),
+            sizes: Vec::new(),
+            page_sizes: Default::default(),
+            layout_dirty: false,
+            layout_view: None,
+            visible: 0..0,
+            interaction_generation: 0,
+            path: None,
+            page: 0,
+            page_entry: None,
+            navigation_target: None,
+            link_history: VecDeque::new(),
+            count: 0,
+            opening: false,
+            busy_picker: false,
+            render_task: None,
+            page_interaction_task: None,
+            cache: HashMap::new(),
+            tiles: Default::default(),
+            failed: HashSet::new(),
+            definition: None,
+            selection: Default::default(),
+            annotations: Default::default(),
+            notes: Default::default(),
+            can_annotate: false,
+            search: SearchState::new(cx),
+            recent_open: false,
+            recent_anchor: Default::default(),
+            pages_open: window.viewport_size().width >= px(820.),
+            workspace_sidebar_width,
+            sidebar_drag: None,
+            palette: commands::CommandPalette::new(cx),
+            library: Default::default(),
+            markup: Default::default(),
+            tools: Default::default(),
+            focus_mode: false,
+            view_mode: Default::default(),
+            fit_page: false,
+            pages_scroll: UniformListScrollHandle::new(),
+            outline: Default::default(),
+            focus,
+            scroll: ScrollHandle::new(),
+            icon,
+        }
+    }
+
+    pub(crate) fn open(&mut self, path: PathBuf, _window: &Window, cx: &mut Context<Self>) {
+        self.recent_open = false;
+        cx.emit(TabRequest::Open(vec![path]));
+    }
+
+    fn start_open(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.start_open_with_password(path, None, cx);
+    }
+
+    fn start_open_with_password(
+        &mut self,
+        path: PathBuf,
+        password: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.opening {
+            return;
+        }
+        self.flush_position();
+        self.cancel_page_interaction();
+        self.message.clear();
+        self.opening = true;
+        self.recent_open = false;
+        self.dismiss_search(cx);
+        self.search.input.update(cx, |input, cx| input.clear(cx));
+        self.next_id += 1;
+        let id = self.next_id;
+        let tried_password = password.is_some();
+        let preferred_page = self
+            .prefs
+            .remember_position
+            .then(|| self.session.position(&path))
+            .flatten()
+            .map_or(0, |p| p.page);
+        let opened = self
+            .worker
+            .open_with_password(id, path.clone(), password, preferred_page);
+        cx.spawn(async move |this, cx| {
+            let response = opened
+                .await
+                .unwrap_or_else(|_| Err("PDF 工作线程已停止，请重新启动阅读器。".into()));
+            let _ = this.update(cx, |r, cx| {
+                r.opening = false;
+                match response {
+                    Ok(opened) if !opened.sizes.is_empty() => {
+                        let sizes = opened.sizes;
+                        r.flush_position();
+                        r.reset_images(None, cx);
+                        if r.remember_open_file
+                            && let Err(e) = r.session.opened(&path)
+                        {
+                            r.message = e;
+                        }
+                        let remembered = r
+                            .prefs
+                            .remember_position
+                            .then(|| r.session.position(&path))
+                            .flatten();
+                        let position = remembered.unwrap_or(ReadingPosition {
+                            zoom: Some(r.prefs.default_zoom),
+                            ..ReadingPosition::default()
+                        });
+                        r.document_id = id;
+                        r.selection = Default::default();
+                        r.annotations = Default::default();
+                        r.tools = Default::default();
+                        r.notes = Default::default();
+                        r.can_annotate = opened.can_annotate;
+                        r.properties = opened.properties;
+                        r.path = Some(path);
+                        r.count = sizes.len();
+                        r.sizes = sizes;
+                        r.page_sizes = page_sizes::PageSizeLoader::new(r.count, opened.measured);
+                        r.restore_markup_draft(opened.draft_key, cx);
+                        r.wheel_remainder = 0.;
+                        r.wheel_anchor = None;
+                        r.outline = Default::default();
+                        r.page = position.page.min(r.count - 1);
+                        r.navigation_target = None;
+                        r.link_history.clear();
+                        r.zoom = position.zoom_mode(r.prefs.default_zoom);
+                        r.view_mode = position.view_mode.unwrap_or(r.prefs.default_view);
+                        r.fit_page = position.fit_page;
+                        r.pending_position = Some(position);
+                        r.last_position = remembered;
+                        r.last_saved_position = remembered;
+                        r.view = None;
+                        cx.emit(TabRequest::Opened);
+                        r.pages_scroll
+                            .scroll_to_item(r.page, ScrollStrategy::Center);
+                    }
+                    Ok(_) => cx.emit(TabRequest::Failed("PDF 中没有可显示的页面。".into())),
+                    Err(e) if e == crate::pdf::PASSWORD_REQUIRED => {
+                        cx.emit(TabRequest::ContinueOpening);
+                        r.unlock = Some(unlock::Prompt::new(path, tried_password, cx));
+                    }
+                    Err(e) => cx.emit(TabRequest::Failed(e)),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn pick(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.busy_picker {
+            return;
+        }
+        self.recent_open = false;
+        self.busy_picker = true;
+        self.cancel_page_interaction();
+        let picker = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("打开 PDF 文档".into()),
+        });
+        let handle = window.window_handle();
+        cx.spawn(async move |this, cx| {
+            let result = picker.await;
+            let _ = handle.update(cx, |_, _, cx| {
+                let _ = this.update(cx, |r, cx| {
+                    r.busy_picker = false;
+                    match result {
+                        Ok(Ok(Some(paths))) => cx.emit(TabRequest::Open(paths)),
+                        Ok(Err(e)) => r.message = format!("无法选择文件：{e}"),
+                        Err(_) => r.message = "文件选择窗口已断开。".into(),
+                        Ok(Ok(None)) => {}
+                    }
+                    cx.notify();
+                });
+            });
+        })
+        .detach();
+    }
+
+    fn tab_height(&self) -> f32 {
+        if self.document_tab && !self.focus_mode {
+            tabs::BAR_HEIGHT
+        } else {
+            0.
+        }
+    }
+
+    fn reading_width(&self, window: &Window) -> f32 {
+        let full = f32::from(window.viewport_size().width);
+        if !self.focus_mode && (self.pages_open || self.search.results_open) && full >= 820. {
+            full - self.sidebar_width(window)
+        } else {
+            full
+        }
+    }
+
+    fn toggle_pages(&mut self, _window: &Window, cx: &mut Context<Self>) {
+        if self.count == 0 {
+            return;
+        }
+        self.cancel_page_interaction();
+        self.pages_open = !(self.pages_open || self.search.results_open);
+        self.search.results_open = false;
+        self.pages_scroll
+            .scroll_to_item(self.page, ScrollStrategy::Center);
+        cx.notify();
+    }
+
+    fn viewport(&self, zoom: Zoom, window: &Window) -> Viewport {
+        let mut available_width = (self.reading_width(window) - 44.).max(1.);
+        if matches!(
+            self.view_mode,
+            viewport::ViewMode::Facing | viewport::ViewMode::Cover
+        ) {
+            available_width = ((available_width - 16.) / 2.).max(1.);
+        }
+        if self.fit_page
+            && let Some(&(w, h)) = self.sizes.get(
+                self.navigation_target
+                    .or(self.pending_position.map(|p| p.page))
+                    .unwrap_or(self.page)
+                    .min(self.count.saturating_sub(1)),
+            )
+        {
+            available_width = available_width.min(
+                (f32::from(window.viewport_size().height) - self.chrome_height() - 44.).max(1.)
+                    * (w / h) as f32,
+            );
+        }
+        Viewport {
+            zoom,
+            scale: window.scale_factor(),
+            available_width,
+        }
+    }
+
+    fn reset_images(&mut self, mut window: Option<&mut Window>, cx: &mut Context<Self>) {
+        self.tiles.clear(window.as_deref_mut(), cx);
+        self.generation += 1;
+        self.render_task = None;
+        self.failed.clear();
+        for (_, old) in self.cache.drain() {
+            cx.drop_image(old.image, window.as_deref_mut());
+        }
+    }
+
+    fn current_position(&self) -> Option<ReadingPosition> {
+        if let Some(mut position) = self.pending_position {
+            position.view_mode = Some(self.view_mode);
+            position.fit_page = self.fit_page;
+            return Some(position.with_zoom(self.zoom));
+        }
+        self.view?;
+        let offset = self.scroll.offset();
+        let y =
+            (-f32::from(offset.y)).clamp(0., (self.layout.height - self.viewport_height).max(0.));
+        let (mut page, fraction) = self.layout.anchor(y);
+        if self
+            .layout
+            .sheets
+            .get(self.page)
+            .is_some_and(|s| s.top == self.layout.sheets[page].top)
+        {
+            page = self.page;
+        }
+        let max_x = (self.layout.width - self.viewport_width).max(0.);
+        Some(
+            ReadingPosition {
+                page,
+                view_mode: Some(self.view_mode),
+                fit_page: self.fit_page,
+                y: fraction,
+                x: if max_x > 0. {
+                    (-f32::from(offset.x) / max_x).clamp(0., 1.)
+                } else {
+                    0.
+                },
+                ..ReadingPosition::default()
+            }
+            .with_zoom(self.zoom),
+        )
+    }
+
+    fn flush_position(&mut self) {
+        self.save_task = None;
+        if !self.remember_open_file || !self.prefs.remember_position {
+            return;
+        }
+        if let (Some(path), Some(position)) = (&self.path, self.current_position()) {
+            // Avoid rewriting progress when the view has not moved.
+            if self.last_saved_position != Some(position) {
+                match self.session.update_position(path, position) {
+                    Ok(()) => self.last_saved_position = Some(position),
+                    Err(error) => self.message = error,
+                }
+            }
+        }
+    }
+
+    fn track_position(&mut self, cx: &mut Context<Self>) {
+        let current = self.current_position();
+        if current == self.last_position {
+            return;
+        }
+        self.last_position = current;
+        if self.remember_open_file && self.prefs.remember_position {
+            let timer = cx.background_executor().timer(Duration::from_millis(400));
+            self.save_task = Some(cx.spawn(async move |this, cx| {
+                timer.await;
+                let _ = this.update(cx, |r, cx| {
+                    r.flush_position();
+                    if !r.message.is_empty() {
+                        cx.notify();
+                    }
+                });
+            }));
+        }
+    }
+
+    fn chrome_height(&self) -> f32 {
+        (if self.focus_mode {
+            0.
+        } else {
+            header::HEIGHT + 28. + self.tab_height()
+        }) + if self.search.visible {
+            search::BAR_HEIGHT
+        } else {
+            0.
+        }
+    }
+    fn prepare_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let width = self.reading_width(window);
+        let height = (f32::from(window.viewport_size().height) - self.chrome_height()).max(1.);
+        let single = self
+            .navigation_target
+            .or(self.pending_position.map(|p| p.page))
+            .unwrap_or(self.page)
+            .min(self.count - 1);
+        let view = self.viewport(self.zoom, window);
+        let wheel_anchor = self
+            .wheel_anchor
+            .take()
+            .filter(|(target, _)| *target == view.zoom && self.pending_position.is_none());
+        // In single-page fit-page mode each sheet has its own scale. Keep the
+        // document geometry keyed on the window size, not the current sheet.
+        let fit_height = (self.fit_page && self.view_mode == viewport::ViewMode::Single).then_some(
+            (f32::from(window.viewport_size().height) - self.chrome_height() - 44.).max(1.),
+        );
+        let mut layout_view = view;
+        if fit_height.is_some() {
+            layout_view.available_width = (width - 44.).max(1.);
+        }
+        if self.layout_dirty
+            || self.page_sizes.needs_layout(self.visible.clone())
+            || self.page_sizes.needs_layout(single..single + 1)
+            || self.view.is_none()
+            || self.layout_view != Some((layout_view, fit_height))
+            || self.viewport_width != width
+            || self.layout.mode != self.view_mode
+        {
+            let anchor = self.current_position();
+            self.layout = Layout::build(
+                &self.sizes,
+                layout_view,
+                width,
+                self.view_mode,
+                single,
+                fit_height,
+            );
+            self.layout_view = Some((layout_view, fit_height));
+            self.layout_dirty = false;
+            self.page_sizes.layout_applied();
+            self.pending_position = anchor;
+        } else if self.view_mode == viewport::ViewMode::Single && self.layout.single != single {
+            self.layout.select_single(single, width);
+        }
+        if self.view.is_none_or(|old| {
+            old.scale != view.scale
+                || old.zoom != view.zoom
+                || (view.zoom.is_fit_width() && old.available_width != view.available_width)
+        }) {
+            self.generation += 1;
+            self.render_task = None;
+            self.failed.clear();
+        }
+        self.view = Some(view);
+        self.viewport_width = width;
+        self.viewport_height = height;
+        if let Some((_, anchor)) = wheel_anchor {
+            let pan = self.layout.pan_for_anchor(&anchor, size(width, height));
+            self.scroll.set_offset(point(px(-pan.x), px(-pan.y)));
+            self.pending_position = None;
+        } else if let Some(p) = self.pending_position.take() {
+            let y = self
+                .layout
+                .offset(p.page, p.y)
+                .min((self.layout.height - height).max(0.));
+            self.scroll.set_offset(point(
+                px(-p.x * (self.layout.width - width).max(0.)),
+                px(-y),
+            ));
+        }
+        let y =
+            (-f32::from(self.scroll.offset().y)).clamp(0., (self.layout.height - height).max(0.));
+        self.visible = self.layout.visible(y, height);
+        if self.page_sizes.needs_layout(self.visible.clone()) {
+            cx.notify();
+        }
+        let max_y = (self.layout.height - height).max(0.);
+        let current = self
+            .navigation_target
+            .filter(|i| self.visible.contains(i))
+            .unwrap_or_else(|| {
+                if self.view_mode == viewport::ViewMode::Single {
+                    single
+                } else if max_y > 0. && y >= max_y - 0.5 {
+                    self.count - 1
+                } else {
+                    self.layout.anchor(y).0
+                }
+            });
+        if current != self.page {
+            self.page = current;
+            self.outline.clicked = None;
+            self.pages_scroll
+                .scroll_to_item(current, ScrollStrategy::Top);
+        }
+        self.track_position(cx);
+        self.prepare_rasters(view, window, cx);
+        self.prepare_tiles(view, window, cx);
+        self.prepare_chapter_anchors(cx);
+        self.measure_page_sizes(cx);
+    }
+
+    fn prepare_rasters(&mut self, view: Viewport, window: &mut Window, cx: &mut Context<Self>) {
+        let visible = self.visible.clone();
+        let nearby = visible.start.saturating_sub(1)..(visible.end + 1).min(self.count);
+        let sizes = &self.sizes;
+        let matches_scale = |index: usize, raster: &Raster| {
+            u32::from(raster.image.size(0).width) == view.raster_width(sizes[index])
+        };
+        self.cache.retain(|i, raster| {
+            if visible.contains(i) || (nearby.contains(i) && matches_scale(*i, raster)) {
+                return true;
+            }
+            cx.drop_image(raster.image.clone(), Some(window));
+            false
+        });
+        self.failed.retain(|i| nearby.contains(i));
+        if let Some((i, _)) = &self.render_task {
+            if nearby.contains(i) {
+                return;
+            }
+            self.generation += 1;
+            self.render_task = None;
+        }
+        // Keep the actual viewport resident. Preload one neighboring page in
+        // either direction only while the extra textures fit the cache budget.
+        let cached_bytes = self.cache.values().map(|r| r.bytes).sum::<usize>();
+        let next = visible.clone().chain(nearby).find(|i| {
+            if self
+                .cache
+                .get(i)
+                .is_some_and(|raster| matches_scale(*i, raster))
+                || self.failed.contains(i)
+            {
+                return false;
+            }
+            if visible.contains(i) {
+                return true;
+            }
+            let (w, h) = sizes[*i];
+            let pixels = f64::from(view.raster_width((w, h)));
+            let bytes = (4. * pixels * (pixels * h / w).round().max(1.)) as usize;
+            cached_bytes.saturating_add(bytes) <= 64 * 1024 * 1024
+        });
+        let Some(index) = next else {
+            return;
+        };
+        let result = self.worker.render(self.document_id, index, view);
+        let generation = self.generation;
+        let task = cx.spawn(async move |this, cx| {
+            let page = result
+                .await
+                .unwrap_or_else(|_| Err("PDF 工作线程已停止。".into()));
+            let _ = this.update(cx, |r, cx| {
+                if r.generation != generation {
+                    return;
+                }
+                r.render_task = None;
+                let first_preview = r.cache.is_empty() && r.failed.is_empty();
+                match page.and_then(Raster::new) {
+                    Ok(raster) => {
+                        if let Some(old) = r.cache.insert(index, raster) {
+                            cx.drop_image(old.image, None);
+                        }
+                    }
+                    Err(e) => {
+                        r.message = e;
+                        r.failed.insert(index);
+                    }
+                }
+                if first_preview {
+                    cx.emit(TabRequest::ContinueOpening);
+                }
+                cx.notify();
+            });
+        });
+        self.render_task = Some((index, task));
+    }
+
+    fn go_to(&mut self, index: usize, cx: &mut Context<Self>) {
+        if self.count == 0 || self.opening {
+            return;
+        }
+        self.cancel_page_interaction();
+        if let Some(mut position) = self.current_position() {
+            position.page = index.min(self.count - 1);
+            position.y = 0.;
+            if matches!(
+                self.view_mode,
+                viewport::ViewMode::Facing | viewport::ViewMode::Cover
+            ) {
+                let max_x = (self.layout.width - self.viewport_width).max(0.);
+                if max_x > 0. {
+                    position.x = (self.layout.sheets[position.page].left / max_x).clamp(0., 1.);
+                }
+            }
+            self.outline.clicked = None;
+            self.page = position.page;
+            self.navigation_target = Some(position.page);
+            self.pending_position = Some(position);
+            self.pages_scroll
+                .scroll_to_item(self.page, ScrollStrategy::Center);
+            cx.notify();
+        }
+    }
+
+    fn turn(&mut self, delta: isize, _window: &Window, cx: &mut Context<Self>) {
+        if self.count > 0 {
+            let index = self.page.saturating_add_signed(delta).min(self.count - 1);
+            if index != self.page {
+                self.go_to(index, cx);
+            }
+        }
+    }
+
+    fn resize_page(&mut self, delta: i16, _window: &Window, cx: &mut Context<Self>) {
+        let percent = self.percent().saturating_add_signed(delta);
+        self.set_zoom_percent(percent, cx);
+    }
+
+    fn toggle_fit_width(&mut self, cx: &mut Context<Self>) {
+        if self.fit_page {
+            self.fit_page = false;
+            cx.notify();
+        } else {
+            self.set_zoom(self.zoom.toggle_fit_width(), cx);
+        }
+    }
+
+    fn reset_zoom(&mut self, cx: &mut Context<Self>) {
+        self.set_zoom_percent(100, cx);
+    }
+
+    fn set_zoom_percent(&mut self, percent: u16, cx: &mut Context<Self>) {
+        self.fit_page = false;
+        self.set_zoom(
+            Zoom::Percent(percent.clamp(Zoom::MIN_PERCENT, Zoom::MAX_PERCENT)),
+            cx,
+        );
+    }
+
+    fn set_zoom(&mut self, zoom: Zoom, cx: &mut Context<Self>) {
+        if self.path.is_none() || self.opening || self.zoom == zoom {
+            return;
+        }
+        self.cancel_page_interaction();
+        self.zoom = zoom;
+        cx.notify();
+    }
+
+    fn percent(&self) -> u16 {
+        match self.zoom {
+            Zoom::Percent(percent) => percent,
+            Zoom::FitWidth { previous_percent } => self.view.map_or(previous_percent, |view| {
+                Viewport {
+                    zoom: self.zoom,
+                    ..view
+                }
+                .percent(self.sizes[self.page])
+            }),
+        }
+    }
+
+    fn cancel_page_interaction(&mut self) {
+        self.sidebar_drag = None;
+        self.crop = Default::default();
+        self.selection.end_gesture();
+        self.interaction_generation += 1;
+        self.page_interaction_task = None;
+        self.definition = None;
+    }
+
+    fn open_settings(&mut self, section: Option<usize>, cx: &mut Context<Self>) {
+        self.recent_open = false;
+        cx.emit(TabRequest::Settings(section));
+        cx.notify();
+    }
+
+    pub(crate) fn notify_settings_changed(&self, cx: &mut Context<Self>) {
+        cx.emit(TabRequest::PreferencesChanged);
+    }
+
+    fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let k = &event.keystroke;
+        if k.modifiers.control && !k.modifiers.alt && !k.modifiers.shift && k.key == "," {
+            if !event.is_held {
+                self.open_settings(None, cx);
+            }
+            cx.stop_propagation();
+            return;
+        }
+        if self.page_entry_key(event, window, cx) {
+            return;
+        }
+        if self.crop.active && event.keystroke.key == "escape" {
+            self.crop = Default::default();
+            self.message.clear();
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+        if self.palette.open && self.palette_key(event, window, cx) {
+            return;
+        }
+        if self.unlock_key(event, window, cx) {
+            return;
+        }
+        if self.doc_tools_key(event, window, cx) {
+            return;
+        }
+        if self.markup_key(event, window, cx) {
+            return;
+        }
+        if self.note_key(event, window, cx) {
+            return;
+        }
+        let editing_query =
+            self.search.visible && self.search.input.focus_handle(cx).is_focused(window);
+        if !editing_query && self.palette_key(event, window, cx) {
+            return;
+        }
+        if editing_query && self.search.input.read(cx).is_composing() {
+            return;
+        }
+        match (k.modifiers.control, k.key.as_str()) {
+            (true, "h") if k.modifiers.shift && !k.modifiers.alt && !editing_query => {
+                self.mark_selection(cx);
+            }
+            (true, "z") if !k.modifiers.alt && !editing_query => {
+                self.step_annotation_history(k.modifiers.shift, cx);
+            }
+            (true, "y") if !k.modifiers.alt && !editing_query => {
+                self.step_annotation_history(true, cx);
+            }
+            (true, "s") if !k.modifiers.alt && !editing_query && !event.is_held => {
+                self.save_annotations(window, cx);
+            }
+            (true, "c") if !editing_query && !k.modifiers.alt => self.copy_selection(cx),
+            (true, "f") if self.count > 0 => self.show_search(window, cx),
+            (false, "enter") if self.search.visible => self.step_search(k.modifiers.shift, cx),
+            (false, "f3") if self.search.visible => self.step_search(k.modifiers.shift, cx),
+            (false, "f12") if !event.is_held => self.toggle_pages(window, cx),
+            (false, "tab") => {
+                if k.modifiers.shift {
+                    window.focus_prev()
+                } else {
+                    window.focus_next()
+                }
+            }
+            (true, "tab") if !k.modifiers.alt => cx.emit(TabRequest::Cycle(k.modifiers.shift)),
+            (true, "w") if !k.modifiers.alt && !k.modifiers.shift && !event.is_held => {
+                cx.emit(TabRequest::Close)
+            }
+            (true, "o") if !k.modifiers.alt && !k.modifiers.shift && !event.is_held => {
+                self.pick(window, cx)
+            }
+            (true, "+" | "=") if !k.modifiers.alt => self.resize_page(25, window, cx),
+            (true, "-") if !k.modifiers.alt => self.resize_page(-25, window, cx),
+            (true, "0") if !k.modifiers.alt => self.reset_zoom(cx),
+            (false, "escape") => {
+                if self.recent_open {
+                    self.recent_open = false;
+                    cx.notify();
+                } else if self.definition.is_some() {
+                    self.cancel_page_interaction();
+                    cx.notify();
+                } else if self.selection.desired.is_some() && !editing_query {
+                    self.selection = Default::default();
+                    cx.notify();
+                } else if self.search.visible {
+                    self.close_search(window, cx);
+                }
+            }
+            _ if editing_query => return,
+            (false, "left") if k.modifiers.alt => self.back_from_link(window, cx),
+            (false, "right" | "pagedown") => self.turn(1, window, cx),
+            (false, "left" | "pageup") => self.turn(-1, window, cx),
+            (false, "home") if self.count > 0 => self.go_to(0, cx),
+            (false, "end") if self.count > 0 => self.go_to(self.count - 1, cx),
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+
+    fn button(
+        &self,
+        name: &'static str,
+        label: &'static str,
+        colors: Colors,
+        active: bool,
+        click: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        div()
+            .id(name)
+            .h(px(30.))
+            .px_3()
+            .rounded_md()
+            .flex()
+            .items_center()
+            .justify_center()
+            .tab_index(0)
+            .focus(move |d| d.bg(colors.canvas).border_1().border_color(colors.accent))
+            .whitespace_nowrap()
+            .cursor_pointer()
+            .text_size(px(13.))
+            .text_color(colors.ink)
+            .when(active, |d| d.bg(colors.panel).text_color(colors.accent))
+            .hover(move |d| d.bg(colors.canvas))
+            .on_click(cx.listener(move |this, _, window, cx| click(this, window, cx)))
+            .child(label)
+    }
+
+    fn recent_menu(&self, c: Colors, window: &Window, cx: &Context<Self>) -> Div {
+        let width = 340_f32.min(f32::from(window.viewport_size().width) - 16.);
+        let anchor = self.recent_anchor.get();
+        let left =
+            f32::from(anchor.left()).min(f32::from(window.viewport_size().width) - width - 8.);
+        let mut files = div().id("recent-list").overflow_y_scroll().min_h_0().p_1();
+        for (i, file) in self.session.recent.iter().enumerate() {
+            let path = file.path.clone();
+            let name = path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
+            let folder = path
+                .parent()
+                .map_or(String::new(), |p| p.display().to_string());
+            let mut title = div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(div().flex_1().truncate().child(name));
+            if let Some(p) = file.position {
+                title = title.child(
+                    div()
+                        .flex_none()
+                        .text_xs()
+                        .text_color(c.muted)
+                        .child(format!("第 {} 页", p.page.saturating_add(1))),
+                );
+            }
+            files = files.child(
+                div()
+                    .id(("recent-entry", i))
+                    .px_2()
+                    .py_1()
+                    .rounded_sm()
+                    .cursor_pointer()
+                    .hover(move |d| d.bg(c.panel))
+                    .on_click(cx.listener(move |r, _, w, cx| r.open(path.clone(), w, cx)))
+                    .child(title)
+                    .child(div().truncate().text_xs().text_color(c.muted).child(folder)),
+            );
+        }
+        div()
+            .absolute()
+            .inset_0()
+            .child(
+                div()
+                    .absolute()
+                    .top(px(header::HEIGHT))
+                    .left_0()
+                    .right_0()
+                    .bottom_0()
+                    .occlude()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|r, _, _, cx| {
+                            r.recent_open = false;
+                            cx.notify();
+                        }),
+                    ),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(px(left))
+                    .top(anchor.bottom() + px(4.))
+                    .w(px(width))
+                    .max_h(px((f32::from(
+                        window.viewport_size().height - anchor.bottom(),
+                    ) - 12.)
+                        .clamp(32., 364.)))
+                    .flex()
+                    .flex_col()
+                    .overflow_hidden()
+                    .occlude()
+                    .shadow_md()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(c.line)
+                    .bg(c.paper)
+                    .child(
+                        div()
+                            .px_3()
+                            .pt_2()
+                            .pb_1()
+                            .text_xs()
+                            .text_color(c.muted)
+                            .child("最近打开"),
+                    )
+                    .child(files),
+            )
+    }
+
+    fn zoom_wheel(&mut self, event: &ScrollWheelEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if !event.modifiers.control || event.modifiers.alt {
+            self.wheel_remainder = 0.;
+            return;
+        }
+        let delta = match event.delta {
+            ScrollDelta::Lines(lines) => {
+                // GPUI reports a Windows wheel notch multiplied by the user's scroll-line setting.
+                use windows::Win32::UI::WindowsAndMessaging::{
+                    SPI_GETWHEELSCROLLLINES, SystemParametersInfoW,
+                };
+                let mut lines_per_notch = 0_u32;
+                let result = unsafe {
+                    SystemParametersInfoW(
+                        SPI_GETWHEELSCROLLLINES,
+                        0,
+                        Some((&raw mut lines_per_notch).cast()),
+                        Default::default(),
+                    )
+                };
+                let step = if result.is_ok() && lines_per_notch > 0 {
+                    lines_per_notch as f32
+                } else {
+                    3.
+                };
+                lines.y / step * 10.
+            }
+            ScrollDelta::Pixels(pixels) => f32::from(pixels.y) * 0.2,
+        };
+        if delta == 0. {
+            return;
+        }
+        cx.stop_propagation();
+        let Some(view) = self.view else { return };
+        if self.opening || self.layout.sheets.is_empty() {
+            return;
+        }
+        let origin = self.scroll.bounds().origin;
+        let cursor = event.position - origin;
+        let offset = self.scroll.offset();
+        let anchor = self.layout.wheel_anchor(
+            point(f32::from(cursor.x), f32::from(cursor.y)),
+            point(-f32::from(offset.x), -f32::from(offset.y)),
+            self.viewport_width,
+        );
+        let base = if self.zoom.is_fit_width() {
+            Viewport {
+                zoom: self.zoom,
+                ..view
+            }
+            .percent(self.sizes[anchor.page])
+        } else {
+            self.percent()
+        };
+        let percent = viewport::wheel_percent(base, delta, &mut self.wheel_remainder);
+        if base != percent {
+            self.navigation_target = None;
+            self.outline.clicked = None;
+            self.set_zoom_percent(percent, cx);
+            self.wheel_anchor = Some((self.zoom, anchor));
+        }
+    }
+
+    fn reading_area(&self, c: Colors, window: &Window, cx: &Context<Self>) -> AnyElement {
+        if self.count == 0 {
+            let mut welcome = div()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap_3()
+                .bg(c.canvas)
+                .child(img(self.icon.clone()).size(px(44.)))
+                .child(
+                    div()
+                        .font_family("Segoe UI")
+                        .text_size(px(23.))
+                        .child("PaperRipple"),
+                )
+                .child(
+                    div()
+                        .text_size(px(14.))
+                        .text_color(c.muted)
+                        .child("将 PDF 拖到此处，或从本机打开。"),
+                )
+                .child(self.button(
+                    "welcome-open",
+                    "打开 PDF 文档",
+                    c,
+                    true,
+                    |r, w, cx| r.pick(w, cx),
+                    cx,
+                ));
+            if !self.session.recent.is_empty() {
+                let mut recent = div()
+                    .w(px(324.))
+                    .mt_2()
+                    .flex()
+                    .flex_col()
+                    .child(div().px_2().text_xs().text_color(c.muted).child("最近打开"));
+                for (i, entry) in self.session.recent.iter().take(3).enumerate() {
+                    let path = entry.path.clone();
+                    let name = path
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned();
+                    recent = recent.child(
+                        div()
+                            .id(("recent-file", i))
+                            .px_2()
+                            .py_1()
+                            .truncate()
+                            .rounded_sm()
+                            .text_sm()
+                            .cursor_pointer()
+                            .hover(move |v| v.bg(c.panel))
+                            .on_click(cx.listener(move |r, _, w, cx| r.open(path.clone(), w, cx)))
+                            .child(name),
+                    );
+                }
+                welcome = welcome.child(recent);
+            }
+            return welcome.into_any_element();
+        }
+        let width = self.reading_width(window);
+        let range = self.visible.start.saturating_sub(1)..(self.visible.end + 1).min(self.count);
+        let pan =
+            (-f32::from(self.scroll.offset().x)).clamp(0., (self.layout.width - width).max(0.));
+        let mut extent = div()
+            .relative()
+            .flex_none()
+            .w(px(self.layout.width))
+            // Handle modified input before the parent scrolls, including blank space below a short PDF.
+            .h(px(self.layout.height.max(self.viewport_height)))
+            .on_scroll_wheel(cx.listener(Self::zoom_wheel))
+            .child(self.selection_mouse_capture(cx));
+        for index in range {
+            if self.view_mode == viewport::ViewMode::Single && index != self.layout.single {
+                continue;
+            }
+            let slot = self.layout.sheets[index];
+            let left = slot.screen_left(width, pan) + pan;
+            let sheet = div()
+                .absolute()
+                .top(px(slot.top))
+                .left(px(left))
+                .w(px(slot.width))
+                .h(px(slot.height))
+                .bg(rgb(0xffffff))
+                .shadow_sm();
+            if let Some(raster) = self.cache.get(&index) {
+                let page = sheet
+                    .id(("page-sheet", index))
+                    .cursor(if self.notes.placing || self.crop.active {
+                        CursorStyle::Crosshair
+                    } else {
+                        CursorStyle::IBeam
+                    })
+                    .child(img(raster.image.clone()).size_full())
+                    .when_some(self.tiles.layer(index), |page, detail| page.child(detail))
+                    .when_some(
+                        self.crop.outline(index, slot.width, slot.height, c),
+                        |page, rect| page.child(rect),
+                    )
+                    .when(self.annotations.page_has_marks(index), |page| {
+                        page.child(self.annotation_layer(index, cx))
+                    })
+                    .when(
+                        self.search.visible && !self.search.hits.is_empty(),
+                        |page| page.child(self.highlight_layer(index, cx)),
+                    )
+                    .when(!raster.links.is_empty(), |page| {
+                        page.child(links::cursor_layer(raster.links.clone()))
+                    })
+                    .when(self.selection.result.is_some(), |page| {
+                        page.child(self.selection_layer(index, cx))
+                    });
+                let page = self.add_note_markers(page, index, raster, cx);
+                extent = extent.child(self.markup_sheet(page, index, cx));
+            } else {
+                let label = if self.failed.contains(&index) {
+                    "页面无法显示"
+                } else {
+                    "正在载入"
+                };
+                extent = extent.child(
+                    sheet
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_sm()
+                        .text_color(rgb(0x777777))
+                        .child(format!("第 {} 页 · {label}", index + 1)),
+                );
+            }
+        }
+        div()
+            .id("document-scroll")
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .overflow_scroll()
+            .track_scroll(&self.scroll)
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::selection_down))
+            .on_scroll_wheel(cx.listener(|r, _, _, cx| {
+                if r.navigation_target.take().is_some() {
+                    r.outline.clicked = None;
+                    cx.notify();
+                }
+                if r.definition.is_some()
+                    || r.selection.lookup_at.is_some()
+                    || r.page_interaction_task.is_some()
+                {
+                    r.cancel_page_interaction();
+                    cx.notify();
+                }
+            }))
+            .child(extent)
+            .into_any_element()
+    }
+
+    fn page_navigation(&self, c: Colors, width: f32, overlay: bool, cx: &Context<Self>) -> Div {
+        if self.search.results_open {
+            return self.search_results(c, width, overlay, cx);
+        }
+        let list = match self.outline.tab {
+            outline_panel::NavigationTab::Outline => self.outline_list(c, cx),
+            outline_panel::NavigationTab::Bookmarks => self.bookmark_list(c, cx),
+            outline_panel::NavigationTab::Pages => self.preview_list(c, cx),
+        };
+        div()
+            .w(px(width))
+            .h_full()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .when(overlay, |d| {
+                d.absolute().left_0().top_0().shadow_md().occlude()
+            })
+            .bg(c.panel)
+            .border_r_1()
+            .border_color(c.line)
+            .px_2()
+            .pt_3()
+            .child(self.navigation_tabs(c, cx))
+            .child(list)
+    }
+}
+
+impl Render for Reader {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.count > 0 {
+            self.scroll_selection(window, cx);
+            self.prepare_view(window, cx);
+        }
+        let dark = matches!(
+            window.appearance(),
+            WindowAppearance::Dark | WindowAppearance::VibrantDark
+        );
+        let c = Colors::new(self.prefs.palette, self.prefs.uses_dark(dark));
+        let mut root = div()
+            .id(("reader-root", cx.entity_id().as_u64()))
+            .relative()
+            .tab_group()
+            .flex()
+            .flex_col()
+            .size_full()
+            .overflow_hidden()
+            .font_family("Segoe UI")
+            .text_size(px(13.))
+            .bg(c.canvas)
+            .text_color(c.ink)
+            .on_key_down(cx.listener(Self::key))
+            .when(!self.focus_mode, |r| r.child(self.title_bar(c, window, cx)));
+        if self.document_tab && !self.focus_mode {
+            if let Some(workspace) = self.workspace.upgrade() {
+                let width = self.file_tools_width(window);
+                root = root.child(workspace.read(cx).tab_bar(
+                    workspace.downgrade(),
+                    c,
+                    window,
+                    width,
+                    self.file_tools(c, width, cx),
+                ));
+            }
+        }
+        if self.search.visible {
+            root = root.child(self.search_bar(c, cx));
+        }
+        let panel =
+            !self.focus_mode && (self.pages_open || self.search.results_open) && self.count > 0;
+        let overlay = window.viewport_size().width < px(820.);
+        let panel_width = self.sidebar_width(window);
+        root = root.child(
+            div()
+                // A focusable ancestor cancels native caption mouse handling in GPUI.
+                .id("reader-content")
+                .track_focus(&self.focus)
+                .relative()
+                .flex()
+                .flex_1()
+                .min_h_0()
+                .overflow_hidden()
+                .when(panel && !overlay, |d| {
+                    d.child(self.page_navigation(c, panel_width, false, cx))
+                })
+                .child(self.reading_area(c, window, cx))
+                .when(panel && overlay, |d| {
+                    d.child(self.page_navigation(c, panel_width, true, cx))
+                })
+                .when(panel, |d| d.child(self.sidebar_divider(c, panel_width, cx))),
+        );
+        let file = self
+            .path
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .map(|v| v.to_string_lossy().into_owned());
+        let status = if self.page_entry.as_ref().is_some_and(|entry| entry.invalid) {
+            format!("请输入 1 至 {} 之间的页码。", self.count)
+        } else if let Some(hint) = self.markup_hint() {
+            hint.to_owned()
+        } else if self.saving_annotations() {
+            "正在保存批注副本…".to_owned()
+        } else if self.notes.placing {
+            "点击页面放置便签，Esc 取消".to_string()
+        } else if let Some(error) = &self.selection.error {
+            error.clone()
+        } else if !self.message.is_empty() {
+            self.message.clone()
+        } else if self.opening {
+            "正在载入页面…".into()
+        } else {
+            file.unwrap_or_else(|| "就绪".into())
+        };
+        let mut footer = div()
+            .h(px(28.))
+            .px_2()
+            .flex_shrink_0()
+            .bg(c.chrome)
+            .border_t_1()
+            .border_color(c.line)
+            .flex()
+            .items_center()
+            .gap_2()
+            .text_color(c.muted)
+            .text_size(px(12.))
+            .when(self.count > 0, |d| {
+                d.child(self.header_button(
+                    (
+                        "pages",
+                        "\u{e8a0}",
+                        if panel {
+                            "收起侧栏（F12）"
+                        } else {
+                            "展开文档导航侧栏（F12）"
+                        },
+                    ),
+                    None,
+                    panel,
+                    c,
+                    |r, w, cx| r.toggle_pages(w, cx),
+                    cx,
+                ))
+            })
+            .when(!self.link_history.is_empty(), |d| {
+                d.child(self.button("link-back", "返回原处", c, false, Self::back_from_link, cx))
+            })
+            .child(self.saved_copy_link(c, cx).unwrap_or_else(|| {
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(status)
+                    .into_any_element()
+            }));
+        footer = self.annotation_controls(footer, c, window, cx);
+        if self.count > 0 {
+            footer = footer
+                .when(window.viewport_size().width >= px(730.), |d| {
+                    d.child(self.header_button(
+                        ("fit-width", "\u{e9a6}", "适合宽度 / 恢复比例"),
+                        None,
+                        self.zoom.is_fit_width(),
+                        c,
+                        |r, _, cx| r.toggle_fit_width(cx),
+                        cx,
+                    ))
+                })
+                .child(self.zoom_control(c, cx))
+                .child(self.header_button(
+                    ("prev", "\u{e76b}", "上一页"),
+                    None,
+                    false,
+                    c,
+                    |r, w, cx| r.turn(-1, w, cx),
+                    cx,
+                ))
+                .child(self.page_number_control(c, cx))
+                .child(self.header_button(
+                    ("next", "\u{e76c}", "下一页"),
+                    None,
+                    false,
+                    c,
+                    |r, w, cx| r.turn(1, w, cx),
+                    cx,
+                ));
+        }
+        if !self.focus_mode {
+            root = root.child(footer);
+        }
+        if let Some(panel) = self.markup_panel(c, window, cx) {
+            root = root.child(panel);
+        }
+        if let Some(panel) = self.doc_tools_panel(c, window, cx) {
+            root = root.child(panel);
+        }
+        if let Some(card) = self.note_card(c, window, cx) {
+            root = root.child(card);
+        }
+        if let Some(d) = &self.definition {
+            let view = window.viewport_size();
+            let x = f32::from(d.anchor.x).clamp(6., (f32::from(view.width) - 262.).max(6.));
+            let available = (f32::from(view.height) - 16.).clamp(90., 248.);
+            let height =
+                (86. + (d.meaning.chars().count().div_ceil(17) as f32) * 20.).min(available);
+            let y = if f32::from(d.anchor.y) + height + 12. > f32::from(view.height) {
+                (f32::from(d.anchor.y) - height - 6.).max(4.)
+            } else {
+                f32::from(d.anchor.y) + 12.
+            };
+            root = root.child(
+                div()
+                    .absolute()
+                    .left(px(x))
+                    .top(px(y))
+                    .w(px(252.))
+                    .block_mouse_except_scroll()
+                    .p_3()
+                    .rounded_md()
+                    .shadow_md()
+                    .bg(c.paper)
+                    .border_1()
+                    .border_color(c.line)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .font_family("Georgia")
+                                    .text_lg()
+                                    .child(d.word.clone()),
+                            )
+                            .child(self.button(
+                                "close-word",
+                                "×",
+                                c,
+                                false,
+                                |r, _, cx| {
+                                    r.cancel_page_interaction();
+                                    cx.notify()
+                                },
+                                cx,
+                            )),
+                    )
+                    .when(!d.phonetic.is_empty(), |v| {
+                        v.child(
+                            div()
+                                .text_sm()
+                                .text_color(c.muted)
+                                .child(d.phonetic.clone()),
+                        )
+                    })
+                    .child(
+                        div()
+                            .id("word-gloss")
+                            .mt_1()
+                            .max_h(px((available - 84.).max(20.)))
+                            .overflow_y_scroll()
+                            .text_sm()
+                            .child(d.meaning.clone()),
+                    ),
+            );
+        }
+        if self.recent_open {
+            root = root.child(self.recent_menu(c, window, cx));
+        }
+        if let Some(prompt) = self.unlock_card(c, window, cx) {
+            root = root.child(prompt);
+        }
+        if self.palette.open {
+            root = root.child(self.palette_panel(c, window, cx));
+        }
+        root
+    }
+}
