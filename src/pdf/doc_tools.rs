@@ -494,6 +494,13 @@ pub(super) fn check_workflows(engine: &PdfEngine, source: &PdfDocument) {
         "read-only widgets became link targets"
     );
     assert_ne!(d.render(0, 600).unwrap().bgra, painted.bgra);
+    let bounds = [0., 0., 1., 1.];
+    let image = d.snapshot(Some(&copy), 0, bounds, 150).unwrap();
+    assert_ne!(image.bgra, d.snapshot(None, 0, bounds, 150).unwrap().bgra);
+    assert_eq!(
+        image.bgra,
+        filled.snapshot(None, 0, bounds, 150).unwrap().bgra
+    );
     assert_eq!(std::fs::read(&src).unwrap(), fixture);
     let shared_path = tmp.path().join("shared.pdf");
     std::fs::write(&shared_path, include_bytes!("fixtures/shared-form.pdf")).unwrap();

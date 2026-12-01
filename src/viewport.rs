@@ -37,6 +37,34 @@ pub(super) fn wheel_percent(base: u16, delta: f32, remainder: &mut f32) -> u16 {
 
 pub(super) use crate::preferences::ViewMode;
 
+pub(super) fn step_zoom(base: u16, step: i16) -> Option<Zoom> {
+    let mut remainder = 0.;
+    let percent = wheel_percent(base, f32::from(step), &mut remainder);
+    (percent != base).then_some(Zoom::Percent(percent))
+}
+
+/// Page Up/Down moves to the first page of the neighboring spread.
+pub(super) fn adjacent_spread(
+    mode: ViewMode,
+    page: usize,
+    count: usize,
+    forward: bool,
+) -> Option<usize> {
+    if page >= count {
+        return None;
+    }
+    let (first, pages) = match mode {
+        ViewMode::Facing => (page - page % 2, 2),
+        ViewMode::Cover if page > 0 => (page - (page - 1) % 2, 2),
+        _ => (page, 1),
+    };
+    if forward {
+        first.checked_add(pages).filter(|&next| next < count)
+    } else {
+        (first > 0).then(|| first.saturating_sub(pages))
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Sheet {
     pub row_width: f32,
@@ -70,6 +98,15 @@ impl Sheet {
     pub fn screen_left(self, viewport_width: f32, pan: f32) -> f32 {
         self.left + ((viewport_width - self.row_width) / 2.).max(EDGE)
             - pan.clamp(0., self.max_pan(viewport_width))
+    }
+
+    // The left-hand reading line can land in a different column after reflow.
+    pub fn reading_x(self, width: f32, pan: f32) -> f32 {
+        ((EDGE - self.screen_left(width, pan)) / self.width).clamp(0., 1.)
+    }
+
+    pub fn pan_for_reading_x(self, width: f32, fraction: f32) -> f32 {
+        self.screen_left(width, 0.) - EDGE + fraction * self.width
     }
 }
 
@@ -217,20 +254,29 @@ impl Layout {
         clamp_to_sheet: bool,
     ) -> Option<(usize, f32, f32)> {
         let y = cursor.y + pan.y;
-        let first = self
-            .sheets
-            .partition_point(|s| s.top + s.row_height + GAP / 2. < y)
-            .min(self.sheets.len().checked_sub(1)?);
         let index = if self.mode == ViewMode::Single {
             self.single
-        } else if self.sheets.get(first + 1).is_some_and(|s| {
-            s.top == self.sheets[first].top && cursor.x >= s.screen_left(width, pan.x) - GAP / 2.
-        }) {
-            first + 1
         } else {
-            first
+            let last = self.sheets.len().checked_sub(1)?;
+            let row = self
+                .sheets
+                .partition_point(|s| s.top + s.row_height + GAP / 2. < y);
+            // Below the last spread, both sheets are still possible drag endpoints.
+            let first = if row > last && self.sheets[last].left > 0. {
+                last - 1
+            } else {
+                row.min(last)
+            };
+            if self.sheets.get(first + 1).is_some_and(|s| {
+                s.top == self.sheets[first].top
+                    && cursor.x >= s.screen_left(width, pan.x) - GAP / 2.
+            }) {
+                first + 1
+            } else {
+                first
+            }
         };
-        let sheet = self.sheets[index];
+        let sheet = self.sheets.get(index)?;
         let x = (cursor.x - sheet.screen_left(width, pan.x)) / sheet.width;
         let y = (y - sheet.top) / sheet.height;
         if !clamp_to_sheet && (!(0.0..=1.0).contains(&x) || !(0.0..=1.0).contains(&y)) {
@@ -297,6 +343,44 @@ mod tests {
     use super::*;
     use gpui::size;
 
+    #[test]
+    fn page_keys_turn_one_spread_from_either_sheet() {
+        use ViewMode::*;
+        assert_eq!(adjacent_spread(Single, 2, 5, true), Some(3));
+        assert_eq!(adjacent_spread(Continuous, 2, 5, false), Some(1));
+        for page in [0, 1] {
+            assert_eq!(adjacent_spread(Facing, page, 3, true), Some(2));
+            assert_eq!(adjacent_spread(Facing, page, 3, false), None);
+        }
+        assert_eq!(adjacent_spread(Facing, 2, 3, true), None);
+        assert_eq!(adjacent_spread(Cover, 0, 5, true), Some(1));
+        for page in [1, 2] {
+            assert_eq!(adjacent_spread(Cover, page, 5, false), Some(0));
+            assert_eq!(adjacent_spread(Cover, page, 5, true), Some(3));
+        }
+        assert_eq!(adjacent_spread(Cover, 4, 5, true), None);
+        assert_eq!(adjacent_spread(Cover, 3, 4, false), Some(1));
+        assert_eq!(adjacent_spread(Cover, 0, 1, true), None);
+    }
+
+    #[test]
+    fn switching_to_a_wide_spread_keeps_the_reading_line_on_the_right_page() {
+        let view = Viewport {
+            zoom: Zoom::Percent(100),
+            available_width: 640.,
+            scale: 1.,
+        };
+        let sizes = [(600., 800.); 2];
+        let single = Layout::for_mode(&sizes, view, 640., ViewMode::Single, 1);
+        let facing = Layout::for_mode(&sizes, view, 640., ViewMode::Facing, 1);
+        let x = single.sheets[1].reading_x(640., 96.);
+        let right = facing.sheets[1];
+        let fraction = facing.destination_x(right, 640., right.pan_for_reading_x(640., x));
+        let pan = fraction * (facing.width - 640.);
+        assert!((right.reading_x(640., pan) - x).abs() < 0.0001);
+        assert!(right.screen_left(640., pan) < EDGE);
+    }
+
     fn layout(zoom: Zoom) -> Layout {
         Layout::new(
             &[(300., 400.), (550., 280.), (480., 720.)],
@@ -331,6 +415,22 @@ mod tests {
         let cover = Layout::for_mode(&sizes, view, 800., ViewMode::Cover, 0);
         assert_eq!(cover.visible(22., 80.), 0..1);
         assert_eq!(cover.visible(cover.sheets[1].top, 110.), 1..3);
+        for page in [1, 2] {
+            let sheet = cover.sheets[page];
+            let below = point(
+                sheet.screen_left(800., 0.) + sheet.width / 2.,
+                cover.height + 30.,
+            );
+            assert_eq!(
+                cover.selection_point(below, point(0., 0.), 800., true),
+                Some((page, 0.5, 1.))
+            );
+            assert!(
+                cover
+                    .selection_point(below, point(0., 0.), 800., false)
+                    .is_none()
+            );
+        }
         let one = Layout::for_mode(&sizes, view, 800., ViewMode::Single, 2);
         assert_eq!(one.visible(0., 800.), 2..3);
         assert_eq!(one.anchor(0.).0, 2);
@@ -440,6 +540,10 @@ mod tests {
         assert_eq!(wheel_percent(400, 3., &mut remainder), 400);
         assert_eq!(wheel_percent(400, -1., &mut remainder), 399);
         assert_eq!(wheel_percent(25, -3., &mut remainder), 25);
+        assert_eq!(step_zoom(17, -25), None);
+        assert_eq!(step_zoom(17, 25), Some(Zoom::Percent(42)));
+        assert_eq!(step_zoom(460, 25), None);
+        assert_eq!(step_zoom(460, -25), Some(Zoom::Percent(400)));
     }
 
     #[test]

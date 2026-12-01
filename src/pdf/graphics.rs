@@ -446,21 +446,30 @@ pub(super) fn check_export(engine: &super::PdfEngine, doc: &super::PdfDocument) 
     }
     use super::SearchRect;
     use super::highlights::{Highlight, TextStyle};
-    let marks = [TextStyle::Underline, TextStyle::Strike].map(|style| Highlight {
-        pages: vec![(
-            0,
-            vec![SearchRect {
-                left: 0.2,
-                top: 0.1,
-                right: 0.6,
-                bottom: 0.15,
-            }],
-        )],
-        style,
-        color: [170, 20, 50],
-    });
-    doc.export_markup(&target, &marks, &[], &[], &graphics, std::iter::once(doc))
-        .unwrap();
+    let marks =
+        [TextStyle::Underline, TextStyle::Squiggly, TextStyle::Strike].map(|style| Highlight {
+            pages: vec![(
+                0,
+                vec![SearchRect {
+                    left: 0.2,
+                    top: 0.1,
+                    right: 0.6,
+                    bottom: 0.15,
+                }],
+            )],
+            style,
+            color: [170, 20, 50],
+        });
+    doc.export_markup(
+        &target,
+        &marks,
+        &[],
+        &[],
+        &graphics,
+        &[],
+        std::iter::once(doc),
+    )
+    .unwrap();
     let output = engine.open(&target, None).unwrap();
     for page in 0..2 {
         let rows = output.annotation_listing(page).unwrap();
@@ -469,7 +478,7 @@ pub(super) fn check_export(engine: &super::PdfEngine, doc: &super::PdfDocument) 
             assert!(rows.iter().any(|r| r.text == t));
         }
         if page == 0 {
-            for t in ["下划线", "删除线"] {
+            for t in ["下划线", "波浪线", "删除线"] {
                 assert!(rows.iter().any(|r| r.label == t));
             }
         }
@@ -540,6 +549,7 @@ pub(super) fn check_export(engine: &super::PdfEngine, doc: &super::PdfDocument) 
                 &[],
                 &[],
                 &[edited],
+                &[],
                 std::iter::once(&output),
             )
             .unwrap();

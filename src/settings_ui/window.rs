@@ -68,6 +68,7 @@ pub(crate) struct SettingsWindow {
     // The chooser owns the 16 Windows custom swatches until it returns.
     pub(super) picker_swatches: Option<[COLORREF; 16]>,
     filter: Entity<FindInput>,
+    shortcut_scroll: ScrollHandle,
     owner: AnyWindowHandle,
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
@@ -124,6 +125,7 @@ impl SettingsWindow {
                     // Conditional actions such as removing a saved signature can remove their own tab stop.
                     cx.on_focus_lost(window, |this, window, _| window.focus(&this.focus)),
                     cx.subscribe(&filter, |this, _, _: &QueryChanged, cx| {
+                        this.shortcut_scroll.set_offset(Point::default());
                         if !this.reader.read(cx).message.is_empty() {
                             this.reader.update(cx, |r, cx| {
                                 r.message.clear();
@@ -143,6 +145,7 @@ impl SettingsWindow {
                 Self {
                     reader,
                     filter,
+                    shortcut_scroll: ScrollHandle::new(),
                     owner,
                     picker_swatches: Some([COLORREF(0xffffff); 16]),
                     focus: cx.focus_handle(),
@@ -202,10 +205,7 @@ impl SettingsWindow {
         match (m.control, m.shift, key.key.as_str()) {
             (false, false, "up" | "down" | "enter") if searching => {
                 let query = self.filter.read(cx).value().trim().to_lowercase();
-                let matches: Vec<_> = super::CATEGORIES
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, category)| category.matches(&query))
+                let matches: Vec<_> = super::matching_categories(&query)
                     .map(|(index, _)| index)
                     .collect();
                 if !matches.is_empty() {
@@ -227,7 +227,9 @@ impl SettingsWindow {
                         cx.notify();
                     });
                     if key.key == "enter" {
-                        self.filter.update(cx, |input, cx| input.clear(cx));
+                        if matches[next] != super::SHORTCUTS_SECTION {
+                            self.filter.update(cx, |input, cx| input.clear(cx));
+                        }
                         window.focus(&self.focus);
                     }
                 }
@@ -272,7 +274,7 @@ impl Render for SettingsWindow {
         let (titlebar, body, border) = self.reader.update(cx, |r, cx| {
             (
                 r.settings_titlebar(window, cx),
-                r.settings_view(window, cx, &self.filter),
+                r.settings_view(window, cx, &self.filter, &self.shortcut_scroll),
                 windowed_border.then(|| rgb(super::Colors::new(&r.prefs, window).line)),
             )
         });

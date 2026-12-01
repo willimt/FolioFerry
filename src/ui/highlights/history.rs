@@ -1,6 +1,6 @@
 use crate::pdf::{
     graphics::{Graphic, Kind},
-    highlights::Highlight,
+    highlights::{Highlight, MarkEdit},
     notes::{Note, NoteTextEdit},
 };
 use std::collections::{BTreeMap, HashMap};
@@ -11,6 +11,28 @@ use std::collections::{BTreeMap, HashMap};
 pub(in crate::ui) enum TextBoxId {
     Embedded { page: usize, index: usize },
     Local(usize),
+}
+
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
+pub(in crate::ui) enum MarkId {
+    Embedded { page: usize, index: usize },
+    Local(usize),
+}
+
+#[derive(Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(super) enum MarkChange {
+    Color([u8; 3]),
+    Removed,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct SelectedMark {
+    pub id: MarkId,
+    pub style: crate::pdf::highlights::TextStyle,
+    pub original_color: [u8; 3],
+    pub editable: bool,
 }
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
@@ -24,6 +46,11 @@ pub(super) enum Edit {
         previous: Option<usize>,
     },
     Highlight(Highlight),
+    ChangeMark {
+        id: MarkId,
+        before: Option<MarkChange>,
+        after: Option<MarkChange>,
+    },
     Note {
         id: u64,
         before: Option<Note>,
@@ -50,6 +77,8 @@ pub(in crate::ui) struct AnnotationEditor {
     // Points to the current version while retaining the original stacking order.
     graphics_by_page: BTreeMap<(usize, TextBoxId), usize>,
     highlight_count: usize,
+    changes: BTreeMap<MarkId, MarkChange>,
+    pub(super) selected_mark: Option<SelectedMark>,
     notes: BTreeMap<(usize, u64), Note>,
     embedded_text: BTreeMap<(usize, usize), String>,
     next_note_id: u64,
@@ -67,6 +96,8 @@ impl Default for AnnotationEditor {
             by_page: HashMap::new(),
             graphics_by_page: BTreeMap::new(),
             highlight_count: 0,
+            changes: BTreeMap::new(),
+            selected_mark: None,
             notes: BTreeMap::new(),
             embedded_text: BTreeMap::new(),
             next_note_id: 0,
@@ -184,6 +215,10 @@ impl AnnotationEditor {
     }
     pub(in crate::ui) fn has_annotations(&self) -> bool {
         self.highlight_count > 0
+            || self
+                .changes
+                .keys()
+                .any(|id| matches!(id, MarkId::Embedded { .. }))
             || !self.notes.is_empty()
             || !self.embedded_text.is_empty()
             || !self.graphics_by_page.is_empty()
@@ -214,19 +249,78 @@ impl AnnotationEditor {
     }
 
     pub(in crate::ui) fn page_has_marks(&self, page: usize) -> bool {
-        !self.page_marks(page).is_empty()
+        self.highlights_on_page(page).next().is_some()
     }
 
     pub(super) fn highlights_on_page(
         &self,
         page: usize,
-    ) -> impl Iterator<Item = (&Highlight, usize)> {
-        self.page_marks(page).iter().map(|entry| {
+    ) -> impl DoubleEndedIterator<Item = (&Highlight, usize, MarkId)> {
+        self.page_marks(page).iter().filter_map(|entry| {
             let Edit::Highlight(mark) = &self.history[entry.edit] else {
                 unreachable!("highlight page index")
             };
-            (mark, entry.page_in_edit)
+            let id = MarkId::Local(entry.edit);
+            (self.changes.get(&id) != Some(&MarkChange::Removed)).then_some((
+                mark,
+                entry.page_in_edit,
+                id,
+            ))
         })
+    }
+
+    pub(super) fn mark_color(&self, id: MarkId, original: [u8; 3]) -> Option<[u8; 3]> {
+        match self.changes.get(&id) {
+            Some(MarkChange::Removed) => None,
+            Some(MarkChange::Color(color)) => Some(*color),
+            None => Some(original),
+        }
+    }
+
+    pub(in crate::ui) fn embedded_mark_removed(&self, page: usize, index: usize) -> bool {
+        self.changes.get(&MarkId::Embedded { page, index }) == Some(&MarkChange::Removed)
+    }
+
+    pub(in crate::ui) fn changed_mark_indices(&self, page: usize) -> impl Iterator<Item = usize> {
+        let key = |index| MarkId::Embedded { page, index };
+        self.changes
+            .range(key(0)..=key(usize::MAX))
+            .filter_map(|(id, _)| match id {
+                MarkId::Embedded { index, .. } => Some(*index),
+                _ => None,
+            })
+    }
+
+    pub(in crate::ui) fn mark_edits(&self) -> Vec<MarkEdit> {
+        self.changes
+            .iter()
+            .filter_map(|(id, change)| {
+                let MarkId::Embedded { page, index } = *id else {
+                    return None;
+                };
+                let color = match change {
+                    MarkChange::Removed => None,
+                    MarkChange::Color(rgb) => Some(*rgb),
+                };
+                Some(MarkEdit { page, index, color })
+            })
+            .collect()
+    }
+
+    pub(super) fn change_mark(&mut self, mark: SelectedMark, color: Option<[u8; 3]>) {
+        let after = match color {
+            Some(rgb) if rgb == mark.original_color => None,
+            Some(rgb) => Some(MarkChange::Color(rgb)),
+            None => Some(MarkChange::Removed),
+        };
+        let before = self.changes.get(&mark.id).copied();
+        if before != after {
+            self.push(Edit::ChangeMark {
+                id: mark.id,
+                before,
+                after,
+            });
+        }
     }
 
     pub(in crate::ui) fn notes_on_page(&self, page: usize) -> impl Iterator<Item = (u64, &Note)> {
@@ -243,17 +337,26 @@ impl AnnotationEditor {
         self.notes.values()
     }
 
-    pub(in crate::ui) fn highlights(&self) -> impl Iterator<Item = &Highlight> {
+    pub(in crate::ui) fn highlights(&self) -> impl Iterator<Item = (&Highlight, [u8; 3])> {
         self.history[..self.cursor]
             .iter()
-            .filter_map(|edit| match edit {
-                Edit::Highlight(mark) => Some(mark),
+            .enumerate()
+            .filter_map(|(index, edit)| match edit {
+                Edit::Highlight(mark) => self
+                    .mark_color(MarkId::Local(index), mark.color)
+                    .map(|color| (mark, color)),
                 _ => None,
             })
     }
 
     pub(in crate::ui) fn snapshot(&self) -> (Vec<Highlight>, Vec<Note>, Vec<NoteTextEdit>) {
-        let highlights = self.highlights().cloned().collect();
+        let highlights = self
+            .highlights()
+            .map(|(mark, color)| Highlight {
+                color,
+                ..mark.clone()
+            })
+            .collect();
         let edits = self
             .embedded_text
             .iter()
@@ -375,6 +478,26 @@ impl AnnotationEditor {
                     self.highlight_count += 1;
                 } else {
                     self.highlight_count -= 1;
+                }
+            }
+            Edit::ChangeMark { id, before, after } => {
+                let (old, new) = if redo {
+                    (before, after)
+                } else {
+                    (after, before)
+                };
+                if let MarkId::Local(_) = id {
+                    if *old == Some(MarkChange::Removed) {
+                        self.highlight_count += 1;
+                    }
+                    if *new == Some(MarkChange::Removed) {
+                        self.highlight_count -= 1;
+                    }
+                }
+                if let Some(change) = new {
+                    self.changes.insert(*id, *change);
+                } else {
+                    self.changes.remove(id);
                 }
             }
             Edit::Note { id, before, after } => {
@@ -508,6 +631,54 @@ mod tests {
         recovered.set_text_box(Some(other), text_box("branch", 0.4));
         assert!(!recovered.can_redo());
         assert_eq!(recovered.graphics().count(), 2);
+    }
+
+    #[test]
+    fn changing_marks_preserves_identity_through_undo_and_recovery() {
+        let mut editor = AnnotationEditor::default();
+        let original = mark(&[0, 3]);
+        editor.add_highlight(original.clone());
+        let local = SelectedMark {
+            id: MarkId::Local(0),
+            style: original.style,
+            original_color: original.color,
+            editable: true,
+        };
+        let embedded = SelectedMark {
+            id: MarkId::Embedded { page: 3, index: 2 },
+            style: original.style,
+            original_color: [0; 3],
+            editable: true,
+        };
+        let blue = [0, 90, 230];
+        editor.change_mark(local, Some(blue));
+        assert_eq!(editor.snapshot().0[0].color, blue);
+        editor.change_mark(local, None);
+        assert!(!editor.has_annotations() && !editor.page_has_marks(3));
+        editor.change_mark(embedded, Some(blue));
+        editor.change_mark(embedded, None);
+        let mut restored = AnnotationEditor::default();
+        let json = serde_json::to_vec(&editor.recovery_edits(None)).unwrap();
+        restored.restore_edits(serde_json::from_slice(&json).unwrap());
+        assert!(restored.embedded_mark_removed(3, 2));
+        assert!(restored.snapshot().0.is_empty());
+        restored.step(false);
+        assert_eq!(
+            restored.mark_edits(),
+            [MarkEdit {
+                page: 3,
+                index: 2,
+                color: Some(blue)
+            }]
+        );
+        restored.step(false);
+        assert!(restored.mark_edits().is_empty() && !restored.has_annotations());
+        restored.step(false);
+        assert!(restored.page_has_marks(0) && restored.page_has_marks(3));
+        assert_eq!(restored.snapshot().0[0].color, blue);
+        restored.change_mark(local, Some(original.color));
+        assert_eq!(restored.snapshot().0, [original]);
+        assert!(!restored.can_redo());
     }
 
     #[test]

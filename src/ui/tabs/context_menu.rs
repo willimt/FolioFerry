@@ -10,10 +10,11 @@ pub(super) enum TabMenuAction {
     Close,
     CloseOthers,
     CloseRight,
+    ReopenClosed,
 }
 
 impl TabMenuAction {
-    const ITEMS: [(Self, &'static str); 7] = [
+    const ITEMS: [(Self, &'static str); 8] = [
         (Self::Save, "保存到原文件"),
         (Self::SaveCopy, "另存副本…"),
         (Self::CopyPath, "复制文件路径"),
@@ -21,6 +22,7 @@ impl TabMenuAction {
         (Self::Close, "关闭此标签"),
         (Self::CloseOthers, "关闭其他标签"),
         (Self::CloseRight, "关闭右侧标签"),
+        (Self::ReopenClosed, "恢复刚关闭的标签"),
     ];
 
     fn enabled(self, ws: &Workspace, index: usize, cx: &App) -> bool {
@@ -32,6 +34,7 @@ impl TabMenuAction {
                     && (self == Self::SaveCopy || reader.has_edits_to_save())
             }
             Self::CopyPath | Self::Reveal => true,
+            Self::ReopenClosed => ws.can_reopen_tab(),
             Self::Close => !reader.saving_annotations(),
             Self::CloseOthers => {
                 ws.tabs.len() > 1
@@ -182,7 +185,7 @@ impl Workspace {
             .id("tab-context-menu")
             .track_focus(&menu.focus)
             .occlude()
-            .w(px(230.))
+            .w(px(260.))
             .p(px(5.))
             .flex()
             .flex_col()
@@ -224,6 +227,7 @@ impl Workspace {
                             TabMenuAction::Reveal => "\u{e838}",
                             TabMenuAction::Close => "\u{e711}",
                             TabMenuAction::CloseOthers | TabMenuAction::CloseRight => "\u{e8c4}",
+                            TabMenuAction::ReopenClosed => "\u{e7a7}",
                         },
                         12.,
                         if enabled {
@@ -234,13 +238,18 @@ impl Workspace {
                     ))
                     .child(div().flex_1().child(tr(label)))
                     .when(
-                        action == TabMenuAction::Close && index == self.active,
+                        (action == TabMenuAction::Close && index == self.active)
+                            || action == TabMenuAction::ReopenClosed,
                         |d| {
                             d.child(
                                 div()
                                     .text_size(gpui::rems(11. / 16.))
                                     .text_color(c.muted)
-                                    .child("Ctrl+W"),
+                                    .child(if action == TabMenuAction::Close {
+                                        "Ctrl+W"
+                                    } else {
+                                        "Ctrl+Shift+T"
+                                    }),
                             )
                         },
                     ),

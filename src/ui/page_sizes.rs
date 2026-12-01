@@ -25,11 +25,17 @@ impl PageSizeLoader {
         this
     }
 
-    fn next_range(&self, count: usize, visible: Range<usize>) -> Option<Range<usize>> {
+    fn next_range(
+        &self,
+        count: usize,
+        visible: Range<usize>,
+        reference: Option<usize>,
+    ) -> Option<Range<usize>> {
         if self.first_missing >= self.measured.len() {
             return None;
         }
         let chunk = (visible.start / CHUNK..visible.end.div_ceil(CHUNK))
+            .chain(reference.map(|page| page / CHUNK))
             .find(|&i| !self.measured[i])
             .unwrap_or(self.first_missing);
         let start = chunk * CHUNK;
@@ -64,7 +70,11 @@ impl Reader {
         if self.page_sizes.task.is_some() || (self.cache.is_empty() && self.failed.is_empty()) {
             return;
         }
-        let Some(range) = self.page_sizes.next_range(self.count, self.visible.clone()) else {
+        let Some(range) = self.page_sizes.next_range(
+            self.count,
+            self.visible.clone(),
+            self.reference.as_ref().map(|r| r.page),
+        ) else {
             return;
         };
         let document = self.document_id;
@@ -123,13 +133,14 @@ mod tests {
     #[test]
     fn measure_visible_chunks_before_scanning_offscreen_pages() {
         let mut loader = PageSizeLoader::new(300, 0..3);
-        assert_eq!(loader.next_range(300, 295..299), Some(256..300));
+        assert_eq!(loader.next_range(300, 295..299, Some(140)), Some(256..300));
         loader.finish(2);
-        assert_eq!(loader.next_range(300, 295..299), Some(0..128));
+        assert_eq!(loader.next_range(300, 295..299, Some(140)), Some(128..256));
+        assert_eq!(loader.next_range(300, 295..299, None), Some(0..128));
         loader.finish(0);
-        assert_eq!(loader.next_range(300, 2..3), Some(128..256));
+        assert_eq!(loader.next_range(300, 2..3, None), Some(128..256));
         loader.finish(1);
-        assert_eq!(loader.next_range(300, 140..145), None);
-        assert_eq!(PageSizeLoader::new(3, 0..3).next_range(3, 0..1), None);
+        assert_eq!(loader.next_range(300, 140..145, None), None);
+        assert_eq!(PageSizeLoader::new(3, 0..3).next_range(3, 0..1, None), None);
     }
 }

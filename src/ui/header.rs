@@ -30,7 +30,7 @@ pub(super) fn divider(c: Colors) -> Div {
 }
 
 impl Reader {
-    fn header_control(
+    pub(super) fn header_control(
         &self,
         id: &'static str,
         tip: impl Into<String>,
@@ -137,7 +137,7 @@ impl Reader {
     pub(super) fn file_tools_width(&self, window: &Window) -> f32 {
         let width = f32::from(window.viewport_size().width);
         if width >= 820. && (self.pages_open || self.search.results_open) {
-            width - self.reading_width(window)
+            self.sidebar_width(window)
         } else if width >= 820. {
             90.
         } else {
@@ -207,6 +207,33 @@ impl Reader {
         }
         if self.count > 0 {
             actions = actions
+                .child(anchored_button(
+                    self.reading_mode_anchor.clone(),
+                    self.header_button(
+                        ("reading-modes", "\u{e8f1}", tr("阅读模式")),
+                        (width >= 660.).then_some(tr("阅读模式")),
+                        self.reading_mode_cursor.is_some(),
+                        c,
+                        Self::toggle_reading_modes,
+                        cx,
+                    ),
+                ))
+                .child(self.header_button(
+                    (
+                        "pin-reference",
+                        "\u{e718}",
+                        if self.reference.is_some() {
+                            tr("关闭参考页")
+                        } else {
+                            tr("固定当前页为参考页")
+                        },
+                    ),
+                    (width >= 1080.).then_some(tr("参考页")),
+                    self.reference.is_some(),
+                    c,
+                    Self::toggle_reference,
+                    cx,
+                ))
                 .child(anchored_button(
                     self.markup_anchor.clone(),
                     self.header_button(

@@ -23,7 +23,7 @@ pub(super) struct DocumentTools {
     hide_annots: bool,
     edits: FormEdits,
     saved: FormEdits,
-    status: String,
+    pub(super) status: String,
 }
 #[derive(Default, PartialEq)]
 enum Panel {
@@ -34,7 +34,7 @@ enum Panel {
     Organize,
 }
 
-fn working_directory() -> Result<tempfile::TempDir, String> {
+pub(super) fn working_directory() -> Result<tempfile::TempDir, String> {
     // A portable installation can run under a Windows profile with a stale TEMP.
     // Keep working copies in a unique, automatically removed profile directory.
     let profile = crate::preferences::data_dir().and_then(|p| {
@@ -101,6 +101,7 @@ impl Reader {
         graphics: Vec<crate::pdf::graphics::Graphic>,
         cx: &mut Context<Self>,
     ) -> futures_channel::oneshot::Receiver<Result<(), String>> {
+        let mark_edits = self.annotations.mark_edits();
         if !self.has_form_changes() {
             return self.worker.export_markup(
                 self.document_id,
@@ -109,6 +110,7 @@ impl Reader {
                 notes,
                 edits,
                 graphics,
+                mark_edits,
             );
         }
         let (tx, rx) = futures_channel::oneshot::channel();
@@ -120,6 +122,25 @@ impl Reader {
             }
         };
         let staged = tmp.path().join("annotated.pdf");
+        let mut updates = self.tools.edits.updates();
+        // The staged PDF has already removed these /Annots entries when the
+        // form worker resolves its widget indices.
+        let mut removed = std::collections::BTreeMap::<usize, Vec<usize>>::new();
+        for change in &mark_edits {
+            if change.color.is_none() {
+                removed.entry(change.page).or_default().push(change.index);
+            }
+        }
+        for indices in removed.values_mut() {
+            indices.sort_unstable();
+        }
+        for (page, widgets) in &mut updates {
+            if let Some(indices) = removed.get(page) {
+                for (index, _) in widgets {
+                    *index -= indices.partition_point(|&i| i < *index as usize) as i32;
+                }
+            }
+        }
         let pending = self.worker.export_markup(
             self.document_id,
             staged.clone(),
@@ -127,8 +148,8 @@ impl Reader {
             notes,
             edits,
             graphics,
+            mark_edits,
         );
-        let updates = self.tools.edits.updates();
         cx.spawn(async move |this, cx| {
             let _tmp = tmp;
             let result = async {
@@ -161,6 +182,7 @@ impl Reader {
         self.recent_open = false;
         self.markup.close_panel();
         self.stop_drawing();
+        self.end_snapshot();
         self.cancel_page_interaction();
         true
     }

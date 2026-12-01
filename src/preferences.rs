@@ -61,6 +61,32 @@ pub enum ViewMode {
     Cover,
 }
 
+impl ViewMode {
+    pub(crate) const ALL: [Self; 4] = [Self::Continuous, Self::Single, Self::Facing, Self::Cover];
+
+    pub(crate) fn label(self) -> &'static str {
+        tr(self.source_label())
+    }
+
+    pub(crate) const fn source_label(self) -> &'static str {
+        match self {
+            Self::Continuous => "连续滚动",
+            Self::Single => "单页浏览",
+            Self::Facing => "双页并排",
+            Self::Cover => "双页并排 · 单独显示封面",
+        }
+    }
+
+    pub(crate) const fn shortcut(self) -> &'static str {
+        match self {
+            Self::Continuous => "Ctrl+1",
+            Self::Single => "Ctrl+2",
+            Self::Facing => "Ctrl+3",
+            Self::Cover => "Ctrl+4",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
@@ -124,11 +150,12 @@ pub fn data_dir() -> Result<PathBuf, String> {
     Ok(DIRECTORY.get_or_init(|| dir).clone())
 }
 
-const USER_FILES: [&str; 5] = [
+const USER_FILES: [&str; 6] = [
     "session.json",
     "preferences.json",
     "window-state.json",
     "dictionary.tsv",
+    "dictionary.local",
     "bookmarks.json",
 ];
 pub(crate) const SIGNATURE_FILES: [&str; 3] = [

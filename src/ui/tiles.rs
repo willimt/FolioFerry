@@ -5,16 +5,16 @@ use crate::pdf::RasterRegion;
 const TILE: u32 = 1024;
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-struct Tile {
+pub(super) struct Tile {
     page: usize,
     area: RasterRegion,
 }
 
 /// Map the intersection with the viewport into the page's physical pixel grid.
-fn visible_tiles(
+pub(super) fn visible_tiles(
     page: usize,
     device: (u32, u32),
-    sheet: viewport::Sheet,
+    sheet: Size<f32>,
     origin: Point<f32>,
     viewport: Size<f32>,
     out: &mut Vec<Tile>,
@@ -51,6 +51,12 @@ fn visible_tiles(
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Pane {
+    Document,
+    Reference,
+}
+
 #[derive(Default)]
 pub(super) struct TileCache {
     images: HashMap<Tile, Arc<RenderImage>>,
@@ -59,6 +65,16 @@ pub(super) struct TileCache {
 }
 
 impl TileCache {
+    pub(super) fn empty_label(&self) -> Option<&'static str> {
+        self.images.is_empty().then(|| {
+            if self.failed.is_empty() {
+                tr("正在载入")
+            } else {
+                tr("页面无法显示")
+            }
+        })
+    }
+
     pub(super) fn invalidate_page(&mut self, page: usize, cx: &mut Context<Reader>) {
         if self
             .pending
@@ -160,36 +176,60 @@ impl Reader {
                 visible_tiles(
                     i,
                     view.device_size(size_pt),
-                    sheet,
+                    size(sheet.width, sheet.height),
                     origin,
                     size(self.viewport_width, self.viewport_height),
                     &mut visible,
                 );
             }
         }
-        self.tiles.images.retain(|tile, image| {
+        self.request_visible_tiles(Pane::Document, visible, window, cx);
+    }
+
+    fn pane_tiles(&mut self, pane: Pane) -> Option<&mut TileCache> {
+        match pane {
+            Pane::Document => Some(&mut self.tiles),
+            Pane::Reference => self.reference.as_mut().map(|r| &mut r.tiles),
+        }
+    }
+
+    pub(super) fn request_visible_tiles(
+        &mut self,
+        pane: Pane,
+        visible: Vec<Tile>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(cache) = self.pane_tiles(pane) else {
+            return;
+        };
+        cache.images.retain(|tile, image| {
             if visible.contains(tile) {
                 return true;
             }
             cx.drop_image(image.clone(), Some(window));
             false
         });
-        self.tiles.failed.retain(|tile| visible.contains(tile));
-        if let Some((tile, _)) = &self.tiles.pending
+        cache.failed.retain(|tile| visible.contains(tile));
+        if let Some((tile, _)) = &cache.pending
             && visible.contains(tile)
         {
             return;
         }
-        self.tiles.pending = None;
+        cache.pending = None;
         let Some(tile) = visible
             .into_iter()
-            .find(|t| !self.tiles.images.contains_key(t) && !self.tiles.failed.contains(t))
+            .find(|t| !cache.images.contains_key(t) && !cache.failed.contains(t))
         else {
             return;
         };
-        let hidden = self.hidden_text_boxes(tile.page);
+        let hidden = match pane {
+            Pane::Document => self.hidden_text_boxes(tile.page),
+            Pane::Reference => Vec::new(),
+        };
+        let document = self.document_id;
         let reply = self.worker.render_tile(
-            self.document_id,
+            document,
             tile.page,
             tile.area,
             self.prefs.enhance_text,
@@ -201,21 +241,33 @@ impl Reader {
                 .unwrap_or_else(|_| Err(tr("PDF 工作线程已停止。").into()))
                 .and_then(|bytes| Raster::make_image(tile.area.width, tile.area.height, bytes));
             let _ = this.update(cx, |r, cx| {
-                r.tiles.pending = None;
-                if r.hidden_text_boxes(tile.page) != hidden
-                    || r.cache
-                        .get(&tile.page)
-                        .is_none_or(|preview| preview.hidden_text_boxes != hidden)
+                if document != r.document_id
+                    || !r.pane_tiles(pane).is_some_and(|cache| {
+                        cache
+                            .pending
+                            .as_ref()
+                            .is_some_and(|(pending, _)| *pending == tile)
+                    })
                 {
+                    return;
+                }
+                let stale = matches!(pane, Pane::Document)
+                    && (r.hidden_text_boxes(tile.page) != hidden
+                        || r.cache
+                            .get(&tile.page)
+                            .is_none_or(|preview| preview.hidden_text_boxes != hidden));
+                let cache = r.pane_tiles(pane).unwrap();
+                cache.pending = None;
+                if stale {
                     cx.notify();
                     return;
                 }
                 match result {
                     Ok(img) => {
-                        r.tiles.images.insert(tile, img);
+                        cache.images.insert(tile, img);
                     }
                     Err(e) => {
-                        r.tiles.failed.insert(tile);
+                        cache.failed.insert(tile);
                         r.message = crate::tr_format!(
                             "高清区域渲染失败：{e}",
                             "Could not render the high-resolution region: {e}"
@@ -225,7 +277,7 @@ impl Reader {
                 cx.notify();
             });
         });
-        self.tiles.pending = Some((tile, task));
+        self.pane_tiles(pane).unwrap().pending = Some((tile, task));
     }
 }
 
@@ -273,13 +325,14 @@ mod tests {
         let layout = Layout::new(&[a4], view, 900.);
         let sheet = layout.sheets[0];
         let device = view.device_size(a4);
+        let display = size(sheet.width, sheet.height);
         assert!(view.needs_tiles(a4));
         assert_eq!(device, (6347, 8981));
         let mut visible = Vec::new();
         visible_tiles(
             0,
             device,
-            sheet,
+            display,
             point(-2000., -3000.),
             size(900., 640.),
             &mut visible,
@@ -293,7 +346,7 @@ mod tests {
         visible_tiles(
             0,
             device,
-            sheet,
+            display,
             point(905., 0.),
             size(900., 640.),
             &mut visible,
@@ -302,7 +355,7 @@ mod tests {
         visible_tiles(
             0,
             device,
-            sheet,
+            display,
             point(1. - sheet.width, 1. - sheet.height),
             size(900., 640.),
             &mut visible,

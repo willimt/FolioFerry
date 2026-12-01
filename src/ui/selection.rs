@@ -2,8 +2,18 @@ use super::*;
 use crate::i18n::tr;
 use crate::pdf::selection::{SelectionQuery, TextPoint, TextSelection};
 
+mod menu;
+
+#[derive(Clone, Copy)]
+enum LookupAction {
+    DoubleClick(Point<Pixels>),
+    Manual(Point<Pixels>),
+    Menu(Point<Pixels>),
+}
+
 #[derive(Clone, Copy)]
 struct SelectionPress {
+    previously_selected: Option<highlights::MarkId>,
     anchor: TextPoint,
     start: Point<Pixels>,
     cursor: Point<Pixels>,
@@ -19,19 +29,39 @@ pub(super) struct Selection {
     task: Option<Task<()>>,
     copy_requested: bool,
     mark_requested: Option<crate::pdf::highlights::TextStyle>,
-    pub(super) lookup_at: Option<Point<Pixels>>,
+    pending_lookup: Option<LookupAction>,
+    menu_at: Option<Point<Pixels>>,
+    menu_reference: Option<menu::MenuReference>,
+    menu_selected: usize,
+    mark_color: Option<[u8; 3]>,
 }
 
 impl Selection {
     pub(super) fn end_gesture(&mut self) {
         self.press = None;
-        self.lookup_at = None;
+        self.pending_lookup = None;
+        self.menu_at = None;
+        self.menu_reference = None;
         self.copy_requested = false;
         self.mark_requested = None;
+    }
+
+    pub(super) fn has_lookup_interaction(&self) -> bool {
+        self.pending_lookup.is_some() || self.menu_at.is_some()
     }
 }
 
 impl Reader {
+    fn mark_color_for(&self, style: crate::pdf::highlights::TextStyle) -> [u8; 3] {
+        self.selection.mark_color.unwrap_or_else(|| {
+            if style == crate::pdf::highlights::TextStyle::Highlight {
+                self.prefs.highlight_color.rgb()
+            } else {
+                self.ink_color()
+            }
+        })
+    }
+
     pub(super) fn mark_selection(&mut self, cx: &mut Context<Self>) {
         self.mark_selection_with(crate::pdf::highlights::TextStyle::Highlight, cx);
     }
@@ -60,9 +90,10 @@ impl Reader {
             return;
         }
         let selected = self.selection.result.take().unwrap();
+        let color = self.mark_color_for(style);
         self.selection = Selection::default();
         self.definition = None;
-        self.add_highlight(selected.pages, style, cx);
+        self.add_highlight(selected.pages, style, color, cx);
     }
 
     pub(super) fn has_selection(&self) -> bool {
@@ -125,11 +156,13 @@ impl Reader {
             cx.stop_propagation();
             return;
         }
+        let previously_selected = self.selected_mark_id();
         self.cancel_page_interaction();
         self.selection = Selection::default();
         self.selection.press =
             self.text_point(event.position, false)
                 .map(|anchor| SelectionPress {
+                    previously_selected,
                     anchor,
                     start: event.position,
                     cursor: event.position,
@@ -175,6 +208,16 @@ impl Reader {
         else {
             return;
         };
+        if self.select_clicked_mark(
+            event.position,
+            press.previously_selected,
+            event.click_count > 1,
+        ) {
+            window.focus(&self.focus);
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         let link = self
             .cache
             .get(&end.page)
@@ -183,14 +226,20 @@ impl Reader {
         if let Some(link) = link {
             if event.click_count == 1 {
                 match link.target.clone() {
-                    crate::pdf::links::LinkAction::Internal(target) => {
-                        self.follow_link(target, None, window, cx)
-                    }
+                    crate::pdf::links::LinkAction::Internal(target) => self.follow_link(
+                        target,
+                        links::LinkPane::Document { chapter: None },
+                        window,
+                        cx,
+                    ),
                     crate::pdf::links::LinkAction::Web(url) => cx.open_url(&url),
                 }
             }
         } else if event.click_count == 2 {
-            self.selection.lookup_at = self.prefs.lookup_enabled.then_some(event.position);
+            self.selection.pending_lookup = self
+                .prefs
+                .lookup_enabled
+                .then_some(LookupAction::DoubleClick(event.position));
             self.request_selection(SelectionQuery::Word(end), cx);
         }
     }
@@ -199,6 +248,15 @@ impl Reader {
     // same drag can cross page, sidebar and window edges before button-up.
     pub(super) fn selection_mouse_capture(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let on_move = cx.listener(|r, event: &MouseMoveEvent, w, cx| {
+            if r.snapshot_dragging() {
+                r.update_snapshot_drag(
+                    event.position,
+                    event.pressed_button != Some(MouseButton::Left),
+                    cx,
+                );
+                cx.stop_propagation();
+                return;
+            }
             if r.sidebar_drag.is_some() {
                 if event.pressed_button == Some(MouseButton::Left) {
                     r.resize_sidebar(event.position.x, w, false, cx);
@@ -221,6 +279,11 @@ impl Reader {
             }
         });
         let on_up = cx.listener(|r, event: &MouseUpEvent, w, cx| {
+            if event.button == MouseButton::Left && r.snapshot_dragging() {
+                r.update_snapshot_drag(event.position, true, cx);
+                cx.stop_propagation();
+                return;
+            }
             if event.button == MouseButton::Left && r.sidebar_drag.is_some() {
                 r.resize_sidebar(event.position.x, w, true, cx);
                 cx.stop_propagation();
@@ -309,14 +372,10 @@ impl Reader {
                     match result {
                         Ok(value) => {
                             r.selection.error = None;
-                            if let (Some(anchor), Some(word)) = (
-                                r.selection.lookup_at.take(),
-                                value.dictionary_word.as_deref(),
-                            ) && r.prefs.lookup_enabled
-                            {
-                                r.define_word(word, anchor, cx);
-                            }
                             r.selection.result = Some(value);
+                            if let Some(action) = r.selection.pending_lookup.take() {
+                                r.apply_lookup(action, cx);
+                            }
                             if std::mem::take(&mut r.selection.copy_requested) {
                                 r.copy_selection(cx);
                             }
@@ -328,7 +387,7 @@ impl Reader {
                             r.selection.result = None;
                             r.selection.copy_requested = false;
                             r.selection.mark_requested = None;
-                            r.selection.lookup_at = None;
+                            r.selection.pending_lookup = None;
                             r.selection.error = Some(error);
                         }
                     }
@@ -338,45 +397,68 @@ impl Reader {
         }));
     }
 
-    pub(super) fn define_word(&mut self, word: &str, anchor: Point<Pixels>, cx: &Context<Self>) {
-        let state = self.dictionary.read(cx);
-        if !state.enabled() {
-            return;
-        }
-        let entry = state.dictionary.lookup(word, self.prefs.match_lemma);
-        self.definition = Some(Definition {
-            query: word.into(),
-            word: entry
-                .as_ref()
-                .map(|e| e.headword.clone())
-                .unwrap_or_else(|| word.into()),
-            phonetic: entry
-                .as_ref()
-                .filter(|_| self.prefs.show_phonetic)
-                .map(|e| e.phonetic.clone())
-                .unwrap_or_default(),
-            meaning: entry
-                .map(|e| e.definition)
-                .unwrap_or_else(|| state.missing_word_hint().into()),
-            anchor,
-        });
+    pub(super) fn can_request_lookup(&self) -> bool {
+        self.selection.task.is_some() || self.has_selection()
     }
+
     pub(super) fn define_selection(&mut self, cx: &mut Context<Self>) {
-        if let Some(selection) = &self.selection.result {
-            let word = selection
-                .dictionary_word
-                .as_deref()
-                .unwrap_or(selection.text.trim())
-                .to_owned();
-            if word.len() <= 128
-                && word.chars().any(|c| c.is_ascii_alphabetic())
-                && !word.contains(char::is_whitespace)
-            {
-                self.define_word(&word, self.scroll.bounds().center(), cx);
-            } else {
-                self.message = tr("请选中一个英文单词。").into();
+        let bounds = self.scroll.bounds();
+        let anchor = self
+            .selection
+            .menu_at
+            .take()
+            .or_else(|| {
+                let focus = match self.selection.desired? {
+                    SelectionQuery::Range { focus, .. } | SelectionQuery::Word(focus) => focus,
+                };
+                let sheet = self.layout.sheets.get(focus.page)?;
+                let offset = self.scroll.offset();
+                let x = sheet.screen_left(self.viewport_width, -f32::from(offset.x))
+                    + focus.x as f32 * sheet.width;
+                let y = f32::from(offset.y) + sheet.top + focus.y as f32 * sheet.height;
+                let p = bounds.origin + point(px(x), px(y));
+                bounds.contains(&p).then_some(p)
+            })
+            .unwrap_or_else(|| bounds.center());
+        self.request_lookup(LookupAction::Manual(anchor), cx);
+    }
+
+    fn request_lookup(&mut self, action: LookupAction, cx: &mut Context<Self>) {
+        if self.selection.task.is_some() {
+            self.selection.pending_lookup = Some(action);
+        } else {
+            self.apply_lookup(action, cx);
+        }
+        cx.notify();
+    }
+
+    fn apply_lookup(&mut self, action: LookupAction, cx: &mut Context<Self>) {
+        let Some(selection) = &self.selection.result else {
+            return;
+        };
+        match action {
+            LookupAction::DoubleClick(anchor) => {
+                if self.prefs.lookup_enabled
+                    && let Some(word) = selection.dictionary_word.clone()
+                {
+                    self.define_word(&word, anchor, cx);
+                }
             }
-            cx.notify();
+            LookupAction::Manual(anchor) => {
+                if let Some(term) = selection.lookup_term() {
+                    self.selection.error = None;
+                    self.define_word(&term, anchor, cx);
+                } else {
+                    self.selection.error = Some(tr("请选择要查询的词语或短语。").into());
+                }
+            }
+            LookupAction::Menu(anchor) => {
+                self.selection.menu_selected = 0;
+                self.selection.menu_at = self
+                    .text_point(anchor, false)
+                    .filter(|p| selection.contains(*p))
+                    .map(|_| anchor);
+            }
         }
     }
 

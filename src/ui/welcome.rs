@@ -105,6 +105,21 @@ impl Reader {
                     )
                     .on_click(cx.listener(|r, _, w, cx| r.pick(w, cx))),
             );
+        if !self.document_tab
+            && self
+                .workspace
+                .upgrade()
+                .is_some_and(|ws| ws.read(cx).can_reopen_tab())
+        {
+            content = content.child(self.button(
+                "welcome-reopen-tab",
+                tr("恢复刚关闭的标签"),
+                c,
+                false,
+                |_, _, cx| cx.emit(TabRequest::ReopenClosed),
+                cx,
+            ));
+        }
         if self.session.recent.is_empty() {
             content = content.child(
                 div()

@@ -16,7 +16,10 @@ use std::{
 mod actions;
 mod closing;
 mod context_menu;
+mod recently_closed;
 use context_menu::TabMenu;
+pub(super) use recently_closed::ClosedView;
+use recently_closed::{ClosedTab, RecentlyClosed};
 
 pub(super) const BAR_HEIGHT: f32 = 34.;
 const TAB_WIDTH: f32 = 170.;
@@ -62,6 +65,7 @@ pub(super) enum TabRequest {
     PreferencesChanged,
     ContinueOpening,
     ClearHistory,
+    ReopenClosed,
     ToggleFullscreen,
     Cycle(bool),
     Close,
@@ -98,6 +102,12 @@ struct DocumentTab {
     opened_from: Option<EntityId>,
 }
 
+enum OpenOrigin<'a> {
+    User,
+    Session(Option<&'a Path>),
+    Reopen { index: usize, view: ClosedView },
+}
+
 pub(crate) struct Workspace {
     window_state: Option<WindowState>,
     placement_changed: bool,
@@ -108,6 +118,7 @@ pub(crate) struct Workspace {
     welcome: Entity<Reader>,
     settings: Option<WindowHandle<SettingsWindow>>,
     tabs: Vec<DocumentTab>,
+    recently_closed: RecentlyClosed,
     standby: Vec<gpui::EntityId>,
     active: usize,
     restoring_recent: bool,
@@ -123,7 +134,6 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Self {
         let service = PdfService::start();
-        let mut error = None;
         let dictionary = cx.new(|_| LookupState::default());
         let sidebar_width = Rc::new(Cell::new(None));
         let welcome = Self::make_reader(
@@ -134,8 +144,6 @@ impl Workspace {
             window,
             cx,
         );
-        let lookup_enabled = welcome.read(cx).prefs.lookup_enabled;
-        dictionary.update(cx, |state, cx| state.set_enabled(lookup_enabled, cx));
         let mut this = Self {
             window_state: initial,
             placement_changed: false,
@@ -146,6 +154,7 @@ impl Workspace {
             welcome,
             settings: None,
             tabs: Vec::new(),
+            recently_closed: RecentlyClosed::default(),
             standby: Vec::new(),
             active: 0,
             restoring_recent: false,
@@ -189,8 +198,9 @@ impl Workspace {
         if !paths.is_empty() {
             this.open_paths(paths, window, cx);
         } else if this.welcome.read(cx).prefs.restore_on_startup {
-            match TabSession::load() {
-                Ok(Some(snapshot)) => {
+            match this.welcome.read(cx).session.tabs() {
+                Some(snapshot) => {
+                    let had_paths = !snapshot.paths.is_empty();
                     let usable: Vec<_> = snapshot
                         .paths
                         .iter()
@@ -203,26 +213,21 @@ impl Workspace {
                         .map(|(_, p)| (*p).clone());
                     this.open_batch(
                         usable.into_iter().map(|(_, p)| p.clone()).collect(),
-                        active.as_deref(),
-                        true,
+                        OpenOrigin::Session(active.as_deref()),
                         window,
                         cx,
                     );
-                    if this.tabs.is_empty() && !snapshot.paths.is_empty() {
+                    if this.tabs.is_empty() && had_paths {
                         this.save_tabs(cx);
                     }
                 }
-                Ok(None) => {
+                None => {
                     if let Some(path) = this.welcome.read(cx).session.reopen_path() {
                         this.restoring_recent = true;
                         this.open_paths(vec![path], window, cx);
                     }
                 }
-                Err(e) => error = Some(e),
             }
-        }
-        if let Some(message) = error {
-            this.report(message, cx);
         }
         this
     }
@@ -313,22 +318,43 @@ impl Workspace {
     }
 
     pub fn open_paths(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_batch(paths, None, false, window, cx);
+        self.open_batch(paths, OpenOrigin::User, window, cx);
+    }
+
+    pub(super) fn can_reopen_tab(&self) -> bool {
+        !self.confirming_close && !self.recently_closed.entries.is_empty()
+    }
+
+    fn reopen_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.can_reopen_tab()
+            && let Some(closed) = self.recently_closed.entries.pop_back()
+        {
+            self.open_batch(
+                vec![closed.path],
+                OpenOrigin::Reopen {
+                    index: closed.index,
+                    view: closed.view,
+                },
+                window,
+                cx,
+            );
+        }
     }
 
     fn open_batch(
         &mut self,
         paths: Vec<PathBuf>,
-        preferred: Option<&Path>,
-        from_session: bool,
+        origin: OpenOrigin<'_>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let previous = self.current().clone();
         let mut selected = None;
+        let from_session = matches!(origin, OpenOrigin::Session(_));
         for path in paths {
             let path = std::path::absolute(&path).unwrap_or(path);
             let identity = path.canonicalize().unwrap_or_else(|_| path.clone());
+            self.recently_closed.forget(&path, &identity);
             let index = if let Some(existing) = self
                 .tabs
                 .iter()
@@ -359,18 +385,30 @@ impl Workspace {
                     window,
                     cx,
                 );
-                self.tabs.push(DocumentTab {
-                    path: path.clone(),
-                    identity,
-                    reader,
-                    in_session: from_session,
-                    pending_open: true,
-                    dirty: false,
-                    opened_from: Some(previous.entity_id()),
-                });
-                self.tabs.len() - 1
+                let index = match origin {
+                    OpenOrigin::Reopen { index, view } => {
+                        reader.update(cx, |r, _| r.reopen_view = Some(view));
+                        index.min(self.tabs.len())
+                    }
+                    _ => self.tabs.len(),
+                };
+                self.tabs.insert(
+                    index,
+                    DocumentTab {
+                        path: path.clone(),
+                        identity,
+                        reader,
+                        in_session: from_session,
+                        pending_open: true,
+                        dirty: false,
+                        opened_from: Some(previous.entity_id()),
+                    },
+                );
+                index
             };
-            if selected.is_none() || preferred.is_some_and(|p| same_path(p, &path)) {
+            if selected.is_none()
+                || matches!(origin, OpenOrigin::Session(Some(p)) if same_path(p, &path))
+            {
                 selected = Some(index);
             }
         }
@@ -426,6 +464,7 @@ impl Workspace {
             r.pending_position = r.current_position();
             r.recent_open = false;
             r.palette.open = false;
+            r.end_snapshot();
             r.dismiss_doc_tools();
             r.markup.close_panel();
             r.stop_drawing();
@@ -555,10 +594,12 @@ impl Workspace {
                 });
                 if let Ok(clean) = session {
                     self.restoring_recent = false;
+                    self.recently_closed.entries.clear();
                     for tab in &mut self.tabs {
                         tab.in_session = false;
                         tab.reader.update(cx, |r, cx| {
                             r.remember_open_file = false;
+                            r.reopen_view = None;
                             r.save_task = None;
                             r.session = clean.clone();
                             cx.notify();
@@ -566,6 +607,7 @@ impl Workspace {
                     }
                 }
             }
+            TabRequest::ReopenClosed => self.reopen_tab(window, cx),
             TabRequest::Open(paths) => self.open_paths(paths.clone(), window, cx),
             TabRequest::OpenFromSettings(path) => {
                 self.open_paths(vec![path.clone()], window, cx);
@@ -662,6 +704,21 @@ impl Render for Workspace {
             .id("workspace")
             .size_full()
             .relative()
+            .capture_key_down(cx.listener(|ws, e: &KeyDownEvent, window, cx| {
+                let k = &e.keystroke;
+                if k.modifiers.control
+                    && k.modifiers.shift
+                    && !k.modifiers.alt
+                    && !k.modifiers.platform
+                    && k.key == "t"
+                {
+                    if !e.is_held {
+                        ws.reopen_tab(window, cx);
+                    }
+                    window.prevent_default();
+                    cx.stop_propagation();
+                }
+            }))
             .on_drop(cx.listener(|ws, files: &ExternalPaths, w, cx| {
                 ws.open_paths(files.paths().to_vec(), w, cx)
             }))

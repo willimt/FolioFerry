@@ -135,6 +135,7 @@ impl Reader {
             cx.notify();
             return;
         }
+        self.end_snapshot();
         self.stop_drawing();
         self.markup.close_panel();
         self.dismiss_doc_tools();
@@ -521,7 +522,7 @@ impl Reader {
 
     pub(super) fn note_card(&self, c: Colors, window: &Window, cx: &Context<Self>) -> Option<Div> {
         let card = self.notes.card.as_ref()?;
-        let top = header::HEIGHT
+        let top = self.title_bar_height()
             + self.tab_height()
             + if self.search.visible {
                 search::BAR_HEIGHT

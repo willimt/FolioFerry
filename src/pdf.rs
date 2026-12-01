@@ -11,6 +11,8 @@ mod original;
 pub(crate) mod outline;
 pub(crate) mod properties;
 mod screen_text;
+pub(crate) mod snapshot;
+pub(crate) use snapshot::snapshot_region;
 pub(crate) mod selection;
 
 use std::ffi::{CString, c_char, c_int, c_void};
@@ -27,7 +29,7 @@ type Raw = *mut c_void;
 type Close = unsafe extern "system" fn(Raw);
 
 mod search;
-pub(crate) use search::{MAX_SEARCH_HITS, PageMatches, SearchHit, SearchRect};
+pub(crate) use search::{MAX_SEARCH_HITS, PageMatches, SearchHit, SearchOptions, SearchRect};
 
 #[repr(C)]
 #[derive(Default)]
@@ -141,6 +143,14 @@ pdf_symbols! {
     FPDFPage_GetAnnotCount: fn(Raw) -> c_int,
     FPDFPage_GetAnnot: fn(Raw, c_int) -> Raw,
     FPDFAnnot_GetSubtype: fn(Raw) -> c_int,
+    FPDFPage_RemoveAnnot: fn(Raw, c_int) -> c_int,
+    FPDFAnnot_CountAttachmentPoints: fn(Raw) -> usize,
+    FPDFAnnot_GetAttachmentPoints: fn(Raw, usize, *mut [f32; 8]) -> c_int,
+    FPDFAnnot_GetColor: fn(Raw, c_int, *mut u32, *mut u32, *mut u32, *mut u32) -> c_int,
+    FPDFAnnot_GetNumberValue: fn(Raw, *const c_char, *mut f32) -> c_int,
+    FPDFAnnot_GetObject: fn(Raw, c_int) -> Raw,
+    FPDFPageObj_GetStrokeColor: fn(Raw, *mut u32, *mut u32, *mut u32, *mut u32) -> c_int,
+    FPDFPageObj_GetFillColor: fn(Raw, *mut u32, *mut u32, *mut u32, *mut u32) -> c_int,
     FPDFAnnot_GetRect: fn(Raw, *mut [f32; 4]) -> c_int,
     FPDFAnnot_GetStringValue: fn(Raw, *const c_char, *mut u16, u32) -> u32,
     FPDFAnnot_SetStringValue: fn(Raw, *const c_char, *const u16) -> c_int,
@@ -322,7 +332,7 @@ impl PdfEngine {
         }
         Ok(PdfDocument {
             selection_pages: Default::default(),
-            text_box_indices: Default::default(),
+            editable_annotation_indices: Default::default(),
             handle,
             path: path.to_owned(),
             password,
@@ -407,7 +417,8 @@ pub struct PdfDocument {
     // Release text pages first, then the document, its mapped bytes and its DLL.
     selection_pages: std::cell::RefCell<std::collections::VecDeque<Rc<selection::SelectionPage>>>,
     // Only used for pages being edited. Entries identify editable annotations, independent of the render mask.
-    text_box_indices: std::cell::RefCell<std::collections::VecDeque<(usize, Rc<[usize]>)>>,
+    editable_annotation_indices:
+        std::cell::RefCell<std::collections::VecDeque<(usize, Rc<[usize]>)>>,
     handle: OwnedHandle,
     path: PathBuf,
     password: Option<CString>,
@@ -423,6 +434,7 @@ pub struct RenderedPage {
     pub bgra: Vec<u8>,
     pub links: Vec<links::PageLink>,
     pub notes: Vec<notes::EmbeddedNote>,
+    pub marks: Vec<highlights::EmbeddedMark>,
     pub text_boxes: Vec<graphics::Graphic>,
 }
 
@@ -524,11 +536,14 @@ impl PdfDocument {
     ) -> Result<RenderedPage, String> {
         let page = self.page(index)?;
         let boxes = self.editable_text_boxes(page.raw, index);
-        let _hidden = self.hide_requested_text_boxes(page.raw, index, hidden, Some(&boxes))?;
+        let marks = self.page_marks(page.raw);
+        let _hidden =
+            self.hide_requested_annotations(page.raw, index, hidden, Some((&boxes, &marks)))?;
         let mut rendered = self.render_page(index, page.raw, size, 1, enhanced_text)?;
         rendered.label = self.page_label(index);
         rendered.links = self.page_links(page.raw);
         rendered.notes = self.page_notes(page.raw);
+        rendered.marks = marks;
         rendered.text_boxes = boxes;
         Ok(rendered)
     }
@@ -591,6 +606,7 @@ impl PdfDocument {
             bgra: self.paint_region(page, index, area, flags, enhanced_text)?,
             links: Vec::new(),
             notes: Vec::new(),
+            marks: Vec::new(),
             text_boxes: Vec::new(),
         })
     }
@@ -603,7 +619,7 @@ impl PdfDocument {
         hidden: &[usize],
     ) -> Result<Vec<u8>, String> {
         let page = self.page(index)?;
-        let _hidden = self.hide_requested_text_boxes(page.raw, index, hidden, None)?;
+        let _hidden = self.hide_requested_annotations(page.raw, index, hidden, None)?;
         self.paint_region(page.raw, index, area, 1, enhanced_text)
     }
 
@@ -758,7 +774,7 @@ fn dictionary_spelling(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{PdfEngine, dictionary_spelling, english_word_range};
+    use super::{PdfEngine, SearchOptions, dictionary_spelling, english_word_range};
     use std::fmt::Write as _;
     use std::path::PathBuf;
 
@@ -840,15 +856,38 @@ mod tests {
         let engine = PdfEngine::load().unwrap();
         let document = engine.open(&file.0, None).unwrap();
         {
+            let sample = sample_with_text("BT /F1 12 Tf 20 80 Td (cat Cat cats scat.) Tj ET\n");
+            let doc = engine.open(&sample.0, None).unwrap();
+            for (match_case, whole_word, expected) in [
+                (false, false, 4),
+                (true, false, 3),
+                (false, true, 2),
+                (true, true, 1),
+            ] {
+                let options = SearchOptions {
+                    match_case,
+                    whole_word,
+                };
+                let matches = doc.search_page(0, "cat", options, 10, || false).unwrap();
+                assert_eq!(
+                    matches.hits.len(),
+                    expected,
+                    "case={match_case}, word={whole_word}"
+                );
+            }
+        }
+        {
             let row = format!("({}) Tj 0 -3 Td\n", "a ".repeat(50));
             let dense = sample_with_text(&format!("BT /F1 2 Tf 12 110 Td {}ET\n", row.repeat(24)));
             let doc = engine.open(&dense.0, None).unwrap();
-            let matches = doc.search_page(0, "a", 1500, || false).unwrap();
+            let matches = doc
+                .search_page(0, "a", SearchOptions::default(), 1500, || false)
+                .unwrap();
             assert_eq!(matches.hits.len(), 1200);
             assert!(!matches.truncated);
             let polls = std::cell::Cell::new(0);
             let interrupted = doc
-                .search_page(0, "a", 1500, || {
+                .search_page(0, "a", SearchOptions::default(), 1500, || {
                     polls.set(polls.get() + 1);
                     polls.get() > 3
                 })
@@ -896,6 +935,7 @@ mod tests {
                 "tile differs on page {page_index}: {differing} channels"
             );
         }
+        super::snapshot::check_fixture(&document);
         super::links::check_fixture_links(&document);
         super::screen_text::check_rendering(&document);
         super::selection::check_fixture_selection(&document);
@@ -949,7 +989,7 @@ mod tests {
             );
             assert_eq!(document.word_at(index, 0.97, 0.97).unwrap(), None);
             let matches = document
-                .search_page(index, "SEDIMENT", 4, || false)
+                .search_page(index, "SEDIMENT", SearchOptions::default(), 4, || false)
                 .unwrap();
             assert_eq!(matches.hits.len(), 1);
             let rect = matches.hits[0].rects[0];
@@ -961,28 +1001,38 @@ mod tests {
             } else {
                 "River River"
             };
-            let across_lines = document.search_page(index, phrase, 4, || false).unwrap();
+            let across_lines = document
+                .search_page(index, phrase, SearchOptions::default(), 4, || false)
+                .unwrap();
             assert_eq!(across_lines.hits.len(), 1);
             assert_eq!(across_lines.hits[0].rects.len(), 2);
             let snippet = &across_lines.hits[0].excerpt;
             assert!(snippet.contains(phrase));
             assert!(!snippet.contains(['\r', '\n']));
-            let chinese = document.search_page(index, "泥沙", 4, || false).unwrap();
+            let chinese = document
+                .search_page(index, "泥沙", SearchOptions::default(), 4, || false)
+                .unwrap();
             assert_eq!(chinese.hits.len(), 1);
             assert!(chinese.hits[0].excerpt.contains("泥沙"));
             assert!(!chinese.hits[0].excerpt.contains("outside"));
         }
-        let limited = document.search_page(0, "rIvEr", 1, || false).unwrap();
+        let limited = document
+            .search_page(0, "rIvEr", SearchOptions::default(), 1, || false)
+            .unwrap();
         assert_eq!(limited.hits.len(), 1);
         assert!(limited.truncated);
-        let exactly_full = document.search_page(0, "River", 2, || false).unwrap();
+        let exactly_full = document
+            .search_page(0, "River", SearchOptions::default(), 2, || false)
+            .unwrap();
         assert_eq!(exactly_full.hits.len(), 2);
         assert!(!exactly_full.truncated);
-        let cropped_out = document.search_page(0, "outside", 0, || false).unwrap();
+        let cropped_out = document
+            .search_page(0, "outside", SearchOptions::default(), 0, || false)
+            .unwrap();
         assert!(cropped_out.hits.is_empty() && !cropped_out.truncated);
         assert!(
             document
-                .search_page(0, "unmatched", 2, || false)
+                .search_page(0, "unmatched", SearchOptions::default(), 2, || false)
                 .unwrap()
                 .hits
                 .is_empty()

@@ -149,7 +149,7 @@ pub(in crate::pdf) fn draw(
 }
 fn read_string(f: impl Fn(*mut u16, u32) -> u32) -> String {
     let bytes = f(ptr::null_mut(), 0);
-    if bytes < 2 || bytes > 2 * 1024 * 1024 {
+    if !(2..=2 * 1024 * 1024).contains(&bytes) || bytes % 2 != 0 {
         return String::new();
     }
     let mut buf = vec![0u16; (bytes / 2) as usize];

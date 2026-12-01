@@ -13,6 +13,7 @@ pub(super) fn english(source: &str) -> Option<&'static str> {
         "批注与手写签名" => "Annotations",
         "词典与查词" => "Dictionary",
         "文件与隐私" => "Files & privacy",
+        "快捷键" => "Keyboard shortcuts",
         "偏好设置" => "Preferences",
         "应用" => "Application",
         "清除阅读记录？" => "Clear reading history?",
@@ -142,24 +143,24 @@ pub(super) fn english(source: &str) -> Option<&'static str> {
             "Verifying and installing the English–Chinese dictionary…"
         }
         "正在下载英汉词库…" => "Downloading the English–Chinese dictionary…",
-        "英汉词库尚未就绪，可在「词典与查词」设置中重试。" => {
+        "内置词库尚未就绪，可在「词典与查词」设置中重试。" => {
             "The dictionary is not ready. Open Dictionary in Settings to retry."
         }
         "本地词典暂无释义" => "No definition in the local dictionary",
         "已取消词库下载" => "Dictionary download canceled",
-        "导入 UTF-8 词表" => "Import UTF-8 word list",
+        "导入词典目录" => "Import dictionary folder",
         "正在加载本地词库…" => "Loading the local dictionary…",
         "下载完成，正在校验并安装词库…" => {
             "Download complete. Verifying and installing the dictionary…"
         }
         "ECDICT 原仓库" => "the ECDICT repository",
         "页渡 · FolioFerry 仓库" => "the FolioFerry repository",
-        "ECDICT 英汉词库" => "ECDICT English–Chinese dictionary",
+        "内置文字词典" => "text dictionaries",
         "重试" => "Retry",
         "划词与词条" => "Word lookup",
         "双击英文单词查词" => "Look up words on double-click",
-        "在单词旁显示中文释义。" => {
-            "Show the Chinese definition beside an English word."
+        "也可选中单词或短语，右键查词或按 Ctrl+Shift+D。" => {
+            "You can also select a word or phrase and right-click to look it up, or press Ctrl+Shift+D."
         }
         "匹配单词原形" => "Match base forms",
         "例如将 sediments 还原为 sediment。" => {

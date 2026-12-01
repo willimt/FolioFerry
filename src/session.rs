@@ -117,10 +117,6 @@ impl TabSession {
         snapshot
     }
 
-    pub fn load() -> Result<Option<Self>, String> {
-        Ok(Session::load()?.tabs)
-    }
-
     pub fn save(&self) -> Result<(), String> {
         Session::default().save_tabs(self)
     }
@@ -137,6 +133,10 @@ pub(crate) fn same_path(a: &Path, b: &Path) -> bool {
     if a == b {
         return true;
     }
+    let (a, b) = (a.as_os_str(), b.as_os_str());
+    if a.as_encoded_bytes().is_ascii() && b.as_encoded_bytes().is_ascii() {
+        return a.eq_ignore_ascii_case(b);
+    }
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn CompareStringOrdinal(
@@ -147,8 +147,8 @@ pub(crate) fn same_path(a: &Path, b: &Path) -> bool {
             ignore_case: i32,
         ) -> i32;
     }
-    let a: Vec<u16> = a.as_os_str().encode_wide().collect();
-    let b: Vec<u16> = b.as_os_str().encode_wide().collect();
+    let a: Vec<u16> = a.encode_wide().collect();
+    let b: Vec<u16> = b.encode_wide().collect();
     // CompareStringOrdinal reads each buffer up to its supplied length.
     unsafe { CompareStringOrdinal(a.as_ptr(), a.len() as i32, b.as_ptr(), b.len() as i32, 1) == 2 }
 }
@@ -168,6 +168,10 @@ fn absolute(path: &Path) -> Result<PathBuf, String> {
 }
 
 impl Session {
+    pub fn tabs(&self) -> Option<&TabSession> {
+        self.tabs.as_ref()
+    }
+
     pub fn load() -> Result<Self, String> {
         Self::load_at(data_dir()?)
     }

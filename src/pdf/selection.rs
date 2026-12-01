@@ -28,6 +28,28 @@ pub(crate) struct TextSelection {
     pub can_annotate: bool,
 }
 
+impl TextSelection {
+    pub(crate) fn lookup_term(&self) -> Option<String> {
+        let text = dictionary_spelling(self.text.trim());
+        crate::dictionary::lookup_term(&text).or_else(|| {
+            (text.chars().take(129).count() <= 128 && text.chars().any(char::is_alphanumeric))
+                .then_some(text)
+        })
+    }
+
+    pub(crate) fn contains(&self, p: TextPoint) -> bool {
+        self.pages
+            .binary_search_by_key(&p.page, |(page, _)| *page)
+            .is_ok_and(|i| {
+                self.pages[i].1.iter().any(|run| {
+                    let rect = run.band;
+                    (rect.left..=rect.right).contains(&(p.x as f32))
+                        && (rect.top..=rect.bottom).contains(&(p.y as f32))
+                })
+            })
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct SelectedRun {
     pub ink: SearchRect,
@@ -377,6 +399,14 @@ pub(super) fn check_fixture_selection(doc: &PdfDocument) {
     );
     assert_eq!(multiline.pages.len(), 1);
     assert!(multiline.pages[0].1.len() >= 2);
+    assert!(
+        multiline
+            .lookup_term()
+            .unwrap()
+            .eq_ignore_ascii_case("river sediment basin")
+    );
+    assert!(multiline.contains(a) && multiline.contains(b));
+    assert!(!multiline.contains(TextPoint { page: 1, ..a }));
     assert_same_selection(&multiline, &select(b, a));
     let runs = &multiline.pages[0].1;
     let upper = runs.iter().find(|run| contains(run.ink, a)).unwrap();
@@ -385,6 +415,7 @@ pub(super) fn check_fixture_selection(doc: &PdfDocument) {
 
     let chinese = select(point_at(0, "泥沙", 0), point_at(0, "泥沙", 1));
     assert_eq!(chinese.text, "泥沙");
+    assert_eq!(chinese.lookup_term().as_deref(), Some("泥沙"));
     assert!(chinese.can_copy);
     assert!(chinese.can_annotate);
     for run in &chinese.pages[0].1 {

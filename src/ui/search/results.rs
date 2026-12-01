@@ -1,5 +1,6 @@
 use super::{Colors, Reader};
 use crate::i18n::tr;
+use crate::ui::reference::ReferenceTarget;
 use gpui::{prelude::*, *};
 
 impl Reader {
@@ -67,6 +68,10 @@ impl Reader {
                     .filter_map(|i| {
                         let (page, hit) = r.search.hits.get(i)?;
                         let selected = r.search.selected == i;
+                        let target = ReferenceTarget::SearchHit {
+                            generation: r.search.generation,
+                            index: i,
+                        };
                         Some(
                             div()
                                 .id(("find-result", i))
@@ -74,8 +79,7 @@ impl Reader {
                                 .min_w_0()
                                 .h(px(50.))
                                 .flex()
-                                .flex_col()
-                                .justify_center()
+                                .items_center()
                                 .px_2()
                                 .gap_1()
                                 .rounded_sm()
@@ -84,17 +88,45 @@ impl Reader {
                                 .hover(move |row| row.bg(c.canvas))
                                 .child(
                                     div()
-                                        .text_xs()
-                                        .text_color(if selected { c.accent } else { c.muted })
-                                        .child(crate::tr_format!("第 {} 页", "Page {}", page + 1)),
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .flex_col()
+                                        .gap_1()
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(if selected {
+                                                    c.accent
+                                                } else {
+                                                    c.muted
+                                                })
+                                                .child(crate::tr_format!(
+                                                    "第 {} 页",
+                                                    "Page {}",
+                                                    page + 1
+                                                )),
+                                        )
+                                        .child(
+                                            div()
+                                                .w_full()
+                                                .truncate()
+                                                .text_sm()
+                                                .text_color(c.ink)
+                                                .child(hit.excerpt.clone()),
+                                        ),
                                 )
-                                .child(
-                                    div()
-                                        .w_full()
-                                        .truncate()
-                                        .text_sm()
-                                        .text_color(c.ink)
-                                        .child(hit.excerpt.clone()),
+                                .child(r.reference_target_button(
+                                    ("find-reference", i),
+                                    target,
+                                    c,
+                                    cx,
+                                ))
+                                .on_mouse_down(
+                                    MouseButton::Right,
+                                    cx.listener(move |r, e: &MouseDownEvent, w, cx| {
+                                        r.reference_target_menu(target, e.position, w, cx)
+                                    }),
                                 )
                                 .on_click(cx.listener(move |r, _, w, cx| {
                                     r.search.selected = i;

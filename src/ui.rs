@@ -18,6 +18,7 @@ use std::{
 };
 
 mod commands;
+mod definition;
 mod doc_tools;
 mod header;
 mod highlights;
@@ -29,9 +30,12 @@ mod outline_panel;
 mod page_number;
 mod page_sizes;
 mod properties;
+mod reading_modes;
+mod reference;
 mod search;
 mod selection;
 mod sidebar;
+mod snapshot;
 mod tabs;
 mod tiles;
 mod unlock;
@@ -107,6 +111,7 @@ struct Raster {
     enhanced_text: bool,
     links: Rc<[PageLink]>,
     notes: Vec<crate::pdf::notes::EmbeddedNote>,
+    marks: Vec<crate::pdf::highlights::EmbeddedMark>,
     text_boxes: Vec<crate::pdf::graphics::Graphic>,
     hidden_text_boxes: Vec<usize>,
     bytes: usize,
@@ -154,6 +159,15 @@ impl Raster {
         let bitmap = page.bitmap;
         let bytes = bitmap.bgra.len()
             + bitmap
+                .marks
+                .iter()
+                .map(|m| {
+                    size_of_val(m)
+                        + m.rects.capacity() * size_of::<crate::pdf::SearchRect>()
+                        + m.quads.capacity() * size_of::<[[f32; 2]; 4]>()
+                })
+                .sum::<usize>()
+            + bitmap
                 .text_boxes
                 .iter()
                 .map(|g| {
@@ -172,6 +186,7 @@ impl Raster {
             enhanced_text: page.enhanced_text,
             links: bitmap.links.into(),
             notes: bitmap.notes,
+            marks: bitmap.marks,
             text_boxes: bitmap.text_boxes,
             hidden_text_boxes,
             bytes,
@@ -179,13 +194,7 @@ impl Raster {
     }
 }
 
-struct Definition {
-    query: String,
-    word: String,
-    phonetic: String,
-    meaning: String,
-    anchor: Point<Pixels>,
-}
+use definition::Definition;
 
 pub(crate) struct Reader {
     properties: crate::pdf::properties::Properties,
@@ -223,8 +232,12 @@ pub(crate) struct Reader {
     page_interaction_task: Option<Task<()>>,
     cache: HashMap<usize, Raster>,
     tiles: tiles::TileCache,
+    reference: Option<reference::ReferencePage>,
+    snapshot: Option<snapshot::Snapshot>,
+    snapshot_output: Option<Task<()>>,
     failed: HashMap<usize, Vec<usize>>,
     pub(crate) session: crate::session::Session,
+    reopen_view: Option<tabs::ClosedView>,
     pending_position: Option<ReadingPosition>,
     last_position: Option<ReadingPosition>,
     last_saved_position: Option<ReadingPosition>,
@@ -243,6 +256,8 @@ pub(crate) struct Reader {
     recent_anchor: Rc<Cell<Bounds<Pixels>>>,
     recent_selected: usize,
     recent_scroll: ScrollHandle,
+    reading_mode_cursor: Option<usize>,
+    reading_mode_anchor: Rc<Cell<Bounds<Pixels>>>,
     palette_anchor: Rc<Cell<Bounds<Pixels>>>,
     markup_anchor: Rc<Cell<Bounds<Pixels>>>,
     tools_anchor: Rc<Cell<Bounds<Pixels>>>,
@@ -253,6 +268,7 @@ pub(crate) struct Reader {
     library: library::Library,
     markup: markup::MarkupTool,
     tools: doc_tools::DocumentTools,
+    zen_mode: bool,
     focus_mode: bool,
     view_mode: viewport::ViewMode,
     fit_page: bool,
@@ -306,19 +322,11 @@ impl Reader {
         };
         let focus = cx.focus_handle();
         crate::settings_ui::updates::observe(cx);
-        cx.observe(&dictionary, |reader, dictionary, cx| {
-            let enabled = dictionary.read(cx).enabled();
-            let changed = reader.prefs.lookup_enabled != enabled;
-            reader.prefs.lookup_enabled = enabled;
-            if !changed && reader.definition.is_none() && reader.document_tab {
+        cx.observe(&dictionary, |reader, _, cx| {
+            if reader.definition.is_none() && reader.document_tab {
                 return;
             }
-            if !reader.prefs.lookup_enabled {
-                reader.definition = None;
-                reader.selection.lookup_at = None;
-            } else if let Some(definition) = &reader.definition {
-                reader.define_word(&definition.query.clone(), definition.anchor, cx);
-            }
+            reader.refresh_definition(cx);
             cx.notify();
         })
         .detach();
@@ -339,6 +347,7 @@ impl Reader {
             next_id: 0,
             generation: 0,
             session,
+            reopen_view: None,
             pending_position: None,
             last_position: None,
             last_saved_position: None,
@@ -367,6 +376,9 @@ impl Reader {
             page_interaction_task: None,
             cache: HashMap::new(),
             tiles: Default::default(),
+            reference: None,
+            snapshot: None,
+            snapshot_output: None,
             failed: HashMap::new(),
             definition: None,
             selection: Default::default(),
@@ -378,6 +390,8 @@ impl Reader {
             recent_anchor: Default::default(),
             recent_selected: 0,
             recent_scroll: ScrollHandle::new(),
+            reading_mode_cursor: None,
+            reading_mode_anchor: Default::default(),
             palette_anchor: Default::default(),
             markup_anchor: Default::default(),
             tools_anchor: Default::default(),
@@ -388,6 +402,7 @@ impl Reader {
             library: Default::default(),
             markup: Default::default(),
             tools: Default::default(),
+            zen_mode: false,
             focus_mode: false,
             view_mode: Default::default(),
             fit_page: false,
@@ -419,8 +434,10 @@ impl Reader {
         }
         self.flush_position();
         self.cancel_page_interaction();
+        self.cancel_bookmark_rename();
         self.message.clear();
         self.opening = true;
+        self.end_snapshot();
         self.recent_open = false;
         self.dismiss_search(cx);
         self.search.input.update(cx, |input, cx| input.clear(cx));
@@ -428,18 +445,30 @@ impl Reader {
         let id = self.next_id;
         let tried_password = password.is_some();
         let preferred_page = self
-            .prefs
-            .remember_position
-            .then(|| self.session.position(&path))
-            .flatten()
+            .reopen_view
+            .and_then(|view| view.position)
+            .or_else(|| {
+                self.prefs
+                    .remember_position
+                    .then(|| self.session.position(&path))
+                    .flatten()
+            })
             .map_or(0, |p| p.page);
         let opened = self
             .worker
             .open_with_password(id, path.clone(), password, preferred_page);
         cx.spawn(async move |this, cx| {
-            let response = opened
+            let mut response = opened
                 .await
                 .unwrap_or_else(|_| Err(tr("PDF 工作线程已停止，请重新启动阅读器。").into()));
+            let draft = match response.as_mut().ok().and_then(|doc| doc.draft_key.take()) {
+                Some(key) => {
+                    cx.background_executor()
+                        .spawn(async move { highlights::draft::LoadedDraft::load(key) })
+                        .await
+                }
+                None => None,
+            };
             let _ = this.update(cx, |r, cx| {
                 r.opening = false;
                 match response {
@@ -447,6 +476,7 @@ impl Reader {
                         let sizes = opened.sizes;
                         r.flush_position();
                         r.reset_images(None, cx);
+                        r.reference = None;
                         if r.remember_open_file
                             && let Err(e) = r.session.opened(&path)
                         {
@@ -457,7 +487,9 @@ impl Reader {
                             .remember_position
                             .then(|| r.session.position(&path))
                             .flatten();
-                        let position = remembered.unwrap_or(ReadingPosition {
+                        let reopened = r.reopen_view.take();
+                        let initial = reopened.and_then(|view| view.position).or(remembered);
+                        let position = initial.unwrap_or(ReadingPosition {
                             zoom: Some(r.prefs.default_zoom),
                             ..ReadingPosition::default()
                         });
@@ -472,19 +504,23 @@ impl Reader {
                         r.count = sizes.len();
                         r.sizes = sizes;
                         r.page_sizes = page_sizes::PageSizeLoader::new(r.count, opened.measured);
-                        r.restore_markup_draft(opened.draft_key, cx);
+                        r.restore_markup_draft(draft, cx);
                         r.wheel_remainder = 0.;
                         r.wheel_anchor = None;
                         r.outline = Default::default();
                         r.page = position.page.min(r.count - 1);
-                        r.navigation_target = remembered.map(|_| r.page);
+                        r.navigation_target = initial.map(|_| r.page);
                         r.link_history.clear();
                         r.link_forward.clear();
                         r.zoom = position.zoom_mode(r.prefs.default_zoom);
                         r.view_mode = position.view_mode.unwrap_or(r.prefs.default_view);
                         r.fit_page = position.fit_page;
                         r.pending_position = Some(position);
-                        r.last_position = remembered;
+                        if let Some(view) = reopened {
+                            r.zen_mode = view.zen;
+                            r.restore_reference(view.reference);
+                        }
+                        r.last_position = initial;
                         r.last_saved_position = remembered;
                         r.view = None;
                         cx.emit(TabRequest::Opened);
@@ -542,6 +578,29 @@ impl Reader {
         .detach();
     }
 
+    fn toggle_zen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.count == 0 || self.opening {
+            return;
+        }
+        self.pending_position = self.current_position();
+        self.navigation_target = Some(self.page);
+        self.wheel_anchor = None;
+        self.cancel_page_interaction();
+        self.zen_mode = !self.zen_mode;
+        window.focus(&self.focus);
+        cx.notify();
+    }
+
+    fn title_bar_height(&self) -> f32 {
+        if self.zen_mode {
+            window_chrome::ZEN_BAR_HEIGHT
+        } else if self.focus_mode {
+            0.
+        } else {
+            header::HEIGHT
+        }
+    }
+
     fn tab_height(&self) -> f32 {
         if self.document_tab && !self.focus_mode {
             tabs::BAR_HEIGHT
@@ -550,13 +609,17 @@ impl Reader {
         }
     }
 
-    fn reading_width(&self, window: &Window) -> f32 {
+    fn document_area_width(&self, window: &Window) -> f32 {
         let full = f32::from(window.viewport_size().width);
         if !self.focus_mode && (self.pages_open || self.search.results_open) && full >= 820. {
             full - self.sidebar_width(window)
         } else {
             full
         }
+    }
+
+    fn reading_width(&self, window: &Window) -> f32 {
+        self.document_area_width(window) - self.reference_width(window)
     }
 
     fn toggle_pages(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -602,7 +665,10 @@ impl Reader {
         }
     }
 
-    fn cancel_renders(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
+    fn cancel_renders(&mut self, mut window: Option<&mut Window>, cx: &mut Context<Self>) {
+        if let Some(reference) = &mut self.reference {
+            reference.tiles.clear(window.as_deref_mut(), cx);
+        }
         self.tiles.clear(window, cx);
         self.generation += 1;
         self.render_task = None;
@@ -621,7 +687,11 @@ impl Reader {
             // Keep the visible page in place until its replacement is ready.
             self.cancel_renders(None, cx);
         }
+        let lookup_changed = self.prefs.match_lemma != prefs.match_lemma;
         self.prefs = prefs;
+        if lookup_changed {
+            self.refresh_definition(cx);
+        }
     }
 
     fn current_position(&self) -> Option<ReadingPosition> {
@@ -699,15 +769,19 @@ impl Reader {
     }
 
     fn chrome_height(&self) -> f32 {
-        (if self.focus_mode {
-            0.
-        } else {
-            header::HEIGHT + 28. + self.tab_height()
-        }) + if self.search.visible {
-            search::BAR_HEIGHT
-        } else {
-            0.
-        }
+        self.title_bar_height()
+            + self.tab_height()
+            + if self.snapshot.is_some() {
+                snapshot::BAR_HEIGHT
+            } else {
+                0.
+            }
+            + if self.focus_mode { 0. } else { 28. }
+            + if self.search.visible {
+                search::BAR_HEIGHT
+            } else {
+                0.
+            }
     }
     fn prepare_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let width = self.reading_width(window);
@@ -739,7 +813,21 @@ impl Reader {
             || self.viewport_width != width
             || self.layout.mode != self.view_mode
         {
-            let anchor = self.current_position();
+            let mut anchor = self.current_position();
+            let local_x = self.pending_position.and_then(|p| {
+                // An explicit layout switch carries the old layout's position.
+                // Sessions and bookmarks already contain pan for their own layout.
+                if self.view.is_some()
+                    && p.view_mode == Some(self.layout.mode)
+                    && self.view_mode != self.layout.mode
+                {
+                    let sheet = self.layout.sheets.get(p.page)?;
+                    let pan = p.x * (self.layout.width - self.viewport_width).max(0.);
+                    Some(sheet.reading_x(self.viewport_width, pan))
+                } else {
+                    None
+                }
+            });
             self.layout = Layout::build(
                 &self.sizes,
                 layout_view,
@@ -751,6 +839,12 @@ impl Reader {
             self.layout_view = Some((layout_view, fit_height));
             self.layout_dirty = false;
             self.page_sizes.layout_applied();
+            if let (Some(p), Some(x)) = (&mut anchor, local_x) {
+                let sheet = self.layout.sheets[p.page];
+                p.x = self
+                    .layout
+                    .destination_x(sheet, width, sheet.pan_for_reading_x(width, x));
+            }
             self.pending_position = anchor;
         } else if self.view_mode == viewport::ViewMode::Single && self.layout.single != single {
             self.layout.select_single(single, width);
@@ -953,8 +1047,9 @@ impl Reader {
     }
 
     fn resize_page(&mut self, delta: i16, _window: &Window, cx: &mut Context<Self>) {
-        let percent = self.percent().saturating_add_signed(delta);
-        self.set_zoom_percent(percent, cx);
+        if let Some(zoom) = viewport::step_zoom(self.percent(), delta) {
+            self.set_zoom(zoom, false, cx);
+        }
     }
 
     fn toggle_fit_width(&mut self, cx: &mut Context<Self>) {
@@ -1003,6 +1098,9 @@ impl Reader {
     }
 
     fn cancel_page_interaction(&mut self) {
+        self.reading_mode_cursor = None;
+        self.close_bookmark_menu();
+        self.clear_selected_mark();
         self.sidebar_drag = None;
         self.selection.end_gesture();
         self.interaction_generation += 1;
@@ -1027,6 +1125,15 @@ impl Reader {
     }
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.reading_modes_key(event, window, cx) {
+            return;
+        }
+        if self.bookmark_rename_key(event, window, cx) {
+            return;
+        }
+        if self.selection_menu_key(event, window, cx) {
+            return;
+        }
         let k = &event.keystroke;
         if k.modifiers.control && !k.modifiers.alt && !k.modifiers.shift && k.key == "," {
             if !event.is_held {
@@ -1036,6 +1143,9 @@ impl Reader {
             return;
         }
         if self.page_entry_key(event, window, cx) {
+            return;
+        }
+        if self.snapshot_key(event, window, cx) {
             return;
         }
         if self.recent_open && self.recent_key(event, window, cx) {
@@ -1065,6 +1175,17 @@ impl Reader {
             return;
         }
         match (k.modifiers.control, k.key.as_str()) {
+            (false, "delete")
+                if !editing_query
+                    && self.focus.is_focused(window)
+                    && self.selected_mark_editable() =>
+            {
+                self.remove_selected_mark(cx);
+            }
+            (false, "escape") if !editing_query && self.selected_mark_color().is_some() => {
+                self.clear_selected_mark();
+                cx.notify();
+            }
             (true, "h") if k.modifiers.shift && !k.modifiers.alt && !editing_query => {
                 self.mark_selection(cx);
             }
@@ -1117,6 +1238,8 @@ impl Reader {
                     cx.notify();
                 } else if self.search.visible {
                     self.close_search(window, cx);
+                } else if self.zen_mode && !event.is_held {
+                    self.toggle_zen(window, cx);
                 }
             }
             _ if editing_query => return,
@@ -1126,8 +1249,18 @@ impl Reader {
                 self.step_link_history(k.key == "right", window, cx);
             }
             _ if k.modifiers.alt || k.modifiers.platform || k.modifiers.shift => return,
-            (false, "right" | "pagedown") => self.turn(1, window, cx),
-            (false, "left" | "pageup") => self.turn(-1, window, cx),
+            (false, "right") => self.turn(1, window, cx),
+            (false, "left") => self.turn(-1, window, cx),
+            (false, "pageup" | "pagedown") => {
+                if let Some(page) = viewport::adjacent_spread(
+                    self.view_mode,
+                    self.page,
+                    self.count,
+                    k.key == "pagedown",
+                ) {
+                    self.go_to(page, cx);
+                }
+            }
             (false, "home") if self.count > 0 => self.go_to(0, cx),
             (false, "end") if self.count > 0 => self.go_to(self.count - 1, cx),
             _ => return,
@@ -1355,15 +1488,17 @@ impl Reader {
                         size(slot.width, slot.height),
                     ))
                     .when_some(self.tiles.layer(index), |page, detail| page.child(detail))
-                    .when(self.annotations.page_has_marks(index), |page| {
-                        page.child(self.annotation_layer(index, cx))
-                    })
+                    .when(
+                        !raster.marks.is_empty() || self.annotations.page_has_marks(index),
+                        |page| page.child(self.annotation_layer(index, cx)),
+                    )
                     .when(
                         self.search.visible && !self.search.hits.is_empty(),
                         |page| page.child(self.highlight_layer(index, cx)),
                     )
                     .when(
                         !raster.links.is_empty()
+                            && self.snapshot.is_none()
                             && !self.notes.placing
                             && self.markup_hint().is_none(),
                         |page| page.child(links::cursor_layer(raster.links.clone())),
@@ -1394,6 +1529,9 @@ impl Reader {
                 );
             }
         }
+        if self.snapshot.is_some() {
+            extent = extent.child(self.snapshot_overlay(c, cx));
+        }
         div()
             .id("document-scroll")
             .flex_1()
@@ -1402,13 +1540,14 @@ impl Reader {
             .overflow_scroll()
             .track_scroll(&self.scroll)
             .on_mouse_down(MouseButton::Left, cx.listener(Self::selection_down))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::selection_right_click))
             .on_scroll_wheel(cx.listener(|r, _, _, cx| {
                 if r.navigation_target.take().is_some() {
                     r.outline.clicked = None;
                     cx.notify();
                 }
                 if r.definition.is_some()
-                    || r.selection.lookup_at.is_some()
+                    || r.selection.has_lookup_interaction()
                     || r.page_interaction_task.is_some()
                 {
                     r.cancel_page_interaction();
@@ -1449,10 +1588,11 @@ impl Reader {
 
 impl Render for Reader {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.focus_mode = window.is_fullscreen();
+        self.focus_mode = self.zen_mode || window.is_fullscreen();
         if self.count > 0 {
             self.scroll_selection(window, cx);
             self.prepare_view(window, cx);
+            self.prepare_reference(window, cx);
         }
         let c = self.colors(window);
         let mut root = div()
@@ -1468,7 +1608,10 @@ impl Render for Reader {
             .bg(c.canvas)
             .text_color(c.ink)
             .on_key_down(cx.listener(Self::key))
-            .when(!self.focus_mode, |r| r.child(self.title_bar(c, window, cx)));
+            .when(!self.focus_mode, |r| r.child(self.title_bar(c, window, cx)))
+            .when(self.zen_mode, |r| {
+                r.child(self.zen_title_bar(c, window, cx))
+            });
         if self.document_tab && !self.focus_mode {
             if let Some(workspace) = self.workspace.upgrade() {
                 let width = self.file_tools_width(window);
@@ -1483,6 +1626,9 @@ impl Render for Reader {
         }
         if self.search.visible {
             root = root.child(self.search_bar(c, cx));
+        }
+        if let Some(snapshot) = &self.snapshot {
+            root = root.child(self.snapshot_bar(snapshot, c, window, cx));
         }
         let panel =
             !self.focus_mode && (self.pages_open || self.search.results_open) && self.count > 0;
@@ -1508,6 +1654,9 @@ impl Render for Reader {
                     d.child(self.page_navigation(c, panel_width, false, cx))
                 })
                 .child(self.reading_area(c, window, cx))
+                .when_some(self.reference.as_ref(), |d, reference| {
+                    d.child(self.reference_panel(reference, c, window, cx))
+                })
                 .when(panel && overlay, |d| {
                     d.child(div().absolute().inset_0().occlude().on_mouse_down(
                         MouseButton::Left,
@@ -1539,6 +1688,8 @@ impl Render for Reader {
             tr("点击页面放置便签，Esc 取消").to_string()
         } else if let Some(error) = &self.selection.error {
             error.clone()
+        } else if let Some(hint) = self.selected_mark_hint() {
+            hint
         } else if !self.message.is_empty() {
             self.message.clone()
         } else if let Some(hint) = self.markup_hint() {
@@ -1645,74 +1796,20 @@ impl Render for Reader {
         if let Some(card) = self.note_card(c, window, cx) {
             root = root.child(card);
         }
-        if let Some(d) = &self.definition {
-            let view = window.viewport_size();
-            let x = f32::from(d.anchor.x).clamp(6., (f32::from(view.width) - 262.).max(6.));
-            let available = (f32::from(view.height) - 16.).clamp(90., 248.);
-            let height =
-                (86. + (d.meaning.chars().count().div_ceil(17) as f32) * 20.).min(available);
-            let y = if f32::from(d.anchor.y) + height + 12. > f32::from(view.height) {
-                (f32::from(d.anchor.y) - height - 6.).max(4.)
-            } else {
-                f32::from(d.anchor.y) + 12.
-            };
-            root = root.child(
-                c.popup()
-                    .absolute()
-                    .left(px(x))
-                    .top(px(y))
-                    .w(px(252.))
-                    .occlude()
-                    .on_mouse_down_out(cx.listener(|r, _, _, cx| {
-                        r.cancel_page_interaction();
-                        cx.notify();
-                    }))
-                    .p_3()
-                    .shadow_md()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .text_size(gpui::rems(17. / 16.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(d.word.clone()),
-                            )
-                            .child(self.header_button(
-                                ("close-word", "\u{e711}", tr("关闭释义")),
-                                None,
-                                false,
-                                c,
-                                |r, _, cx| {
-                                    r.cancel_page_interaction();
-                                    cx.notify()
-                                },
-                                cx,
-                            )),
-                    )
-                    .when(!d.phonetic.is_empty(), |v| {
-                        v.child(
-                            div()
-                                .text_sm()
-                                .text_color(c.muted)
-                                .child(d.phonetic.clone()),
-                        )
-                    })
-                    .child(
-                        div()
-                            .id("word-gloss")
-                            .mt_1()
-                            .max_h(px((available - 84.).max(20.)))
-                            .overflow_y_scroll()
-                            .text_sm()
-                            .child(d.meaning.clone()),
-                    ),
-            );
+        if let Some(card) = self.definition_card(c, window, cx) {
+            root = root.child(card);
         }
         if self.recent_open {
             root = root.child(self.recent_menu(c, window, cx));
+        }
+        if let Some(cursor) = self.reading_mode_cursor {
+            root = root.child(self.reading_modes_menu(cursor, c, window, cx));
+        }
+        if let Some(menu) = self.selection_menu(c, cx) {
+            root = root.child(menu);
+        }
+        if let Some(menu) = self.bookmark_menu(c, cx) {
+            root = root.child(menu);
         }
         if let Some(prompt) = self.unlock_card(c, window, cx) {
             root = root.child(prompt);

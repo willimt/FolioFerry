@@ -190,7 +190,7 @@ impl Reader {
             cx.notify();
         }
     }
-    fn clamped_page_point(&self, page: usize, pos: Point<Pixels>) -> Option<[f32; 2]> {
+    pub(super) fn clamped_page_point(&self, page: usize, pos: Point<Pixels>) -> Option<[f32; 2]> {
         let sheet = self.layout.sheets.get(page)?;
         let cursor = pos - self.scroll.bounds().origin;
         let pan = self.scroll.offset();
@@ -403,6 +403,9 @@ impl Reader {
 
     pub(super) fn hidden_text_boxes(&self, page: usize) -> Vec<usize> {
         let mut indices: Vec<_> = self.annotations.edited_pdf_text_box_indices(page).collect();
+        indices.extend(self.annotations.changed_mark_indices(page));
+        indices.sort_unstable();
+        indices.dedup();
         if let Some(TextBoxId::Embedded {
             page: active_page,
             index,

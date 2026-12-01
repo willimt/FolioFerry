@@ -10,6 +10,9 @@ from tempfile import NamedTemporaryFile
 
 
 WORD = re.compile("[a-z]+(?:['-][a-z]+)*", re.ASCII)
+PHRASE = re.compile(rf"{WORD.pattern}(?: {WORD.pattern})+", re.ASCII)
+# Reader terminology absent from the pinned ECDICT release.
+EXTRA_PHRASES = {"attention mechanism": ("注意力机制", "")}
 ASCII_SPACES = str.maketrans({"\r": " ", "\n": " ", "\t": " "})
 UPSTREAM_SHA256 = "d1ecbdf9ee2b920afb6f430ca6b6bb9f559588cf0dff86e04bd255f9390843cc"
 
@@ -18,7 +21,7 @@ def clean(text):
     return text.replace(r"\n", "；").translate(ASCII_SPACES).strip(" ")
 
 
-def build(source, output):
+def build(source, output, phrases=False):
     if hashlib.sha256(source.read_bytes()).hexdigest() != UPSTREAM_SHA256:
         raise ValueError("Unexpected ECDICT CSV. Use the revision in ECDICT-NOTICE.txt.")
     entries = {}
@@ -29,11 +32,18 @@ def build(source, output):
             if not word.isascii():
                 continue
             word = word.lower()
-            if not WORD.fullmatch(word) or word in entries:
+            if phrases:
+                word = " ".join(word.split())
+            if not (PHRASE if phrases else WORD).fullmatch(word) or word in entries:
+                continue
+            if phrases and len(word) > 128:
                 continue
             definition = clean(row["translation"])
             if definition:
                 entries[word] = (definition, clean(row["phonetic"]))
+    if phrases:
+        for word, entry in EXTRA_PHRASES.items():
+            entries.setdefault(word, entry)
     plain_hash = hashlib.sha256()
     raw_size = 0
     archive = NamedTemporaryFile(dir=output.parent, delete=False)
@@ -57,5 +67,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path, help="Pinned upstream ecdict.csv")
     parser.add_argument("output", type=Path, help="Destination .tsv.gz")
+    parser.add_argument("--phrases", action="store_true", help="Build the offline phrase supplement")
     args = parser.parse_args()
-    build(args.source, args.output)
+    build(args.source, args.output, phrases=args.phrases)

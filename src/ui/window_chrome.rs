@@ -3,8 +3,31 @@ use crate::i18n::tr;
 use gpui::{prelude::*, *};
 
 const TOP_RESIZE_INSET: f32 = 4.;
+pub(super) const ZEN_BAR_HEIGHT: f32 = 28.;
 
 impl Reader {
+    pub(super) fn zen_title_bar(&self, c: Colors, window: &Window, cx: &Context<Self>) -> Div {
+        div()
+            .h(px(ZEN_BAR_HEIGHT))
+            .flex_none()
+            .flex()
+            .items_center()
+            .pl(px(6.))
+            .bg(c.canvas)
+            .child(self.header_button(
+                ("exit-zen", "\u{e72b}", tr("退出禅模式（Esc）")),
+                Some(tr("退出禅模式")),
+                false,
+                c,
+                Self::toggle_zen,
+                cx,
+            ))
+            .when(!window.is_fullscreen(), |bar| {
+                bar.child(drag_region())
+                    .child(caption_controls(c, window, cx))
+            })
+    }
+
     pub(crate) fn settings_titlebar(&self, window: &Window, cx: &Context<Self>) -> Div {
         let colors = self.colors(window);
         div()

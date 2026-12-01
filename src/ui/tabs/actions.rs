@@ -17,6 +17,7 @@ impl Workspace {
             return;
         };
         match action {
+            TabMenuAction::ReopenClosed => self.reopen_tab(window, cx),
             TabMenuAction::Save | TabMenuAction::SaveCopy => {
                 self.activate(index, window, cx);
                 let reader = self.tabs[index].reader.downgrade();

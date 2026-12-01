@@ -1,4 +1,4 @@
-use super::{Dictionary, Entry};
+use super::{Dictionary, Entry, EntrySource};
 use crate::i18n::tr;
 use crate::{preferences::data_dir, update::http::Client};
 use flate2::read::GzDecoder;
@@ -18,21 +18,58 @@ use release::*;
 
 pub(crate) const PACK_BYTES: usize = GZIP_SIZE;
 pub(crate) const FALLBACK_BYTES: usize = CSV_SIZE;
-pub(crate) const PACK_WORDS: usize = WORD_COUNT;
+pub(crate) const PACK_WORDS: usize = WORD_COUNT + PHRASE_COUNT;
 
 const CACHE_NAME: &str = "ecdict-en-zh-v1.tsv";
 const BUNDLED_PATH: &str = "dictionaries/ecdict-en-zh-v1.tsv.gz";
 const PROJECT_URL: &str = "https://raw.githubusercontent.com/willimt/FolioFerry/main/assets/dictionary/ecdict-en-zh-v1.tsv.gz";
 const UPSTREAM_URL: &str = "https://raw.githubusercontent.com/skywind3000/ECDICT/39cfb9672c0906b63569e0453c2e6abfb9ab182a/ecdict.csv";
 
-/// Store UTF-8 once. Binary search uses one offset per headword.
 pub(crate) struct GeneralPack {
-    text: String,
-    offsets: Vec<u32>,
+    words: WordIndex,
+    phrases: WordIndex,
 }
 
 impl GeneralPack {
     pub(super) fn from_text(text: String, cancel: &AtomicBool) -> Result<Self, String> {
+        let words = WordIndex::from_text(text, cancel)?;
+        let phrases = include_bytes!("../../assets/dictionary/ecdict-phrases-en-zh-v1.tsv.gz");
+        let bytes = read_verified(
+            GzDecoder::new(phrases.as_slice()),
+            PHRASE_BYTES,
+            PHRASE_HASH,
+            cancel,
+        )?
+        .ok_or(tr("词库排序或内容无效"))?;
+        let text = String::from_utf8(bytes).map_err(|_| tr("词库不是 UTF-8 编码"))?;
+        let phrases = WordIndex::from_text(text, cancel)?;
+        if phrases.offsets.len() != PHRASE_COUNT {
+            return Err(tr("词库条目数不匹配").into());
+        }
+        Ok(Self { words, phrases })
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.words.offsets.len() + self.phrases.offsets.len()
+    }
+
+    pub(super) fn lookup(&self, key: &str) -> Option<Entry> {
+        if key.contains(' ') {
+            self.phrases.lookup(key)
+        } else {
+            self.words.lookup(key)
+        }
+    }
+}
+
+/// Store UTF-8 once. Binary search uses one offset per headword.
+struct WordIndex {
+    text: String,
+    offsets: Vec<u32>,
+}
+
+impl WordIndex {
+    fn from_text(text: String, cancel: &AtomicBool) -> Result<Self, String> {
         let mut offsets = Vec::new();
         let mut offset = 0;
         let mut previous = "";
@@ -52,11 +89,7 @@ impl GeneralPack {
         Ok(Self { text, offsets })
     }
 
-    pub(super) fn len(&self) -> usize {
-        self.offsets.len()
-    }
-
-    pub(super) fn lookup(&self, key: &str) -> Option<Entry> {
+    fn lookup(&self, key: &str) -> Option<Entry> {
         let i = self
             .offsets
             .binary_search_by(|&offset| {
@@ -77,6 +110,7 @@ impl GeneralPack {
             headword: fields.next()?.into(),
             definition: fields.next()?.into(),
             phonetic: fields.next()?.into(),
+            source: EntrySource::General,
         })
     }
 }
@@ -117,7 +151,7 @@ fn read_verified(
 fn decode(bytes: Vec<u8>, cancel: &AtomicBool) -> Result<GeneralPack, String> {
     let text = String::from_utf8(bytes).map_err(|_| tr("词库不是 UTF-8 编码"))?;
     let pack = GeneralPack::from_text(text, cancel)?;
-    if pack.len() != WORD_COUNT {
+    if pack.len() != PACK_WORDS {
         return Err(tr("词库条目数不匹配").into());
     }
     Ok(pack)
@@ -230,7 +264,7 @@ fn convert_upstream(reader: impl io::BufRead, cancel: &AtomicBool) -> Result<Vec
 fn install_at(dir: &Path, bytes: Vec<u8>, cancel: &AtomicBool) -> Result<GeneralPack, String> {
     let pack = decode(bytes, cancel)?;
     let mut staged = NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
-    for chunk in pack.text.as_bytes().chunks(256 * 1024) {
+    for chunk in pack.words.text.as_bytes().chunks(256 * 1024) {
         check_cancel(cancel)?;
         staged.write_all(chunk).map_err(|e| e.to_string())?;
     }
@@ -316,7 +350,7 @@ mod tests {
         let pack = local_at(Some(&profile), Some(&binary_dir), &AtomicBool::new(false))
             .unwrap()
             .unwrap();
-        assert_eq!(pack.len(), WORD_COUNT);
+        assert_eq!(pack.len(), PACK_WORDS);
         assert!(pack.lookup("microcontroller").is_some());
         assert_eq!(fs::read(profile).unwrap(), b"not a directory");
         assert!(!binary_dir.join(CACHE_NAME).exists());
@@ -465,7 +499,7 @@ mod tests {
             assert_eq!(convert_upstream(upstream, &cancel).unwrap(), bytes);
         }
         let installed = install_at(dir.path(), bytes, &cancel).unwrap();
-        assert_eq!(installed.len(), WORD_COUNT);
+        assert_eq!(installed.len(), PACK_WORDS);
         drop(installed);
         let cached = local_at(Some(dir.path()), None, &cancel).unwrap().unwrap();
         assert!(

@@ -33,11 +33,7 @@ impl Reader {
         w: &Window,
         cx: &Context<Self>,
     ) -> Option<Div> {
-        let top = if self.focus_mode {
-            6.
-        } else {
-            header::HEIGHT + self.tab_height() + 6.
-        };
+        let top = self.title_bar_height() + self.tab_height() + 6.;
         let surface = c
             .popup()
             .absolute()

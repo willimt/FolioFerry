@@ -53,7 +53,6 @@ Source: "{#PayloadDir}\pdfium.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PayloadDir}\vcruntime140.dll"; DestDir: "{app}"; Flags: ignoreversion
 ; This marker enables the reader's existing per-user incremental updater.
 Source: "{#PayloadDir}\FolioFerry.portable"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#PayloadDir}\dictionaries\ecdict-en-zh-v1.tsv.gz"; DestDir: "{app}\dictionaries"; Flags: ignoreversion
 Source: "{#PayloadDir}\licenses\*"; DestDir: "{app}\licenses"; Flags: ignoreversion recursesubdirs
 
 [Icons]

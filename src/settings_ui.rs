@@ -11,6 +11,7 @@ use gpui::{
 };
 pub(crate) mod corners;
 pub(crate) mod lookup;
+mod shortcuts;
 mod theme;
 pub(crate) mod updates;
 pub(crate) mod window;
@@ -29,7 +30,10 @@ impl SettingsCategory {
     }
 }
 
-const CATEGORIES: [SettingsCategory; 6] = [
+const SHORTCUTS_SECTION: usize = 5;
+pub(crate) const UPDATES_SECTION: usize = 6;
+
+const CATEGORIES: [SettingsCategory; 7] = [
     SettingsCategory {
         label: "外观",
         icon: "\u{e771}",
@@ -48,19 +52,31 @@ const CATEGORIES: [SettingsCategory; 6] = [
     SettingsCategory {
         label: "词典与查词",
         icon: "\u{e82d}",
-        keywords: "双击英文单词查词 单词翻译 中文释义 ecdict 英汉词库 下载 重试 匹配单词原形 显示音标 自定义词表 导入词表 移除自定义词表 tsv dictionary local dictionaries word lookup look up words on double-click english–chinese definition download retry match base forms show phonetic symbols custom word list import remove",
+        keywords: "双击英文单词查词 右键查词 短语 术语 单词翻译 中文释义 sumatra 英汉词典 汉语词典 内置词库 重试 匹配单词原形 显示音标 自定义词表 导入词表 移除自定义词表 tsv dictionary local dictionaries word lookup phrase term right-click ctrl+shift+d look up words on double-click english–chinese definition download retry match base forms show phonetic symbols custom word list import remove",
     },
     SettingsCategory {
         label: "文件与隐私",
         icon: "\u{e72e}",
         keywords: "最近打开 清除阅读记录 默认 pdf 应用 打开方式 设置默认应用 本机数据目录 打开目录 离线阅读 历史 files privacy reading history recent files clear storage system set default pdf app data folder open folder offline reading",
     },
+    shortcuts::CATEGORY,
     SettingsCategory {
         label: "更新与关于",
         icon: "\u{e946}",
         keywords: "页渡 folioferry 版本更新 github 仓库 打开仓库 版权 willimt 自动检查更新 更新清单地址 安装增量更新 第三方许可 查看许可 updates about software updates check for updates automatically manifest url install update github repository copyright project open repository third-party licenses view licenses",
     },
 ];
+
+fn matching_categories(
+    query: &str,
+) -> impl Iterator<Item = (usize, &'static SettingsCategory)> + '_ {
+    CATEGORIES
+        .iter()
+        .enumerate()
+        .filter(move |(index, category)| {
+            category.matches(query) || (*index == SHORTCUTS_SECTION && shortcuts::has_match(query))
+        })
+}
 
 #[derive(Clone, Copy)]
 struct Colors {
@@ -408,8 +424,6 @@ impl Reader {
             Ok(latest) => {
                 set_language(latest.language);
                 updates::set_automatic(latest.auto_check_updates, cx);
-                self.dictionary
-                    .update(cx, |state, cx| state.set_enabled(latest.lookup_enabled, cx));
                 self.apply_preferences(latest, cx);
             }
             Err(error) => self.message = error,
@@ -471,8 +485,6 @@ impl Reader {
             Ok(next) => {
                 set_language(next.language);
                 updates::set_automatic(next.auto_check_updates, cx);
-                self.dictionary
-                    .update(cx, |state, cx| state.set_enabled(next.lookup_enabled, cx));
                 self.apply_preferences(next, cx);
                 self.message.clear();
                 self.notify_settings_changed(cx);
@@ -487,12 +499,16 @@ impl Reader {
         window: &mut Window,
         cx: &mut Context<Self>,
         filter: &Entity<FindInput>,
+        shortcut_scroll: &gpui::ScrollHandle,
     ) -> Div {
         let colors = Colors::new(&self.prefs, window);
         let query = filter.read(cx).value().trim().to_lowercase();
-        let current = Some(self.settings_tab)
-            .filter(|&i| CATEGORIES.get(i).is_some_and(|c| c.matches(&query)))
-            .or_else(|| CATEGORIES.iter().position(|c| c.matches(&query)));
+        let matches: Vec<_> = matching_categories(&query).collect();
+        let current = matches
+            .iter()
+            .find(|(i, _)| *i == self.settings_tab)
+            .or(matches.first())
+            .map(|(i, _)| *i);
         let search_focus = filter.focus_handle(cx);
         let click_focus = search_focus.clone();
         let clear_filter = filter.clone();
@@ -539,11 +555,7 @@ impl Reader {
             .flex()
             .flex_col()
             .gap(px(2.));
-        for (index, category) in CATEGORIES
-            .iter()
-            .enumerate()
-            .filter(|(_, c)| c.matches(&query))
-        {
+        for (index, category) in matches {
             if query.is_empty() && matches!(index, 0 | 4) {
                 let group = if index == 0 { "偏好设置" } else { "应用" };
                 sections = sections.child(
@@ -663,9 +675,16 @@ impl Reader {
                             .min_w_0()
                             .min_h_0()
                             .overflow_y_scroll()
+                            .when(index == SHORTCUTS_SECTION, |d| {
+                                d.track_scroll(shortcut_scroll)
+                            })
                             .px(pad)
                             .pb(px(28.))
-                            .child(self.settings_content(index, colors, window, cx)),
+                            .child(if index == SHORTCUTS_SECTION {
+                                shortcuts::page(&query, self.prefs.language, colors)
+                            } else {
+                                self.settings_content(index, colors, window, cx)
+                            }),
                     )
                     .into_any_element()
             }
@@ -687,6 +706,32 @@ impl Reader {
             .overflow_hidden()
             .text_color(rgb(colors.text))
             .bg(rgb(colors.paper))
+            .when(current == Some(SHORTCUTS_SECTION), |body| {
+                let scroll = shortcut_scroll.clone();
+                let search_focus = filter.focus_handle(cx);
+                body.on_key_down(move |event: &gpui::KeyDownEvent, window, cx| {
+                    if search_focus.is_focused(window) || event.keystroke.modifiers.modified() {
+                        return;
+                    }
+                    let offset = scroll.offset();
+                    let bottom = -scroll.max_offset().height;
+                    let line = px(34.);
+                    let page = (scroll.bounds().size.height - line).max(line);
+                    let y = match event.keystroke.key.as_str() {
+                        "up" => offset.y + line,
+                        "down" => offset.y - line,
+                        "pageup" => offset.y + page,
+                        "pagedown" => offset.y - page,
+                        "home" => px(0.),
+                        "end" => bottom,
+                        _ => return,
+                    };
+                    scroll.set_offset(gpui::point(offset.x, y.clamp(bottom, px(0.))));
+                    window.refresh();
+                    window.prevent_default();
+                    cx.stop_propagation();
+                })
+            })
             .child(nav)
             .child(body)
     }
@@ -1196,7 +1241,7 @@ fn settings_icon(glyph: &'static str, color: u32) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use super::CATEGORIES;
+    use super::{SHORTCUTS_SECTION, UPDATES_SECTION, matching_categories};
 
     #[test]
     fn visible_setting_names_find_their_category() {
@@ -1208,7 +1253,9 @@ mod tests {
             (2, "save signature"),
             (3, "import word list"),
             (4, "default pdf app"),
-            (5, "view licenses"),
+            (SHORTCUTS_SECTION, "keyboard shortcuts"),
+            (SHORTCUTS_SECTION, "ctrl+shift+t"),
+            (UPDATES_SECTION, "view licenses"),
             (1, "双页含封面"),
             (1, "125%"),
             (1, "启动时恢复标签"),
@@ -1216,10 +1263,12 @@ mod tests {
             (2, "保存签名"),
             (3, "导入词表"),
             (4, "默认 pdf 应用"),
-            (5, "查看许可"),
+            (SHORTCUTS_SECTION, "快捷键"),
+            (SHORTCUTS_SECTION, "截图 ctrl+s"),
+            (UPDATES_SECTION, "查看许可"),
         ] {
             assert!(
-                CATEGORIES[index].matches(query),
+                matching_categories(query).any(|(category, _)| category == index),
                 "missing settings search result for {query}"
             );
         }

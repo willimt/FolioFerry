@@ -225,30 +225,35 @@ impl PdfDocument {
             })
             .collect()
     }
-    pub(in crate::pdf) fn hide_requested_text_boxes(
+    pub(in crate::pdf) fn hide_requested_annotations(
         &self,
         page: Raw,
         index: usize,
         requested: &[usize],
-        boxes: Option<&[Graphic]>,
-    ) -> Result<Option<HiddenBoxes<'_>>, String> {
+        parsed: Option<(&[Graphic], &[crate::pdf::highlights::EmbeddedMark])>,
+    ) -> Result<Option<HiddenAnnotations<'_>>, String> {
         if requested.is_empty() {
             return Ok(None);
         }
-        let mut cache = self.text_box_indices.borrow_mut();
+        let mut cache = self.editable_annotation_indices.borrow_mut();
         let eligible = match cache.iter().find(|(p, _)| *p == index) {
             Some((_, indices)) => indices.clone(),
             None => {
-                let parsed;
-                let boxes = match boxes {
-                    Some(boxes) => boxes,
+                let owned;
+                let (boxes, marks) = match parsed {
+                    Some(parsed) => parsed,
                     None => {
-                        parsed = self.editable_text_boxes(page, index);
-                        &parsed
+                        owned = (self.editable_text_boxes(page, index), self.page_marks(page));
+                        (&owned.0[..], &owned.1[..])
                     }
                 };
-                let indices: std::rc::Rc<[usize]> =
-                    boxes.iter().filter_map(|g| g.source_index).collect();
+                let mut indices: Vec<_> = boxes
+                    .iter()
+                    .filter_map(|g| g.source_index)
+                    .chain(marks.iter().filter(|m| m.editable).map(|m| m.index))
+                    .collect();
+                indices.sort_unstable();
+                let indices = std::rc::Rc::<[usize]>::from(indices);
                 cache.push_front((index, indices.clone()));
                 cache.truncate(32);
                 indices
@@ -256,23 +261,23 @@ impl PdfDocument {
         };
         if requested.iter().any(|i| eligible.binary_search(i).is_err()) {
             return Err(crate::tr_format!(
-                "第 {} 页的原文本框无法编辑。",
-                "The original text box on page {} cannot be edited.",
+                "第 {} 页的原批注无法编辑。",
+                "The original annotation on page {} cannot be edited.",
                 index + 1
             ));
         }
         let mut selected = requested.to_vec();
         selected.sort_unstable();
         selected.dedup();
-        hide_text_boxes(&self.runtime.api, page, &selected).map(Some)
+        hide_annotations(&self.runtime.api, page, &selected).map(Some)
     }
 }
 
-pub(in crate::pdf) struct HiddenBoxes<'a> {
+pub(in crate::pdf) struct HiddenAnnotations<'a> {
     api: &'a Api,
     annotations: Vec<(OwnedHandle, i32)>,
 }
-impl Drop for HiddenBoxes<'_> {
+impl Drop for HiddenAnnotations<'_> {
     fn drop(&mut self) {
         for (annot, flags) in &self.annotations {
             unsafe {
@@ -281,17 +286,17 @@ impl Drop for HiddenBoxes<'_> {
         }
     }
 }
-fn hide_text_boxes<'a>(
+fn hide_annotations<'a>(
     api: &'a Api,
     page: Raw,
     indices: &[usize],
-) -> Result<HiddenBoxes<'a>, String> {
-    let mut hidden = HiddenBoxes {
+) -> Result<HiddenAnnotations<'a>, String> {
+    let mut hidden = HiddenAnnotations {
         api,
         annotations: Vec::with_capacity(indices.len()),
     };
     for &index in indices {
-        let err = || crate::tr_format!("无法绘制文本框。", "Could not render the text box.");
+        let err = || crate::tr_format!("无法绘制批注。", "Could not render the annotation.");
         let annot = annotation(api, page, index).ok_or_else(err)?;
         let flags = unsafe { (api.FPDFAnnot_GetFlags)(annot.raw) };
         if unsafe { (api.FPDFAnnot_SetFlags)(annot.raw, flags | 2) } == 0 {

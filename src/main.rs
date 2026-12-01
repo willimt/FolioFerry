@@ -35,9 +35,8 @@ fn show_error(message: String) {
 }
 
 fn main() {
-    if let Ok(prefs) = preferences::Preferences::load() {
-        i18n::set_language(prefs.language);
-    }
+    let prefs = preferences::Preferences::load().unwrap_or_default();
+    i18n::set_language(prefs.language);
     let paths: Vec<_> = std::env::args_os().skip(1).map(PathBuf::from).collect();
     let requests = match instance::connect(&paths, update::launch_active) {
         Ok(Some(requests)) => requests,
@@ -51,7 +50,7 @@ fn main() {
         }
     };
     Application::new().run(move |cx: &mut App| {
-        settings_ui::updates::init(cx);
+        settings_ui::updates::init(&prefs, cx);
         cx.on_window_closed(|cx| {
             if !cx
                 .windows()

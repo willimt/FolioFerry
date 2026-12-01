@@ -6,6 +6,7 @@ use crate::{
 };
 use flate2::{Compression, read::GzDecoder, write::GzEncoder};
 use std::{
+    collections::HashMap,
     ffi::c_void,
     fs,
     io::{self, BufRead as _, BufReader, BufWriter, ErrorKind, Read as _, Write},
@@ -36,7 +37,8 @@ struct Record {
 impl Record {
     fn pack_images(&mut self) {
         // Multiple placements of the same stamp (even imported twice) share its PNG.
-        let mut ids = std::collections::HashMap::<&[u8], usize>::new();
+        let mut by_content = HashMap::<&[u8], usize>::new();
+        let mut by_pointer = HashMap::new();
         let images: Vec<_> = self
             .history
             .iter_mut()
@@ -47,9 +49,13 @@ impl Record {
             })
             .collect();
         for (i, pic) in &images {
-            let id = *ids.entry(&pic.png).or_insert_with(|| {
-                self.pictures.push(pic.png.clone());
-                self.pictures.len() - 1
+            // Keep the Arc owners alive in images until both indexes are built.
+            // A reused stamp then hashes its PNG only once per autosave.
+            let id = *by_pointer.entry(Arc::as_ptr(pic)).or_insert_with(|| {
+                *by_content.entry(&pic.png).or_insert_with(|| {
+                    self.pictures.push(pic.png.clone());
+                    self.pictures.len() - 1
+                })
             });
             self.picture_uses.push((*i, id));
         }
@@ -89,6 +95,23 @@ impl<W: Write> Write for LimitedWriter<W> {
 pub(in crate::ui) struct Store {
     path: PathBuf,
     revision: Arc<Mutex<u64>>,
+}
+
+pub(in crate::ui) struct LoadedDraft {
+    store: Store,
+    record: Result<Option<Record>, String>,
+}
+
+impl LoadedDraft {
+    pub(in crate::ui) fn load(key: String) -> Option<Self> {
+        let dir = crate::preferences::data_dir().ok()?;
+        let store = Store {
+            path: dir.join("drafts").join(key),
+            revision: Default::default(),
+        };
+        let record = store.read();
+        Some(Self { store, record })
+    }
 }
 
 #[repr(C)]
@@ -226,19 +249,14 @@ impl Store {
 impl Reader {
     pub(in crate::ui) fn restore_markup_draft(
         &mut self,
-        key: Option<String>,
+        draft: Option<LoadedDraft>,
         cx: &mut Context<Self>,
     ) {
         self.markup = Default::default();
-        let Some(key) = key else { return };
-        let Ok(dir) = crate::preferences::data_dir() else {
+        let Some(LoadedDraft { store, record }) = draft else {
             return;
         };
-        let store = Store {
-            path: dir.join("drafts").join(key),
-            revision: Default::default(),
-        };
-        match store.read() {
+        match record {
             Ok(Some(r)) => {
                 self.restore_form_draft(r.forms, r.fields);
                 if self.can_annotate {

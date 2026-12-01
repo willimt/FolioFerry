@@ -17,3 +17,12 @@ fd8fd789bd209d9ef1e166ce92f847462c34f9fe524e4b8266c0b55678242030.
 Source and transformation: scripts/prepare-ecdict.py in the FolioFerry
 repository. The downloadable asset is ecdict-en-zh-v1.tsv.gz.
 The published gzip bytes were built with CPython 3.12.14 and zlib 1.3.2.
+
+The phrase supplement, ecdict-phrases-en-zh-v1.tsv.gz, contains
+358,536 multiword entries from the same ECDICT revision and one additional
+FolioFerry entry ("attention mechanism"). To reproduce the uncompressed
+TSV, run scripts/prepare-ecdict.py with --phrases and the pinned source.
+The filter accepts ASCII headwords with internal spaces, apostrophes or
+hyphens, collapses repeated whitespace, and limits headwords to 128 bytes.
+The uncompressed SHA-256 is
+5c5646f15a6b14619b4cc3a55b0e9819343a5bf2fc1ddf78b07b5339e9bd5748.

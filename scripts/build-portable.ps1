@@ -52,14 +52,9 @@ try {
     # output directory must not put that generated file back into the ZIP.
     $legacyDictionary = Join-Path $notices 'freedict/freedict-en-zh.tsv'
     if (Test-Path -LiteralPath $legacyDictionary -PathType Leaf) { Remove-Item -LiteralPath $legacyDictionary }
-    $dictNotices = Join-Path $notices 'ecdict'
-    New-Item -ItemType Directory -Path $dictNotices -Force | Out-Null
-    foreach ($entry in 'ECDICT-LICENSE.txt','ECDICT-NOTICE.txt') {
-        Copy-Item -LiteralPath (Join-Path $root "assets/dictionary/$entry") -Destination $dictNotices -Force
-    }
-    $dictionaryDir = Join-Path $out 'dictionaries'
-    New-Item -ItemType Directory -Path $dictionaryDir -Force | Out-Null
-    $wordPack = Copy-Item -LiteralPath (Join-Path $root 'assets/dictionary/ecdict-en-zh-v1.tsv.gz') -Destination $dictionaryDir -Force -PassThru
+    Copy-Item -LiteralPath (Join-Path $root 'assets/dictionary/SumatraDict-NOTICE.txt') -Destination $notices -Force
+    $oldPack = Join-Path $out 'dictionaries/ecdict-en-zh-v1.tsv.gz'
+    if (Test-Path -LiteralPath $oldPack -PathType Leaf) { Remove-Item -LiteralPath $oldPack }
     foreach ($file in Get-ChildItem -LiteralPath (Join-Path $vendor 'licenses')) {
         Copy-Item -LiteralPath $file.FullName -Destination $pdfNotices -Force -Recurse
     }
@@ -82,7 +77,6 @@ try {
     $zip = Join-Path (Split-Path $out -Parent) 'FolioFerry-windows-x64.zip'
     # The unpacked reader may have local reading history beside it. Package only shipped files.
     $files = @('FolioFerry.exe','pdfium.dll','vcruntime140.dll','FolioFerry.portable' | ForEach-Object { Get-Item -LiteralPath (Join-Path $out $_) })
-    $files += $wordPack
     $files += @(Get-ChildItem -LiteralPath $notices -Recurse -File)
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $stageZip = "$zip.$([guid]::NewGuid()).tmp"

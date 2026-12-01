@@ -7,24 +7,25 @@ use viewport::ViewMode;
 enum Command {
     Open,
     Recent,
+    ReopenClosed,
     Settings,
     Updates,
     Find,
     Navigation,
     Focus,
+    Zen,
+    Reference,
     Actual,
     FitWidth,
     FitPage,
-    Continuous,
-    Single,
-    Facing,
-    Cover,
+    ReadingLayout(ViewMode),
     Bookmark,
     Bookmarks,
     Note,
     TextBox,
     Markup,
     Tools,
+    Snapshot,
     Print,
     Save,
     SaveOriginal,
@@ -81,17 +82,34 @@ impl Reader {
         let entries = [
             (Open, "文件", "打开 PDF…", "Ctrl+O"),
             (Recent, "文件", "最近打开", ""),
+            (ReopenClosed, "文件", "恢复刚关闭的标签", "Ctrl+Shift+T"),
             (Settings, "工作区", "设置", "Ctrl+,"),
             (Updates, "工作区", "更新与关于", ""),
             (Navigation, "工作区", "切换导航侧栏", "F12"),
-            (Focus, "工作区", "专注阅读", "F11"),
+            (Focus, "工作区", "全屏阅读", "F11"),
+            (
+                Zen,
+                "视图",
+                if self.zen_mode {
+                    "退出禅模式"
+                } else {
+                    "禅模式"
+                },
+                "Ctrl+Shift+J",
+            ),
             (Find, "导航", "查找文字", "Ctrl+F"),
+            (
+                Reference,
+                "视图",
+                if self.reference.is_some() {
+                    "关闭参考页"
+                } else {
+                    "固定当前页为参考页"
+                },
+                "",
+            ),
             (Bookmarks, "导航", "显示个人书签", ""),
             (Bookmark, "导航", "添加或移除本页书签", "Ctrl+D"),
-            (Continuous, "视图", "连续滚动", ""),
-            (Single, "视图", "单页浏览", ""),
-            (Facing, "视图", "双页并排", ""),
-            (Cover, "视图", "双页并排 · 单独显示封面", ""),
             (FitPage, "视图", "适合整页", ""),
             (FitWidth, "视图", "适合宽度", ""),
             (Actual, "视图", "实际大小 100%", "Ctrl+0"),
@@ -104,14 +122,35 @@ impl Reader {
             (SaveOriginal, "文件", "保存到原文件…", ""),
             (Print, "文件", "打印…", "Ctrl+P"),
             (Tools, "文档", "文档工具", ""),
+            (Snapshot, "文档", "区域截图", ""),
             (Properties, "文档", "文档属性", ""),
-            (Define, "阅读", "查询选中单词", "Ctrl+Shift+D"),
+            (Define, "阅读", "查询选中单词或短语", "Ctrl+Shift+D"),
         ];
-        for (cmd, group, label, key) in entries {
-            if matches!(cmd, Define) && (!self.prefs.lookup_enabled || !self.has_selection()) {
+        for (cmd, group, label, key) in entries.into_iter().chain(ViewMode::ALL.map(|mode| {
+            (
+                ReadingLayout(mode),
+                "视图",
+                mode.source_label(),
+                mode.shortcut(),
+            )
+        })) {
+            if matches!(cmd, Define) && !self.can_request_lookup() {
                 continue;
             }
-            if self.count == 0 && !matches!(cmd, Open | Recent | Settings | Updates | Focus) {
+            if self.count == 0
+                && !matches!(
+                    cmd,
+                    Open | Recent | ReopenClosed | Settings | Updates | Focus
+                )
+            {
+                continue;
+            }
+            if matches!(cmd, ReopenClosed)
+                && !self
+                    .workspace
+                    .upgrade()
+                    .is_some_and(|workspace| workspace.read(cx).can_reopen_tab())
+            {
                 continue;
             }
             if !self.can_annotate && matches!(cmd, Note | TextBox) {
@@ -128,7 +167,15 @@ impl Reader {
                 continue;
             }
             let (category, title) = (tr(group), tr(label));
-            let haystack = format!("{group} {label} {category} {title} {key}").to_lowercase();
+            let alias = match cmd {
+                Focus => "专注阅读 focus mode fullscreen",
+                Zen => "禅模式 zen mode",
+                Reference => "固定参考页 pin reference page",
+                Snapshot => "截图 框选 区域截图 screenshot snapshot snip capture image png",
+                _ => "",
+            };
+            let haystack =
+                format!("{group} {label} {category} {title} {key} {alias}").to_lowercase();
             if query.split_whitespace().all(|q| haystack.contains(q)) {
                 rows.push(Item(cmd, category, title.into(), key));
             }
@@ -162,22 +209,15 @@ impl Reader {
         match cmd {
             Open => self.pick(w, cx),
             Recent => self.toggle_recent(w, cx),
+            ReopenClosed => cx.emit(TabRequest::ReopenClosed),
             Settings => self.open_settings(None, cx),
-            Updates => self.open_settings(Some(5), cx),
+            Updates => self.open_settings(Some(crate::settings_ui::UPDATES_SECTION), cx),
             Find => self.show_search(w, cx),
             Navigation => self.toggle_pages(w, cx),
             Focus => self.toggle_focus(w, cx),
-            Continuous | Single | Facing | Cover => {
-                self.pending_position = self.current_position();
-                self.wheel_anchor = None;
-                self.view_mode = match cmd {
-                    Single => ViewMode::Single,
-                    Facing => ViewMode::Facing,
-                    Cover => ViewMode::Cover,
-                    _ => ViewMode::Continuous,
-                };
-                self.navigation_target = Some(self.page);
-            }
+            Zen => self.toggle_zen(w, cx),
+            Reference => self.toggle_reference(w, cx),
+            ReadingLayout(mode) => self.set_reading_layout(mode, cx),
             Actual => self.reset_zoom(cx),
             FitWidth | FitPage => self.set_zoom(
                 Zoom::FitWidth {
@@ -194,6 +234,7 @@ impl Reader {
             Define => self.define_selection(cx),
             Markup => self.toggle_markup(cx),
             Tools => self.open_doc_tools(w, cx),
+            Snapshot => self.start_snapshot(w, cx),
             Print => self.print_document(w, cx),
             Save => {
                 self.save_annotations(w, cx);
@@ -203,6 +244,25 @@ impl Reader {
             Redo => self.step_annotation_history(true, cx),
             Jump(n) => self.go_to(n, cx),
         }
+    }
+
+    pub(super) fn set_reading_layout(&mut self, mode: ViewMode, cx: &mut Context<Self>) {
+        if self.count == 0 || self.opening || self.view_mode == mode {
+            return;
+        }
+        self.pending_position = self.current_position();
+        if let Some(position) = &mut self.pending_position {
+            // The active sheet may be lower than the viewport on a short page.
+            // Keep that sheet selected when the old rows are regrouped.
+            if position.viewport_page.take().is_some() {
+                position.y = 0.;
+            }
+            position.view_mode = Some(self.layout.mode);
+        }
+        self.wheel_anchor = None;
+        self.view_mode = mode;
+        self.navigation_target = Some(self.page);
+        cx.notify();
     }
 
     pub(super) fn toggle_focus(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -254,12 +314,21 @@ impl Reader {
         } else if !self.note_draft_dirty() && !k.modifiers.alt && !k.modifiers.platform {
             match (k.modifiers.control, k.key.as_str()) {
                 (false, "f11") if !e.is_held => self.toggle_focus(w, cx),
-                (false, "escape") if self.focus_mode => self.toggle_focus(w, cx),
+                (false, "escape") if !e.is_held && !self.zen_mode && w.is_fullscreen() => {
+                    self.toggle_focus(w, cx)
+                }
+                (true, "j") if k.modifiers.shift && self.count > 0 => {
+                    if !e.is_held {
+                        self.toggle_zen(w, cx);
+                    }
+                }
+                (true, digit @ ("1" | "2" | "3" | "4")) if !k.modifiers.shift && self.count > 0 => {
+                    let mode = ViewMode::ALL[(digit.as_bytes()[0] - b'1') as usize];
+                    self.set_reading_layout(mode, cx);
+                }
                 (true, "g") if self.count > 0 && !self.focus_mode => self.edit_page_number(w, cx),
                 (true, "g") => self.open_palette(w, cx),
-                (true, "d")
-                    if k.modifiers.shift && self.prefs.lookup_enabled && self.has_selection() =>
-                {
+                (true, "d") if k.modifiers.shift && self.can_request_lookup() => {
                     self.define_selection(cx)
                 }
                 (true, "p") if !k.modifiers.shift => self.print_document(w, cx),

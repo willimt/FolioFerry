@@ -1,3 +1,4 @@
+use super::reference::ReferenceTarget;
 use super::{Colors, Reader};
 use crate::i18n::tr;
 use crate::pdf::outline::Outline;
@@ -249,6 +250,7 @@ impl Reader {
                     .focus(move |d| d.border_color(c.accent))
                     .on_click(cx.listener(move |reader, _, _, cx| {
                         reader.cancel_page_interaction();
+                        reader.cancel_bookmark_rename();
                         if tab == NavigationTab::Bookmarks {
                             reader.show_bookmarks(cx);
                         } else {
@@ -396,6 +398,19 @@ impl Reader {
                             .rounded_sm()
                             .text_color(c.ink)
                             .when(active == Some(i), |d| d.bg(c.selection_background(0.15)))
+                            .when_some(target, |d, target| {
+                                d.on_mouse_down(
+                                    MouseButton::Right,
+                                    cx.listener(move |r, e: &MouseDownEvent, w, cx| {
+                                        r.reference_target_menu(
+                                            ReferenceTarget::Link(target),
+                                            e.position,
+                                            w,
+                                            cx,
+                                        )
+                                    }),
+                                )
+                            })
                             .when(target.is_some() || external || has_children, |d| {
                                 d.cursor_pointer()
                                     .tab_index(0)
@@ -406,7 +421,14 @@ impl Reader {
                                             if window.viewport_size().width < px(820.) {
                                                 r.pages_open = false;
                                             }
-                                            r.follow_link(target, Some(i), window, cx);
+                                            r.follow_link(
+                                                target,
+                                                super::links::LinkPane::Document {
+                                                    chapter: Some(i),
+                                                },
+                                                window,
+                                                cx,
+                                            );
                                         } else if let Some(url) = &uri {
                                             cx.open_url(url);
                                         } else {
@@ -469,6 +491,14 @@ impl Reader {
                                     )
                                 }),
                         )
+                        .when_some(target, |row, target| {
+                            row.child(reader.reference_target_button(
+                                ("chapter-reference", i),
+                                ReferenceTarget::Link(target),
+                                c,
+                                cx,
+                            ))
+                        })
                     })
                     .collect()
             }),

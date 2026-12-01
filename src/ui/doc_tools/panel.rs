@@ -85,6 +85,12 @@ impl Reader {
             cx,
         ))
         .child(self.document_action(
+            ("tool-snapshot", "\u{e722}", tr("区域截图")),
+            c,
+            Self::start_snapshot,
+            cx,
+        ))
+        .child(self.document_action(
             ("tool-print", "\u{e749}", tr("打印")),
             c,
             |r, _, cx| {
@@ -261,7 +267,7 @@ impl Reader {
         }
         .clamp(8., (f32::from(bounds.width) - width - 8.).max(8.));
         let top = if self.focus_mode {
-            8.
+            self.title_bar_height() + 8.
         } else {
             f32::from(anchor.bottom()).max(header::HEIGHT) + 4.
         };

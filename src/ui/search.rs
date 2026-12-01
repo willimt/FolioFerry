@@ -2,7 +2,7 @@ use super::{Colors, Reader};
 use crate::i18n::tr;
 use crate::{
     find_input::{FindInput, QueryChanged},
-    pdf::{MAX_SEARCH_HITS, SearchHit},
+    pdf::{MAX_SEARCH_HITS, SearchHit, SearchOptions, SearchRect},
 };
 use gpui::{prelude::*, *};
 use std::time::{Duration, Instant};
@@ -11,14 +11,45 @@ mod results;
 pub(super) const BAR_HEIGHT: f32 = 42.;
 pub(super) const RESULTS_WIDTH: f32 = 264.;
 
+pub(super) fn paint_hit(
+    bounds: Bounds<Pixels>,
+    rect: SearchRect,
+    active: bool,
+    window: &mut Window,
+) {
+    let area = Bounds::from_corners(
+        point(
+            bounds.left() + bounds.size.width * rect.left,
+            bounds.top() + bounds.size.height * rect.top,
+        ),
+        point(
+            bounds.left() + bounds.size.width * rect.right,
+            bounds.top() + bounds.size.height * rect.bottom,
+        ),
+    );
+    if active {
+        window.paint_quad(quad(
+            area,
+            px(1.),
+            rgba(0xf39a257a),
+            px(1.),
+            rgb(0xb36616),
+            BorderStyle::Solid,
+        ));
+    } else {
+        window.paint_quad(fill(area, rgba(0xf7d44b66)));
+    }
+}
+
 pub(super) struct SearchState {
     pub(super) input: Entity<FindInput>,
     pub(super) visible: bool,
     pub(super) hits: Vec<(usize, SearchHit)>,
     pub(super) results_open: bool,
+    options: SearchOptions,
     results_scroll: UniformListScrollHandle,
     selected: usize,
-    generation: u64,
+    pub(super) generation: u64,
     scanned: usize,
     skipped: usize,
     limited: bool,
@@ -41,6 +72,7 @@ impl SearchState {
             visible: false,
             hits: Vec::new(),
             results_open: false,
+            options: SearchOptions::default(),
             results_scroll: UniformListScrollHandle::new(),
             selected: 0,
             generation: 0,
@@ -153,6 +185,7 @@ impl Reader {
         let interaction = self.interaction_generation;
         let scroll_at_start = self.scroll.offset();
         let generation = self.search.generation;
+        let options = self.search.options;
         let pages = self.count;
         let pause = cx.background_executor().timer(Duration::from_millis(180));
         self.search.task = Some(cx.spawn(async move |reader, cx| {
@@ -166,6 +199,7 @@ impl Reader {
                             document,
                             page,
                             query.clone(),
+                            options,
                             MAX_SEARCH_HITS - r.search.hits.len(),
                         )
                     })
@@ -272,6 +306,24 @@ impl Reader {
 
     pub(super) fn search_bar(&self, c: Colors, cx: &Context<Self>) -> Div {
         let enabled = !self.search.hits.is_empty();
+        let option_button = |id, label, active, toggle: fn(&mut SearchOptions)| {
+            self.header_control(
+                id,
+                label,
+                active,
+                c,
+                move |r, window, cx| {
+                    toggle(&mut r.search.options);
+                    r.start_search(cx);
+                    window.focus(&r.search.input.focus_handle(cx));
+                },
+                cx,
+            )
+            .px(px(6.))
+            .text_xs()
+            .whitespace_nowrap()
+            .child(SharedString::new_static(label))
+        };
         div()
             .h(px(BAR_HEIGHT))
             .flex_none()
@@ -305,9 +357,22 @@ impl Reader {
                     )
                     .child(div().flex_1().min_w_0().child(self.search.input.clone())),
             )
+            .child(option_button(
+                "find-case",
+                tr("区分大小写"),
+                self.search.options.match_case,
+                |o| o.match_case = !o.match_case,
+            ))
+            .child(option_button(
+                "find-whole-word",
+                tr("整词匹配"),
+                self.search.options.whole_word,
+                |o| o.whole_word = !o.whole_word,
+            ))
             .child(
                 div()
                     .flex_1()
+                    .min_w(px(72.))
                     .truncate()
                     .text_xs()
                     .text_color(c.muted)
@@ -378,28 +443,7 @@ impl Reader {
                 {
                     let active = first + offset == search.selected;
                     for rect in &hit.rects {
-                        let area = Bounds::from_corners(
-                            point(
-                                bounds.left() + bounds.size.width * rect.left,
-                                bounds.top() + bounds.size.height * rect.top,
-                            ),
-                            point(
-                                bounds.left() + bounds.size.width * rect.right,
-                                bounds.top() + bounds.size.height * rect.bottom,
-                            ),
-                        );
-                        if active {
-                            window.paint_quad(quad(
-                                area,
-                                px(1.),
-                                rgba(0xf39a257a),
-                                px(1.),
-                                rgb(0xb36616),
-                                BorderStyle::Solid,
-                            ));
-                        } else {
-                            window.paint_quad(fill(area, rgba(0xf7d44b66)));
-                        }
+                        paint_hit(bounds, *rect, active, window);
                     }
                 }
             },

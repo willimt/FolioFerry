@@ -71,6 +71,23 @@ pub(super) fn english(source: &str) -> Option<&'static str> {
         }
         "删除" => "Delete",
         "删除线" => "Strikethrough",
+        "标记颜色" => "Mark color",
+        "蓝色" => "Blue",
+        "紫色" => "Purple",
+        "红色" => "Red",
+        "深灰色" => "Dark gray",
+        "新建书签" => "Add bookmark",
+        "移除书签" => "Remove bookmark",
+        "书签名称" => "Bookmark name",
+        "请输入书签名称" => "Enter a bookmark name",
+        "编辑" => "Edit",
+        "保存" => "Save",
+        "已移除书签" => "Bookmark removed",
+        "已更新书签名称" => "Bookmark renamed",
+        "书签已更改或移除，请在列表中重新选择。" => {
+            "The bookmark was changed or removed. Select it again in the list."
+        }
+        "移除标记" => "Remove mark",
         "剩余内存不足，无法渲染页面" => {
             "There is not enough memory to render this page"
         }
@@ -365,7 +382,7 @@ pub(super) fn english(source: &str) -> Option<&'static str> {
         "请等批注列表读取完成。" => "Wait for the annotation list to finish loading.",
         "请输入便签内容。" => "Enter the note text.",
         "请输入完整的 HTTPS 清单地址" => "Enter the full HTTPS manifest URL",
-        "请选中一个英文单词。" => "Select an English word.",
+        "请选择要查询的词语或短语。" => "Select a word or phrase to look up.",
         "请选择 .txt 文件名。" => "Use a file name ending in .txt.",
         "请选择 PNG 或 JPEG 图像。" => "Choose a PNG or JPEG image.",
         "请选择其他文件名，当前打开的 PDF 不能被覆盖" => {

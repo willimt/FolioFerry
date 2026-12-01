@@ -307,6 +307,12 @@ impl Reader {
         for entry in &self.markup.original_rows {
             if self
                 .annotations
+                .embedded_mark_removed(entry.page, entry.index)
+            {
+                continue;
+            }
+            if self
+                .annotations
                 .text_box(TextBoxId::Embedded {
                     page: entry.page,
                     index: entry.index,
@@ -323,17 +329,9 @@ impl Reader {
                     .unwrap_or(&entry.text),
             );
         }
-        for mark in self.annotations.highlights() {
+        for (mark, _) in self.annotations.highlights() {
             for (page, _) in &mark.pages {
-                add(
-                    *page,
-                    match mark.style {
-                        TextStyle::Highlight => "高亮",
-                        TextStyle::Underline => "下划线",
-                        TextStyle::Strike => "删除线",
-                    },
-                    "",
-                );
+                add(*page, mark.style.label(), "");
             }
         }
         for note in self.annotations.notes() {

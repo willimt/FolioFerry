@@ -8,6 +8,11 @@ pub(super) struct LinkOrigin {
     chapter: Option<usize>,
 }
 
+pub(super) enum LinkPane {
+    Document { chapter: Option<usize> },
+    Reference,
+}
+
 pub(super) fn page_point(bounds: Bounds<Pixels>, point: Point<Pixels>) -> Option<(f32, f32)> {
     if !bounds.contains(&point) || bounds.size.width <= px(0.) || bounds.size.height <= px(0.) {
         return None;
@@ -59,7 +64,7 @@ impl Reader {
     pub(super) fn follow_link(
         &mut self,
         target: LinkTarget,
-        chapter: Option<usize>,
+        pane: LinkPane,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -71,17 +76,20 @@ impl Reader {
         let id = self.document_id;
         let generation = self.interaction_generation;
         let answer = self.worker.resolve_link(id, target);
-        self.page_interaction_task = Some(cx.spawn(async move |this, cx| {
+        self.page_interaction_task = Some(cx.spawn_in(window, async move |this, cx| {
             let answer = answer
                 .await
                 .unwrap_or_else(|_| Err(tr("PDF 工作线程已停止。").into()));
-            let _ = this.update(cx, |r, cx| {
+            let _ = this.update_in(cx, |r, w, cx| {
                 if r.document_id != id || r.interaction_generation != generation || r.opening {
                     return;
                 }
                 r.page_interaction_task = None;
-                match answer {
-                    Ok(location) => {
+                match (answer, pane) {
+                    (Ok(location), LinkPane::Reference) => {
+                        r.show_reference_location(location, Vec::new(), w, cx);
+                    }
+                    (Ok(location), LinkPane::Document { chapter }) => {
                         if let Some(position) = r.link_position(location) {
                             let destination = LinkOrigin { position, chapter };
                             if origin != destination {
@@ -96,7 +104,7 @@ impl Reader {
                             r.set_link_position(destination);
                         }
                     }
-                    Err(error) => r.message = error,
+                    (Err(error), _) => r.message = error,
                 }
                 cx.notify();
             });

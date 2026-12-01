@@ -93,8 +93,7 @@ fn now() -> u64 {
         .unwrap_or_default()
         .as_secs()
 }
-pub(crate) fn init(cx: &mut App) {
-    let prefs = Preferences::load().unwrap_or_default();
+pub(crate) fn init(prefs: &Preferences, cx: &mut App) {
     let feed = prefs.update_feed.clone();
     let last_check = data_dir()
         .ok()

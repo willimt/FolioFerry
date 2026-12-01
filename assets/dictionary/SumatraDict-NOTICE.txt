@@ -1,0 +1,12 @@
+The built-in English–Chinese and Chinese dictionaries were supplied with
+Sumatra PDF Plus (SumatraDict v1). Their text data and indices are stored
+in FolioFerry's executable as a gzip-compressed local dictionary snapshot.
+
+Source files, in snapshot order
+    SumatraDict.idx
+    SumatraDict.dat
+    SumatraDictZh.idx
+    SumatraDictZh.dat
+
+Each source file is stored verbatim with its 32-bit little-endian length,
+following the NUL-terminated ASCII header "FolioFerry SumatraDict v1".

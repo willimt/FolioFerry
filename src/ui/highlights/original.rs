@@ -81,6 +81,7 @@ impl Reader {
                     Ok(Some((key, properties))) => {
                         let cleanup = r.clear_markup_draft();
                         r.document_id = next_id;
+                        r.end_snapshot();
                         r.properties = properties;
                         r.reset_images(Some(w), cx);
                         r.release_thumbnails(w, cx);
@@ -90,7 +91,7 @@ impl Reader {
                         r.tools = Default::default();
                         r.selection = Default::default();
                         r.dismiss_search(cx);
-                        r.restore_markup_draft(key, cx);
+                        r.restore_markup_draft(key.and_then(draft::LoadedDraft::load), cx);
                         r.message = cleanup.map_or_else(
                             |e| {
                                 crate::tr_format!(

@@ -23,19 +23,27 @@ pub(crate) struct FindInput {
     history: TextHistory,
 }
 
-fn utf8_index(text: &str, units: usize) -> usize {
+// Return the byte boundary and the UTF-16 offset at that boundary. Windows may
+// request a position between the two halves of a surrogate pair.
+fn utf8_index(text: &str, units: usize) -> (usize, usize) {
     let mut count = 0;
     for (index, ch) in text.char_indices() {
         if count + ch.len_utf16() > units {
-            return index;
+            return (index, count);
         }
         count += ch.len_utf16();
     }
-    text.len()
+    (text.len(), count)
 }
 
 fn byte_range(text: &str, units: Range<usize>) -> Range<usize> {
-    utf8_index(text, units.start)..utf8_index(text, units.end.max(units.start))
+    let (start, start_units) = utf8_index(text, units.start);
+    let end = if units.end <= units.start {
+        start
+    } else {
+        start + utf8_index(&text[start..], units.end - start_units).0
+    };
+    start..end
 }
 
 impl EventEmitter<QueryChanged> for FindInput {}
@@ -152,8 +160,8 @@ impl FindInput {
     }
 
     fn utf16_range(&self, bytes: Range<usize>) -> Range<usize> {
-        self.text[..bytes.start].encode_utf16().count()
-            ..self.text[..bytes.end].encode_utf16().count()
+        let start = self.text[..bytes.start].encode_utf16().count();
+        start..start + self.text[bytes].encode_utf16().count()
     }
 
     fn replace(
@@ -165,7 +173,6 @@ impl FindInput {
         cx: &mut Context<Self>,
     ) {
         let range = range
-            .map(|r| byte_range(&self.text, r))
             .or_else(|| self.marked.clone())
             .unwrap_or_else(|| self.selection());
         let value = if self.multiline.is_some() {
@@ -316,14 +323,14 @@ impl FindInput {
                 }
             }
             (false, "delete" | "backspace") => {
-                if range.is_empty() {
-                    self.anchor = if key.key == "backspace" {
-                        previous()
-                    } else {
-                        next()
-                    };
-                }
-                self.replace(None, "", false, None, cx);
+                let deleted = if !range.is_empty() {
+                    range
+                } else if key.key == "backspace" {
+                    previous()..self.caret
+                } else {
+                    self.caret..next()
+                };
+                self.replace(Some(deleted), "", false, None, cx);
             }
             _ => return,
         }
@@ -372,7 +379,8 @@ impl EntityInputHandler for FindInput {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.replace(range, value, false, None, cx);
+        let bytes = range.map(|r| byte_range(&self.text, r));
+        self.replace(bytes, value, false, None, cx);
     }
     fn replace_and_mark_text_in_range(
         &mut self,
@@ -382,7 +390,8 @@ impl EntityInputHandler for FindInput {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.replace(range, value, true, selection, cx);
+        let bytes = range.map(|r| byte_range(&self.text, r));
+        self.replace(bytes, value, true, selection, cx);
     }
     fn bounds_for_range(
         &mut self,
@@ -589,5 +598,7 @@ mod tests {
         assert_eq!(byte_range("河🌊川", 1..3), 3..7);
         assert_eq!(byte_range("河🌊川", 1..2), 3..3);
         assert_eq!(byte_range("河🌊川", 4..20), 10..10);
+        assert_eq!(byte_range("河🌊川", 2..3), 3..7);
+        assert_eq!(byte_range("河🌊川", 2..2), 3..3);
     }
 }

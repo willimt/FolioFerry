@@ -1,7 +1,7 @@
 use super::*;
 use crate::i18n::tr;
 use crate::pdf::{
-    highlights::{HIGHLIGHT_ALPHA, Highlight},
+    highlights::{HIGHLIGHT_ALPHA, Highlight, TextStroke, TextStyle},
     notes::Note,
     selection::SelectedRun,
 };
@@ -10,8 +10,84 @@ use std::path::Path;
 
 pub(in crate::ui) mod draft;
 mod history;
+mod marks;
 mod original;
+pub(super) use history::MarkId;
 pub(super) use history::{AnnotationEditor, TextBoxId};
+
+fn paint_mark_run(
+    [top_left, top_right, bottom_left, bottom_right]: [Point<Pixels>; 4],
+    scale: Pixels,
+    style: TextStyle,
+    tint: Rgba,
+    selected: bool,
+    paint: bool,
+    window: &mut Window,
+) {
+    let length = |v: Point<Pixels>| (v.x / scale).hypot(v.y / scale);
+    let width = length(bottom_right - bottom_left);
+    let height = length(bottom_left - top_left);
+    if width <= 0. || height <= 0. {
+        return;
+    }
+    // Interpolate along the actual top and bottom edges. Their slopes
+    // can differ in annotations produced by other PDF editors.
+    let project = |[x, y]: [f32; 2]| {
+        let top = top_left + (top_right - top_left) * (x / width);
+        let bottom = bottom_left + (bottom_right - bottom_left) * (x / width);
+        top + (bottom - top) * (y / height)
+    };
+    let polygon = |mut path: PathBuilder, corners: [Point<Pixels>; 4]| {
+        let [a, b, c, d] = corners;
+        path.move_to(a);
+        path.line_to(b);
+        path.line_to(d);
+        path.line_to(c);
+        path.close();
+        path.build()
+    };
+    let stroke = TextStroke::new(style, width, height);
+    if paint {
+        let path = if style == TextStyle::Highlight {
+            polygon(
+                PathBuilder::fill(),
+                [top_left, top_right, bottom_left, bottom_right],
+            )
+        } else {
+            let mut path = PathBuilder::stroke(scale * stroke.weight);
+            path.move_to(project([0., stroke.y]));
+            if style == TextStyle::Squiggly {
+                for curve in stroke.curves() {
+                    let [a, b, end] = curve.map(project);
+                    path.cubic_bezier_to(end, a, b);
+                }
+            } else {
+                path.line_to(project([width, stroke.y]));
+            }
+            path.build()
+        };
+        if let Ok(path) = path {
+            window.paint_path(path, tint);
+        }
+    }
+    if selected {
+        let pad = px(1.5) / scale;
+        let bottom = if matches!(style, TextStyle::Underline | TextStyle::Squiggly) {
+            stroke.y + stroke.amplitude + stroke.weight * 0.5
+        } else {
+            height
+        };
+        let corners = [
+            [-pad, -pad],
+            [width + pad, -pad],
+            [-pad, bottom + pad],
+            [width + pad, bottom + pad],
+        ];
+        if let Ok(path) = polygon(PathBuilder::stroke(px(1.)), corners.map(project)) {
+            window.paint_path(path, rgb(0x337eb2));
+        }
+    }
+}
 
 impl Reader {
     pub(super) fn export_working_copy(
@@ -62,6 +138,7 @@ impl Reader {
         &mut self,
         pages: Vec<(usize, Vec<SelectedRun>)>,
         style: crate::pdf::highlights::TextStyle,
+        color: [u8; 3],
         cx: &mut Context<Self>,
     ) {
         let is_highlight = style == crate::pdf::highlights::TextStyle::Highlight;
@@ -79,11 +156,7 @@ impl Reader {
         self.annotations.add_highlight(Highlight {
             style,
             pages,
-            color: if is_highlight {
-                self.prefs.highlight_color.rgb()
-            } else {
-                self.ink_color()
-            },
+            color,
         });
         self.notify_annotation_change(cx);
     }
@@ -131,6 +204,7 @@ impl Reader {
             return;
         }
         if self.annotations.step(redo) {
+            self.clear_selected_mark();
             self.notify_annotation_change(cx);
         }
     }
@@ -144,40 +218,39 @@ impl Reader {
         canvas(
             |_, _, _| (),
             move |bounds, _, window, cx| {
-                let editor = &reader.read(cx).annotations;
-                for (mark, index) in editor.highlights_on_page(page) {
+                let reader = reader.read(cx);
+                for mark in reader.page_marks(page) {
+                    let selected = reader
+                        .annotations
+                        .selected_mark
+                        .is_some_and(|s| s.id == mark.id);
+                    if !mark.paint && !selected {
+                        continue;
+                    }
                     let [r, g, b] = mark.color;
-                    let tint = rgba(u32::from_be_bytes([r, g, b, HIGHLIGHT_ALPHA]));
-                    for rect in &mark.pages[index].1 {
-                        let start = point(
-                            bounds.left() + bounds.size.width * rect.left,
-                            bounds.top() + bounds.size.height * rect.top,
-                        );
-                        let end = point(
-                            bounds.left() + bounds.size.width * rect.right,
-                            bounds.top() + bounds.size.height * rect.bottom,
-                        );
-                        if mark.style == crate::pdf::highlights::TextStyle::Highlight {
-                            window.paint_quad(fill(Bounds::from_corners(start, end), tint));
-                        } else {
-                            let percent =
-                                if mark.style == crate::pdf::highlights::TextStyle::Underline {
-                                    0.93
-                                } else {
-                                    0.5
-                                };
-                            let y = start.y + (end.y - start.y) * percent;
-                            let thickness =
-                                (bounds.size.width / reader.read(cx).sizes[page].0 as f32 * 0.85)
-                                    .max(px(0.65));
+                    let tint = rgba(u32::from_be_bytes([r, g, b, mark.alpha]));
+                    let scale = bounds.size.width / reader.sizes[page].0 as f32;
+                    for (index, rect) in mark.rects.iter().enumerate() {
+                        let quad = mark.quads.get(index).copied().unwrap_or([
+                            [rect.left, rect.top],
+                            [rect.right, rect.top],
+                            [rect.left, rect.bottom],
+                            [rect.right, rect.bottom],
+                        ]);
+                        let corners = quad.map(|[x, y]| {
+                            bounds.origin + point(bounds.size.width * x, bounds.size.height * y)
+                        });
+                        if mark.quads.is_empty() && mark.style == TextStyle::Highlight && !selected
+                        {
                             window.paint_quad(fill(
-                                Bounds::new(
-                                    point(start.x, y - thickness * 0.5),
-                                    size(end.x - start.x, thickness),
-                                ),
-                                rgba(u32::from_be_bytes([r, g, b, 255])),
+                                Bounds::from_corners(corners[0], corners[3]),
+                                tint,
                             ));
+                            continue;
                         }
+                        paint_mark_run(
+                            corners, scale, mark.style, tint, selected, mark.paint, window,
+                        );
                     }
                 }
             },
@@ -275,6 +348,7 @@ impl Reader {
 
     pub(super) fn saved_copy_link(&self, colors: Colors, cx: &Context<Self>) -> Option<AnyElement> {
         if self.saving_annotations()
+            || self.selected_mark_color().is_some()
             || self.annotations_dirty()
             || self.notes.placing
             || self.markup_hint().is_some()

@@ -243,7 +243,24 @@ impl Workspace {
                 self.save_placement();
                 self.flush_all(cx);
             }
-            CloseTarget::Tabs(ids) => self.remove_tabs(ids, None, window, cx),
+            CloseTarget::Tabs(ids) => {
+                let closed = self
+                    .tabs
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, tab)| ids.contains(&tab.reader.entity_id()))
+                    .filter_map(|(index, tab)| {
+                        let reader = tab.reader.read(cx);
+                        reader.remember_open_file.then(|| ClosedTab {
+                            index,
+                            path: tab.path.clone(),
+                            identity: tab.identity.clone(),
+                            view: ClosedView::capture(reader),
+                        })
+                    });
+                self.recently_closed.remember(closed);
+                self.remove_tabs(ids, None, window, cx);
+            }
         }
     }
 

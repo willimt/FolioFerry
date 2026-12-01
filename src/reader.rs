@@ -3,7 +3,9 @@ use crate::pdf::highlights::Highlight;
 use crate::pdf::links::{LinkLocation, LinkTarget};
 use crate::pdf::notes::{Note, NoteTextEdit};
 use crate::pdf::selection::{SelectionQuery, TextSelection};
-use crate::pdf::{PageMatches, PdfDocument, PdfEngine, RenderedPage, outline::Outline};
+use crate::pdf::{
+    PageMatches, PdfDocument, PdfEngine, RenderedPage, SearchOptions, outline::Outline,
+};
 use futures_channel::oneshot::{self, Receiver, Sender};
 use std::{
     cell::Cell,
@@ -162,6 +164,14 @@ enum Command {
         Reply<Vec<u8>>,
     ),
     SelectText(u64, SelectionQuery, Reply<TextSelection>),
+    Snapshot(
+        u64,
+        Option<PathBuf>,
+        usize,
+        [f32; 4],
+        u16,
+        Reply<crate::pdf::snapshot::Snapshot>,
+    ),
     ExportAnnotations(
         u64,
         PathBuf,
@@ -169,9 +179,10 @@ enum Command {
         Vec<Note>,
         Vec<NoteTextEdit>,
         Vec<crate::pdf::graphics::Graphic>,
+        Vec<crate::pdf::highlights::MarkEdit>,
         Reply<()>,
     ),
-    SearchPage(u64, usize, String, usize, Reply<PageMatches>),
+    SearchPage(u64, usize, String, SearchOptions, usize, Reply<PageMatches>),
     Outline(u64, Reply<Outline>),
     ResolveLink(u64, LinkTarget, Reply<LinkLocation>),
     ResolveChapters(u64, Vec<LinkTarget>, Reply<Vec<LinkLocation>>),
@@ -299,9 +310,19 @@ impl PdfService {
                             .and_then(|doc| doc.select_text(query, || reply.is_canceled()));
                         let _ = reply.send(result);
                     }
-                    Command::SearchPage(id, page, query, limit, reply) if !reply.is_canceled() => {
+                    Command::Snapshot(id, edited, page, bounds, dpi, reply)
+                        if !reply.is_canceled() =>
+                    {
+                        let _ = reply
+                            .send(current(id).and_then(|doc| {
+                                doc.snapshot(edited.as_deref(), page, bounds, dpi)
+                            }));
+                    }
+                    Command::SearchPage(id, page, query, options, limit, reply)
+                        if !reply.is_canceled() =>
+                    {
                         let result = current(id).and_then(|doc| {
-                            doc.search_page(page, &query, limit, || reply.is_canceled())
+                            doc.search_page(page, &query, options, limit, || reply.is_canceled())
                         });
                         let _ = reply.send(result);
                     }
@@ -312,6 +333,7 @@ impl PdfService {
                         notes,
                         edits,
                         graphics,
+                        mark_edits,
                         reply,
                     ) if !reply.is_canceled() => {
                         let result = current(id).and_then(|doc| {
@@ -321,6 +343,7 @@ impl PdfService {
                                 &notes,
                                 &edits,
                                 &graphics,
+                                &mark_edits,
                                 documents.values().map(|(_, d)| d),
                             )
                         });
@@ -477,15 +500,27 @@ impl PdfWorker {
         self.request(|reply| Command::RenderTile(id, index, region, enhance_text, hidden, reply))
     }
 
+    pub fn snapshot(
+        &self,
+        id: u64,
+        edited: Option<PathBuf>,
+        page: usize,
+        bounds: [f32; 4],
+        dpi: u16,
+    ) -> Receiver<Result<crate::pdf::snapshot::Snapshot, String>> {
+        self.request(|reply| Command::Snapshot(id, edited, page, bounds, dpi, reply))
+    }
+
     // A single page per request lets display and word lookup work arrive between search pages.
     pub fn search_page(
         &self,
         id: u64,
         page: usize,
         query: String,
+        options: SearchOptions,
         limit: usize,
     ) -> Receiver<Result<PageMatches, String>> {
-        self.request(|reply| Command::SearchPage(id, page, query, limit, reply))
+        self.request(|reply| Command::SearchPage(id, page, query, options, limit, reply))
     }
 
     pub fn outline(&self, id: u64) -> Receiver<Result<Outline, String>> {
@@ -501,7 +536,7 @@ impl PdfWorker {
         notes: Vec<Note>,
         edits: Vec<NoteTextEdit>,
     ) -> Receiver<Result<(), String>> {
-        self.export_markup(id, path, highlights, notes, edits, vec![])
+        self.export_markup(id, path, highlights, notes, edits, vec![], vec![])
     }
     pub fn export_markup(
         &self,
@@ -511,9 +546,12 @@ impl PdfWorker {
         notes: Vec<Note>,
         edits: Vec<NoteTextEdit>,
         graphics: Vec<crate::pdf::graphics::Graphic>,
+        mark_edits: Vec<crate::pdf::highlights::MarkEdit>,
     ) -> Receiver<Result<(), String>> {
         self.request(|reply| {
-            Command::ExportAnnotations(id, path, highlights, notes, edits, graphics, reply)
+            Command::ExportAnnotations(
+                id, path, highlights, notes, edits, graphics, mark_edits, reply,
+            )
         })
     }
 
@@ -603,7 +641,7 @@ pub(crate) mod tests {
             style: Default::default(),
             pages: vec![(
                 0,
-                receive(first.search_page(1, 0, "sediment".into(), 4))
+                receive(first.search_page(1, 0, "sediment".into(), Default::default(), 4))
                     .unwrap()
                     .hits
                     .remove(0)
@@ -630,14 +668,14 @@ pub(crate) mod tests {
         assert!(receive(first.open(2, first_path.with_extension("missing"))).is_err());
         assert!(receive(first.outline(2)).is_err());
         assert_eq!(
-            receive(first.search_page(1, 0, "sediment".into(), 4))
+            receive(first.search_page(1, 0, "sediment".into(), Default::default(), 4))
                 .unwrap()
                 .hits
                 .len(),
             1
         );
         assert!(
-            receive(second.search_page(1, 0, "sediment".into(), 4))
+            receive(second.search_page(1, 0, "sediment".into(), Default::default(), 4))
                 .unwrap()
                 .hits
                 .is_empty()
@@ -645,7 +683,7 @@ pub(crate) mod tests {
 
         drop(first);
         assert_eq!(
-            receive(second.search_page(1, 0, "currents".into(), 4))
+            receive(second.search_page(1, 0, "currents".into(), Default::default(), 4))
                 .unwrap()
                 .hits
                 .len(),

@@ -1,78 +1,79 @@
-# <img src="assets/icons/FolioFerry.png" alt="" width="44" height="44" align="absmiddle"> 页渡 · FolioFerry
+# <img src="assets/icons/FolioFerry.png" width="44" height="44" alt="" align="absmiddle"> 页渡 · FolioFerry
 
-**简体中文** · [English](README.en.md)
+**简体中文** · [English](README.en.md) · [下载 Windows 版](https://github.com/willimt/FolioFerry/releases/latest) · [反馈问题](https://github.com/willimt/FolioFerry/issues)
 
-页渡是一款为 Windows 10/11 x64 开发的原生 PDF 阅读器，使用 Rust、GPUI 和 PDFium。你可以把几份技术手册放在同一个窗口，沿目录跳到小节，点正文里的交叉引用，再返回刚才读到的位置。下次打开时，文档标签、阅读进度和窗口布局都可以接着用。
+页渡是一款为 **Windows 10/11 x64** 开发的原生 PDF 阅读器，适合需要反复对照图表、术语和章节的技术阅读。读到“见附录 A”时，可以让附录在右侧打开，正文仍停在原段落。读英文手册时，可以就地查词，把需要引用的图表按指定分辨率导出。阅读、查词和批注都在本机完成。
 
-[下载安装版或便携版](https://github.com/willimt/FolioFerry/releases/latest) · [查看发行记录](https://github.com/willimt/FolioFerry/releases)
+![页渡左侧显示《River Atlas》第 2 页的河湾解读，右侧固定第 1 页对应的河道图](docs/design/reference-reading.png)
 
-页渡原名 PaperRipple。1.4.0 起，安装包和便携包均使用 FolioFerry 名称。已有用户可在「设置 → 更新与关于」检查更新。
+[安装与起步](#安装与起步) · [阅读与对照](#阅读与对照) · [查找与摘录](#查找与摘录) · [批注与文档工具](#批注与文档工具) · [源码与构建](#源码与构建)
 
-![页渡深色阅读工作区，左侧为章节目录，右侧为批注工具](docs/design/reader-workspace.png)
+## 安装与起步
 
-## 安装与更新
-
-Windows 10/11 x64 可选以下两个发行文件。日常使用推荐安装版；需要随身携带时选便携版。[下载 1.4.0 安装包](https://github.com/willimt/FolioFerry/releases/download/v1.4.0/FolioFerry-1.4.0-windows-x64-setup.exe) · [下载 1.4.0 便携包](https://github.com/willimt/FolioFerry/releases/download/v1.4.0/FolioFerry-windows-x64.zip)
-
-| 版本 | 使用方法 |
+| 使用方式 | 下载与启动 |
 | --- | --- |
-| 安装版 | 双击 `-setup.exe` 打开图形安装向导，选择目录后点击「安装」。默认使用当前用户的 `%LOCALAPPDATA%\Programs\FolioFerry`，也可在向导里更改。完成后可选择打开页渡，以后可从开始菜单启动，在 Windows「已安装的应用」中卸载。 |
-| 便携版 | 完整解压 ZIP，打开 `FolioFerry\FolioFerry.exe`。请将同目录中的运行库和 `dictionaries` 文件夹保留在原处。 |
+| 安装到电脑 | [下载安装版 v1.5.0](https://github.com/willimt/FolioFerry/releases/download/v1.5.0/FolioFerry-1.5.0-windows-x64-setup.exe)。运行向导并选择安装目录，默认使用 `%LOCALAPPDATA%\Programs\FolioFerry`。安装后可从开始菜单启动，在 Windows「已安装的应用」中卸载。 |
+| 直接解压使用 | [下载便携版 v1.5.0](https://github.com/willimt/FolioFerry/releases/download/v1.5.0/FolioFerry-windows-x64.zip)。完整解压 ZIP，运行 `FolioFerry\FolioFerry.exe`，将随包的 DLL 与程序放在一起。 |
 
-如果默认目录不可写，向导会尝试推荐其他可写位置。若 Windows 限制创建开始菜单快捷方式或登记卸载信息，向导会在确认安装前说明。此时可从安装目录运行 `FolioFerry.exe` 或其中的卸载程序。
+v1.5.0 加入了固定参考页、区域截图和可搜索的快捷键页。页渡的旧名称为 PaperRipple。[查看 v1.5.0 发行说明](https://github.com/willimt/FolioFerry/releases/tag/v1.5.0)
 
-两个版本都支持增量更新。在「设置 → 更新与关于」检查版本，选择「安装增量更新」，下次启动即使用新版。更新器会复用本机已有的相同数据块，并在下载后校验 SHA-256。
+第一次使用，可把一份 PDF 拖进窗口，或按 `Ctrl+O` 打开。在左侧「目录」中可跳到章节，要跳到指定页则点击右下角页码。按 `Ctrl+Shift+P` 可以按名称查找工具。安装版和便携版都可以在「设置 → 更新与关于」检查更新。增量更新会复用本机已有的数据块，校验下载内容，下次启动时切换到新版。
 
-## 阅读与导航
+## 阅读与对照
 
-- **打开与切换**　把一份或多份 PDF 拖进窗口，或按 `Ctrl+O` 打开。右键文档标签可以复制路径、在资源管理器中显示文件，或一次关闭右侧标签。
-- **定位与返回**　左栏默认显示目录，可一键展开或折叠。切换到「书签」或「页面」可访问个人书签和缩略图，拖动侧栏边缘可调宽度。点击目录、PDF 内部链接或右下角页码跳转，按 `Alt+←` 返回刚才的链接或目录位置。
-- **视图与清晰度**　默认连续滚动，也可切换单页、双页或封面单独显示。按住 `Ctrl` 滚动鼠标以指针为中心缩放，再点一次「适宽」可恢复此前比例。「设置 → 阅读」可调整默认布局、缩放和小字对比度。
-- **继续阅读**　默认恢复标签、页内位置和缩放，可在「设置 → 阅读」分别调整续读选项。主窗口会独立记住大小、位置、最大化和 `F11` 全屏状态。
-- **查找与摘录**　搜索全文，在结果之间跳转，也可以跨页选择并复制文字。
+| 阅读时遇到的事 | 在页渡里怎么做 |
+| --- | --- |
+| 正文反复引用同一张表 | 打开表格所在页，点工具栏的图钉「固定当前页为参考页」。正文和右侧参考页可以各自翻页、滚动和缩放。例如在右侧放大表格，在左侧继续读下一节。参考页展示同一份 PDF 中已保存的内容。 |
+| 想看一眼某处的定义 | 右键文内跳转链接、目录项或查找结果，选择「在参考页打开」。目录项和结果行也有图钉按钮。若已在主视图跳转，用 `Alt+←` 返回原处，`Alt+→` 前进。 |
+| 跨页图被分页切开 | 从「阅读模式」选择连续滚动、单页、双页并排或双页含独立封面。有封面的书可让封面单独占页，让后面的左右页按原顺序配对。双页下 `Page Up`、`Page Down` 整组翻页，`←`、`→` 逐页浏览。 |
+| 想专心通读，或下次接着读 | `Ctrl+Shift+J` 切换禅模式，收起当前标签的工具栏、侧栏和状态栏。`F11` 切换整个窗口的全屏状态。在「设置 → 阅读」可分别控制是否记住阅读位置、启动时是否恢复标签。 |
+| 误关了刚调好的文档 | `Ctrl+Shift+T` 可找回本次窗口最近关闭的最多 20 个文档标签，并恢复页内位置、缩放、布局和已固定的参考页。即使关掉最后一个标签，也可以从欢迎页恢复。 |
 
-## 批注、签名与文档工具
+**长文档和大图纸。** 页渡使用 Rust、GPUI 和 PDFium。打开长文档时优先绘制可见页面，并在缓存预算允许时预取邻页。大幅面页面或高倍率下，会按视口补绘高分辨率图块，方便放大检查图纸上的小字。后台标签共享预览缓存预算。主视图中按住 `Ctrl` 滚动鼠标，可围绕指针位置缩放。
 
-选中文字可以添加高亮、下划线或删除线。在「批注」工具中可写便签、用画笔书写、绘制图形和箭头，或插入手写签名。「设置 → 批注与手写签名」可保存三个常用签名，并设置高亮颜色、笔色及线宽。
+## 查找与摘录
 
-画笔会平滑连接采样点，预览和保存的 PDF 共用同一条曲线，放大查看时仍保留圆滑的转角。
+- **精确找术语。** 按 `Ctrl+F`，可分别启用「区分大小写」与「整词匹配」。例如两项一起开启时，搜索 `CAN` 会跳过 `can` 和 `CANDIDATE`。结果列表可以直接定位，也可以送到参考页。全文查找、选词和跨页复制依赖 PDF 的文字层。
+- **离线读外文。** 选中单词或短语按 `Ctrl+Shift+D`，释义卡会出现在原文旁。英汉词典和汉语词典随程序内置，第一次查词也可离线。「设置 → 词典与查词」还可开启双击查词、词形匹配和音标。若有团队术语表，可导入 UTF-8 TSV，每行依次填写词条、中文释义和可选音标，用 Tab 分隔。匹配时优先显示自定义释义。[内置词典来源](assets/dictionary/SumatraDict-NOTICE.txt)
+- **摘图放进笔记。** 从「文档工具」或命令面板打开「区域截图」，在主视图的单页内框选图表、公式或扫描内容。选区会按 **150 或 300 DPI** 从 PDF 重绘，工具栏预先显示像素尺寸，图片中会保留可见的批注和已有的表单值。`Ctrl+C` 复制图片，`Ctrl+S` 保存 PNG，`Esc` 退出。截图遵循文档的复制权限。
 
-选「文本框」，再单击 PDF 页面即可输入。点击编辑框工具条上的字体按钮，可为整个文本框选择 Windows 上已安装的字体，并输入 4–144 pt 的字号。按 `Enter` 换行，单击空白处或按 `Ctrl+Enter` 确认，按 `Esc` 取消本次编辑。单击已有文本框可修改文字或样式，拖动手柄可调整位置。保存并重新打开 PDF 后，仍可编辑页渡创建的文本框。
+## 批注与文档工具
 
-按 `Ctrl+S` 将批注另存为 PDF 副本。需要写回当前文档时，右键标签选择「保存到原文件」。在文档工具中可提取、重排或旋转页面，拆分或合并 PDF，也可按页码范围打印。
+![页渡的批注工作区，左侧为 PDF 目录，右侧提供画笔、图形、文本框和签名工具](docs/design/reader-workspace.png)
+
+- **审阅原文。** 选中文字并右键，可设颜色、加高亮、下划线、波浪线或删除线。单击已有标记可选中后删除，重叠的标记可连续单击切换。「批注列表」能按标记、便签或图文筛选，并将当前列表导出为文本摘要。
+- **在页上写说明。** 在「批注」中放置便签、文本框、笔迹、矩形、椭圆或箭头。文本框可选 Windows 字体和 4–144 pt 字号，`Enter` 换行，`Ctrl+Enter` 确认。保存并重新打开后，仍可编辑页渡创建的文本框。手写签名可保存三个常用样式，也可以插入图片签名。
+- **交付批注副本。** 阅读时按 `Ctrl+S` 将批注另存为 PDF 副本，可保留原件供对照。要写回当前文件，可右键文档标签选择「保存到原文件」。写回时会检查只读状态和外部文件改动。
+- **整理页序。** 在「文档工具 → 整理页面」输入 `3,1-2`，可以按第 3、1、2 页的顺序生成新副本。还可以旋转页面、追加另一份 PDF 或逐页拆分成单独文件。打印支持指定页码范围。加密、文档权限或交互表单结构可能限制部分页面操作。
 
 ## 设置与本地数据
 
-按 `Ctrl+,` 打开独立设置窗口，可直接搜索设置项。
+按 `Ctrl+,` 打开设置。界面支持简体中文和 English，可跟随系统切换明暗模式。Zed、雾蓝、暖墨和自定义配色可用于工作区。可选择 Windows 已安装的界面字体，字号范围为 8–16 pt。PDF 文本框保留各自的排版。[外观设置示例](docs/design/native-settings-window.png)
 
-在「外观 → 界面字体」可选择系统字体和 8–16 pt 的字号。设置立即应用于阅读器和设置窗口，下次启动会保留。此处调整界面文字，PDF 批注的字体可在各文本框上单独设置。
+个人书签、阅读记录、已保存的手写签名和自定义词表均存于本机。「文件与隐私」可清除阅读记录或打开实际数据目录，通常位于 `%LOCALAPPDATA%\FolioFerry`。要将数据放在指定位置，可在启动前把 `FOLIOFERRY_DATA_DIR` 设为绝对路径。自动检查更新可在「更新与关于」控制。
 
-两个入口共用同一个字体选择器。输入字体名称即可筛选，用 ↑ 和 ↓ 切换字体，右侧会按所选字号预览中文、英文和数字。按 `Enter` 应用，按 `Esc` 取消。
-
-- **语言与外观**　在「外观 → 界面语言」切换简体中文或 English，即时生效。Zed、雾蓝和暖墨三种主题都支持浅色、深色和跟随系统。「自定义」可分别设置浅色和深色界面的底色与强调色。[查看设置窗口](docs/design/native-settings-window.png)
-- **双击查词**　默认关闭。在「词典与查词」打开「双击英文单词查词」后，双击文档中的英文单词即可查看中文释义。可按需显示音标、匹配单词原形。两个发行包均随附含 399,980 个词条的 ECDICT 英汉词库，首次查词即可离线使用。启用功能后，若本地词包缺失或损坏，应用会尝试下载并校验词库。[词库来源与许可](assets/dictionary/ECDICT-NOTICE.txt)
-- **自定义词表**　在「词典与查词」导入 UTF-8 编码的 TSV 文件，每行依次填写英文单词、中文释义和可选音标，列间用 Tab 分隔。同一词条优先显示自定义释义。
-- **数据位置**　「文件与隐私 → 本机数据目录」显示实际使用的目录，通常是 `%LOCALAPPDATA%\FolioFerry`。设置、阅读记录、书签、已保存的签名和窗口状态均保存在本机。发行包的词库位于程序目录的 `dictionaries\ecdict-en-zh-v1.tsv.gz`，另行下载的词库位于数据目录的 `ecdict-en-zh-v1.tsv`。可通过环境变量 `FOLIOFERRY_DATA_DIR` 指定绝对路径，在下次启动时使用。
+已有 Sumatra PDF Plus 词典时，在「词典与查词」选择「导入词典目录」，选中包含 `SumatraDict` 或 `SumatraDictZh` 的 `dict` 文件夹。单独导入一套时，选择同目录、同名的 `.idx` / `.dat` 配对文件之一即可。导入的 SumatraDict v1 词典会替换当前自定义词表。
 
 ## 常用快捷键
 
-| 操作 | 快捷键 |
+| 操作 | 按键 |
 | --- | --- |
-| 打开 PDF / 关闭当前标签 | `Ctrl+O` / `Ctrl+W` |
+| 打开 / 关闭 / 恢复标签 | `Ctrl+O` / `Ctrl+W` / `Ctrl+Shift+T` |
 | 下一个 / 上一个标签 | `Ctrl+Tab` / `Ctrl+Shift+Tab` |
-| 查找文字 / 跳到页码 | `Ctrl+F` / `Ctrl+G` |
-| 返回 / 前进到上一次跳转位置 | `Alt+←` / `Alt+→` |
-| 添加或移除本页书签 | `Ctrl+D` |
-| 恢复 100% 缩放 | `Ctrl+0` |
-| 切换全屏 / 显示或隐藏侧栏 | `F11` / `F12` |
-| 确认 / 取消当前文本框编辑 | `Ctrl+Enter` / `Esc` |
-| 撤销 / 重做批注修改 | `Ctrl+Z` / `Ctrl+Y` |
+| 查找 / 在普通阅读视图输入页码 | `Ctrl+F` / `Ctrl+G` |
+| 跳转后返回 / 前进 | `Alt+←` / `Alt+→` |
+| 添加或移除当前页书签 / 查选中词语 | `Ctrl+D` / `Ctrl+Shift+D` |
+| 连续 / 单页 / 双页 / 双页含封面 | `Ctrl+1` / `Ctrl+2` / `Ctrl+3` / `Ctrl+4` |
+| 禅模式 / 全屏 / 导航侧栏 | `Ctrl+Shift+J` / `F11` / `F12` |
+| 撤销 / 重做批注 | `Ctrl+Z` / `Ctrl+Y` |
 | 另存批注副本 / 打印 | `Ctrl+S` / `Ctrl+P` |
-| 打开设置 / 命令面板 | `Ctrl+,` / `Ctrl+Shift+P` |
+| 设置 / 命令面板 | `Ctrl+,` / `Ctrl+Shift+P` |
 
-## 从源码构建
+完整清单在「设置 → 快捷键」，可按功能名或组合键筛选，也能看到同一个按键在阅读、文本编辑和截图时各有什么作用。纯键盘浏览时，在设置搜索框输入「快捷键」并按 `Enter`，即可用 `Page Up`、`Page Down` 翻阅，或用 `Home`、`End` 跳到首尾。
 
-准备 Windows x64、Rust stable MSVC 工具链、Visual Studio 2022「使用 C++ 的桌面开发」工作负载和 Windows SDK。在仓库根目录用 PowerShell 运行以下命令。第一条命令下载固定版本的 PDFium 并校验文件。
+## 源码与构建
+
+在 Windows x64 上准备 Rust stable 的 MSVC 工具链、Visual Studio 2022 的「使用 C++ 的桌面开发」工作负载和 Windows SDK。从仓库根目录用 PowerShell 运行以下命令。第一步获取固定版本的 PDFium，校验 SHA-256，并把运行库放入 `vendor\pdfium\`。
 
 ```powershell
 .\scripts\get-pdfium.ps1
@@ -80,17 +81,17 @@ cargo test --locked
 cargo run --locked
 ```
 
-生成发行包时先构建便携版，再从同一份程序生成安装版。第二步需要 Inno Setup 6.5 或更高版本。
+需要可分发的版本时，先生成随附运行库和第三方声明的便携包。安装版使用同一份文件，另需 Inno Setup 6.5 或更高版本。
 
 ```powershell
 .\scripts\build-portable.ps1
 .\scripts\build-installer.ps1
 ```
 
-默认产物为 `dist\` 中的便携版 ZIP 和图形安装包 `-setup.exe`。如果构建目录带有 Windows 低完整性标签，脚本会将安装包生成到 `%LOCALAPPDATA%\FolioFerry\Releases`，并输出最终路径。批量安装可传入 `/VERYSILENT`。[开发计划](docs/开发计划.md)
+默认产物在 `dist\`。如输出目录带 Windows 低完整性标签，安装包会写入 `%LOCALAPPDATA%\FolioFerry\Releases`，最终路径以脚本输出为准。安装向导支持 `/VERYSILENT` 批量安装。
 
-阅读源码可从 [阅读器界面](src/ui.rs)、[PDF 工作线程](src/reader.rs) 和 [PDFium 接口](src/pdf.rs) 入手。文本框的[页内编辑](src/ui/markup/text_box.rs)与 [PDF 批注读写](src/pdf/graphics/text_box.rs) 分别位于界面层和文档层。
+维护者可从仓库导航按任务找到阅读器界面、PDF 工作线程、测试样本、打包脚本和更新流程。[仓库与维护导航](docs/README.md) · [开发计划与验收场景](docs/开发计划.md)
 
 ## 作者与第三方声明
 
-页渡由 **willimt** 独立开发。© 2026 willimt。发行包的 `licenses\` 目录附有 PDFium、Rust 依赖与 ECDICT 的许可声明，也可从「设置 → 更新与关于」查看。[反馈问题](https://github.com/willimt/FolioFerry/issues)
+页渡由 **willimt** 独立开发。© 2026 willimt。发行包的 `licenses\` 目录包含 PDFium、Rust 依赖和内置词典的第三方声明，也可通过「设置 → 更新与关于」打开。[词典来源说明](assets/dictionary/SumatraDict-NOTICE.txt) · [ECDICT 来源与许可](assets/dictionary/ECDICT-NOTICE.txt)

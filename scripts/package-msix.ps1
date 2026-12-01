@@ -18,7 +18,7 @@ if (!$UpdateBaseUri.IsAbsoluteUri -or $UpdateBaseUri.Scheme -ne 'https' -or $Upd
 $baseUri = [uri]($UpdateBaseUri.AbsoluteUri.TrimEnd('/') + '/')
 $root = (Get-Item -LiteralPath (Join-Path $PSScriptRoot '..')).FullName
 $payload = (Get-Item -LiteralPath $InputDirectory).FullName.TrimEnd('\')
-$requiredFiles = @('FolioFerry.exe','pdfium.dll','vcruntime140.dll','dictionaries\ecdict-en-zh-v1.tsv.gz','licenses\ecdict\ECDICT-LICENSE.txt','licenses\ecdict\ECDICT-NOTICE.txt')
+$requiredFiles = @('FolioFerry.exe','pdfium.dll','vcruntime140.dll','licenses\SumatraDict-NOTICE.txt')
 foreach ($file in $requiredFiles) {
     if (!(Test-Path -LiteralPath (Join-Path $payload $file) -PathType Leaf)) {
         throw "Missing $file in $payload. Build the Windows distribution first."

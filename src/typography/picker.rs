@@ -99,10 +99,15 @@ fn open(
     })?
 }
 
+struct FontFamily {
+    name: String,
+    search_name: String,
+}
+
 struct Picker {
     prefs: Preferences,
     range: (i32, i32),
-    names: Vec<String>,
+    families: Vec<FontFamily>,
     visible: Vec<usize>,
     selected: Option<usize>,
     search: Entity<FindInput>,
@@ -127,10 +132,10 @@ impl Picker {
         cx.subscribe(&search, |p, input, _: &QueryChanged, cx| {
             let query = input.read(cx).value().trim().to_lowercase();
             p.visible = p
-                .names
+                .families
                 .iter()
                 .enumerate()
-                .filter(|(_, s)| s.to_lowercase().contains(&query))
+                .filter(|(_, f)| f.search_name.contains(&query))
                 .map(|(i, _)| i)
                 .collect();
             if !p.selected.is_some_and(|i| p.visible.contains(&i)) {
@@ -142,16 +147,26 @@ impl Picker {
         .detach();
         cx.subscribe(&points, |_, _, _: &QueryChanged, cx| cx.notify())
             .detach();
-        let mut names = w.text_system().all_font_names();
-        names.retain(|n| !n.is_empty() && !n.starts_with(['.', '@']));
-        names.sort_by_cached_key(|s| s.to_lowercase());
-        names.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
-        let selected = names.iter().position(|n| n.eq_ignore_ascii_case(&family));
-        let visible = (0..names.len()).collect();
+        let mut families: Vec<_> = w
+            .text_system()
+            .all_font_names()
+            .into_iter()
+            .filter(|n| !n.is_empty() && !n.starts_with(['.', '@']))
+            .map(|name| FontFamily {
+                search_name: name.to_lowercase(),
+                name,
+            })
+            .collect();
+        families.sort_by(|a, b| a.search_name.cmp(&b.search_name));
+        families.dedup_by(|a, b| a.name.eq_ignore_ascii_case(&b.name));
+        let selected = families
+            .iter()
+            .position(|f| f.name.eq_ignore_ascii_case(&family));
+        let visible = (0..families.len()).collect();
         let p = Self {
             prefs,
             range,
-            names,
+            families,
             visible,
             selected,
             search,
@@ -185,7 +200,7 @@ impl Picker {
     fn apply(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if let (Some(i), Some(n)) = (self.selected, self.size(cx)) {
             if let Some(tx) = self.tx.take() {
-                let _ = tx.send(Some((self.names[i].clone(), n)));
+                let _ = tx.send(Some((self.families[i].name.clone(), n)));
             }
             w.remove_window();
         }
@@ -242,7 +257,7 @@ impl Render for Picker {
         let muted = rgb(c.muted);
         let line = rgb(c.line);
         let accent = rgb(c.accent);
-        let family = self.selected.map(|i| self.names[i].clone());
+        let family = self.selected.map(|i| self.families[i].name.clone());
         let pts = self.size(cx);
         let list = uniform_list(
             "font-families",
@@ -264,7 +279,7 @@ impl Render for Picker {
                             .cursor_pointer()
                             .when(active, |d| d.bg(rgb(c.selected)))
                             .hover(|d| d.bg(rgb(c.selected)))
-                            .child(div().flex_1().truncate().child(p.names[i].clone()))
+                            .child(div().flex_1().truncate().child(p.families[i].name.clone()))
                             .when(active, |d| d.child(div().text_color(accent).child("✓")))
                             .on_click(cx.listener(move |p, _, w, cx| {
                                 p.selected = Some(i);

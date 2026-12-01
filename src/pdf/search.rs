@@ -51,11 +51,18 @@ pub(crate) struct PageMatches {
 
 pub(crate) const MAX_SEARCH_HITS: usize = 5000;
 
+#[derive(Clone, Copy, Default)]
+pub(crate) struct SearchOptions {
+    pub match_case: bool,
+    pub whole_word: bool,
+}
+
 impl PdfDocument {
     pub(crate) fn search_page(
         &self,
         index: usize,
         query: &str,
+        options: SearchOptions,
         limit: usize,
         canceled: impl Fn() -> bool,
     ) -> Result<PageMatches, String> {
@@ -75,9 +82,13 @@ impl PdfDocument {
             return Err(tr("无法读取页面裁剪范围").into());
         }
         let chars = unsafe { (api.FPDFText_CountChars)(text.raw) };
+        if chars < 0 {
+            return Err(tr("无法读取 PDF 文字层").into());
+        }
         let query: Vec<_> = query.encode_utf16().chain(Some(0)).collect();
-        // Flags 0 performs a case-insensitive substring search from character zero.
-        let raw = unsafe { (api.FPDFText_FindStart)(text.raw, query.as_ptr(), 0, 0) };
+        // FPDF_MATCHCASE and FPDF_MATCHWHOLEWORD from fpdf_text.h.
+        let flags = u32::from(options.match_case) | (u32::from(options.whole_word) << 1);
+        let raw = unsafe { (api.FPDFText_FindStart)(text.raw, query.as_ptr(), flags, 0) };
         if raw.is_null() {
             return Err(tr("无法开始 PDF 文字查找").into());
         }
@@ -85,6 +96,22 @@ impl PdfDocument {
             raw,
             close: api.FPDFText_FindClose,
         };
+        // Nearby hits share most of their preview. Keep just the recent glyphs
+        // on this page, indexed by PDFium character index (including surrogates).
+        const CACHE_SIZE: usize = 128;
+        let mut glyphs = [(-1, 0u32); CACHE_SIZE];
+        let mut visible_unicode = |i: i32| {
+            let slot = &mut glyphs[i as usize % CACHE_SIZE];
+            if slot.0 != i {
+                let value = unsafe { (api.FPDFText_GetUnicode)(text.raw, i) };
+                let visible = value != 0
+                    && (char::from_u32(value).is_some_and(char::is_whitespace)
+                        || bounds.glyph_box(api, text.raw, i).is_some());
+                *slot = (i, if visible { value } else { 0 });
+            }
+            slot.1
+        };
+        let mut preview_units = Vec::new();
         while !canceled() && unsafe { (api.FPDFText_FindNext)(search.raw) } != 0 {
             let start = unsafe { (api.FPDFText_GetSchResultIndex)(search.raw) };
             let len = unsafe { (api.FPDFText_GetSchCount)(search.raw) };
@@ -106,7 +133,7 @@ impl PdfDocument {
                 }
             }
             if !rects.is_empty() {
-                let excerpt = excerpt(api, text.raw, &bounds, chars, start, len);
+                let excerpt = excerpt(&mut visible_unicode, chars, start, len, &mut preview_units);
                 matches.hits.push(SearchHit { rects, excerpt });
             }
         }
@@ -114,7 +141,13 @@ impl PdfDocument {
     }
 }
 
-fn excerpt(api: &Api, text: Raw, bounds: &PageBounds, chars: i32, start: i32, len: i32) -> String {
+fn excerpt(
+    visible_unicode: &mut impl FnMut(i32) -> u32,
+    chars: i32,
+    start: i32,
+    len: i32,
+    units: &mut Vec<u16>,
+) -> String {
     const LEADING: i32 = 13;
     const TRAILING: i32 = 30;
     const MATCH_PREVIEW: i32 = 42;
@@ -123,7 +156,7 @@ fn excerpt(api: &Api, text: Raw, bounds: &PageBounds, chars: i32, start: i32, le
     let preview_end = start.saturating_add(MATCH_PREVIEW).min(match_end);
     let end = match_end.saturating_add(TRAILING).min(chars);
     let mut line_ended = false;
-    let mut units = Vec::with_capacity(90);
+    units.clear();
     if first > 0 {
         units.push('…' as u16);
     }
@@ -133,7 +166,7 @@ fn excerpt(api: &Api, text: Raw, bounds: &PageBounds, chars: i32, start: i32, le
         if i == match_end && preview_end < match_end {
             units.push('…' as u16);
         }
-        let value = unsafe { (api.FPDFText_GetUnicode)(text, i) };
+        let value = visible_unicode(i);
         // A short preceding heading can otherwise push the actual match off the result row.
         if matches!(value, 10 | 13 | 0x2028 | 0x2029) {
             if i < start {
@@ -148,11 +181,6 @@ fn excerpt(api: &Api, text: Raw, bounds: &PageBounds, chars: i32, start: i32, le
         if value == 0 {
             continue;
         }
-        if !char::from_u32(value).is_some_and(char::is_whitespace)
-            && bounds.glyph_box(api, text, i).is_none()
-        {
-            continue;
-        }
         if let Ok(unit) = u16::try_from(value) {
             units.push(unit);
         } else if let Some(ch) = char::from_u32(value) {
@@ -162,8 +190,20 @@ fn excerpt(api: &Api, text: Raw, bounds: &PageBounds, chars: i32, start: i32, le
     if (!line_ended && end < chars) || (preview_end < match_end && match_end == end) {
         units.push('…' as u16);
     }
-    let snippet: String = char::decode_utf16(units).filter_map(Result::ok).collect();
-    snippet.split_whitespace().collect::<Vec<_>>().join(" ")
+    let mut snippet = String::with_capacity(units.len());
+    let mut pending_space = false;
+    for ch in char::decode_utf16(units.iter().copied()).flatten() {
+        if ch.is_whitespace() {
+            pending_space = !snippet.is_empty();
+        } else {
+            if pending_space {
+                snippet.push(' ');
+                pending_space = false;
+            }
+            snippet.push(ch);
+        }
+    }
+    snippet
 }
 
 pub(super) fn visible_rect(
