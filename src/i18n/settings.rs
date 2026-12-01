@@ -104,6 +104,8 @@ pub(super) fn english(source: &str) -> Option<&'static str> {
         "项目信息" => "Project",
         "GitHub 仓库" => "GitHub repository",
         "打开仓库" => "Open repository",
+        "界面字体" => "Interface font",
+        "选择字体和字号" => "Choose font and size",
         "恢复本页默认设置" => "Reset this page to defaults",
         "无法获取 Windows 窗口句柄" => "Could not access the Windows window handle",
         "页渡 · FolioFerry 设置" => "FolioFerry Settings",

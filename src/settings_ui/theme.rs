@@ -46,7 +46,7 @@ pub(super) fn editor(theme: &CustomTheme, c: Colors, cx: &Context<Reader>) -> Di
             .justify_between()
             .child(
                 div()
-                    .text_size(px(12.))
+                    .text_size(gpui::rems(12. / 16.))
                     .font_weight(FontWeight::MEDIUM)
                     .child(tr(name)),
             )
@@ -109,7 +109,7 @@ pub(super) fn editor(theme: &CustomTheme, c: Colors, cx: &Context<Reader>) -> Di
         d.child(
             div()
                 .pt(px(5.))
-                .text_size(px(11.))
+                .text_size(gpui::rems(11. / 16.))
                 .text_color(rgb(c.muted))
                 .child(tr("强调色会按底色调整对比度，色值保留你的选择。")),
         )
@@ -131,7 +131,7 @@ fn swatch(dark: bool, channel: Channel, color: u32, c: Colors) -> Stateful<Div> 
         .border_color(rgb(c.line))
         .bg(rgb(c.paper))
         .cursor_pointer()
-        .text_size(px(12.))
+        .text_size(gpui::rems(12. / 16.))
         .hover(move |d| d.border_color(rgb(c.muted)).bg(rgb(c.panel)))
         .focus(move |d| d.border_color(rgb(c.accent)))
         .child(
@@ -145,7 +145,7 @@ fn swatch(dark: bool, channel: Channel, color: u32, c: Colors) -> Stateful<Div> 
         .child(tr(channel.label()))
         .child(
             div()
-                .text_size(px(11.))
+                .text_size(gpui::rems(11. / 16.))
                 .text_color(rgb(c.muted))
                 .child(format!("#{color:06X}")),
         )

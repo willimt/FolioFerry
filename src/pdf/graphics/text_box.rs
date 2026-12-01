@@ -140,7 +140,14 @@ pub(super) fn read(
         {
             return None;
         }
-        Some(TextLayout { bounds, font_size })
+        let family = string_value(api, annot, c"FolioFerryFontFamily", 128)
+            .filter(|name| !name.is_empty() && !name.chars().any(char::is_control))
+            .unwrap_or_else(super::default_text_family);
+        Some(TextLayout {
+            bounds,
+            font_size,
+            family,
+        })
     };
     Some(Graphic {
         page: page_number,
@@ -159,7 +166,7 @@ pub(super) fn write_layout(
     api: &Api,
     page: Raw,
     annot: Raw,
-    layout: Option<TextLayout>,
+    layout: Option<&TextLayout>,
 ) -> Result<(), String> {
     let value = if let Some(layout) = layout {
         let [l, t, r, b] = layout.bounds;
@@ -172,6 +179,16 @@ pub(super) fn write_layout(
             return Err(crate::tr_format!(
                 "文本框布局无效。",
                 "Invalid text box layout."
+            ));
+        }
+        let name: Vec<u16> = layout.family.encode_utf16().chain(Some(0)).collect();
+        if unsafe {
+            (api.FPDFAnnot_SetStringValue)(annot, c"FolioFerryFontFamily".as_ptr(), name.as_ptr())
+        } == 0
+        {
+            return Err(crate::tr_format!(
+                "无法保存文本框字体。",
+                "Could not save the text box font."
             ));
         }
         let a = page_point(api, page, l.into(), t.into())?;

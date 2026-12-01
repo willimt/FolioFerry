@@ -315,7 +315,7 @@ pub(super) fn section(c: Colors, auto_check: bool, window: &Window, cx: &Context
             div()
                 .pt_3()
                 .pb_1()
-                .text_size(px(13.))
+                .text_size(gpui::rems(13. / 16.))
                 .font_weight(FontWeight::MEDIUM)
                 .child(tr("更新清单地址")),
         )
@@ -327,7 +327,7 @@ pub(super) fn section(c: Colors, auto_check: bool, window: &Window, cx: &Context
                 .border_1()
                 .rounded(px(4.))
                 .border_color(rgb(if input_focused { c.accent } else { c.line }))
-                .text_size(px(13.))
+                .text_size(gpui::rems(13. / 16.))
                 .child(s.url.clone()),
         );
     let check = center.clone();
@@ -379,7 +379,7 @@ pub(super) fn section(c: Colors, auto_check: bool, window: &Window, cx: &Context
                 .w_full()
                 .flex_none()
                 .min_w_0()
-                .text_size(px(12.))
+                .text_size(gpui::rems(12. / 16.))
                 .text_color(rgb(c.muted))
                 .child(message),
         );

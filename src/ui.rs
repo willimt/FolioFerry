@@ -55,6 +55,7 @@ struct Colors {
     muted: Hsla,
     line: Hsla,
     accent: Hsla,
+    on_accent: Hsla,
     custom_selection: Option<Hsla>,
 }
 
@@ -74,7 +75,7 @@ impl Colors {
             .py_1()
             .shadow_sm()
             .text_color(self.ink)
-            .text_size(px(12.))
+            .text_size(gpui::rems(12. / 16.))
     }
 
     fn new(prefs: &Preferences, dark: bool) -> Self {
@@ -88,6 +89,7 @@ impl Colors {
             muted: rgb(colors.muted).into(),
             line: rgb(colors.line).into(),
             accent: rgb(colors.accent).into(),
+            on_accent: rgb(colors.on_accent).into(),
             custom_selection: (prefs.palette == crate::preferences::Palette::Custom)
                 .then(|| rgb(colors.selected).into()),
         }
@@ -1154,7 +1156,7 @@ impl Reader {
             .focus(move |d| d.bg(colors.canvas).border_1().border_color(colors.accent))
             .whitespace_nowrap()
             .cursor_pointer()
-            .text_size(px(13.))
+            .text_size(gpui::rems(13. / 16.))
             .text_color(colors.ink)
             .when(active, |d| d.bg(colors.panel).text_color(colors.accent))
             .hover(move |d| d.bg(colors.canvas))
@@ -1196,7 +1198,7 @@ impl Reader {
                 div()
                     .px(px(13.))
                     .py(px(8.))
-                    .text_size(px(12.))
+                    .text_size(gpui::rems(12. / 16.))
                     .text_color(c.muted)
                     .border_b_1()
                     .border_color(c.line)
@@ -1461,8 +1463,8 @@ impl Render for Reader {
             .flex_col()
             .size_full()
             .overflow_hidden()
-            .font_family("Segoe UI")
-            .text_size(px(13.))
+            .font_family(self.prefs.ui_font.clone())
+            .text_size(gpui::rems(13. / 16.))
             .bg(c.canvas)
             .text_color(c.ink)
             .on_key_down(cx.listener(Self::key))
@@ -1484,6 +1486,12 @@ impl Render for Reader {
         }
         let panel =
             !self.focus_mode && (self.pages_open || self.search.results_open) && self.count > 0;
+        if !panel
+            || self.search.results_open
+            || self.outline.tab != outline_panel::NavigationTab::Pages
+        {
+            self.release_thumbnails(window, cx);
+        }
         let overlay = window.viewport_size().width < px(820.);
         let panel_width = self.sidebar_width(window);
         root = root.child(
@@ -1555,7 +1563,7 @@ impl Render for Reader {
                 6.
             }))
             .text_color(c.muted)
-            .text_size(px(12.))
+            .text_size(gpui::rems(12. / 16.))
             .when(self.count > 0, |d| {
                 d.child(self.header_button(
                     (
@@ -1668,7 +1676,7 @@ impl Render for Reader {
                             .child(
                                 div()
                                     .flex_1()
-                                    .text_size(px(17.))
+                                    .text_size(gpui::rems(17. / 16.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(d.word.clone()),
                             )

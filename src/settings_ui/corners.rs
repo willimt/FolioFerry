@@ -1,4 +1,3 @@
-use super::window::SettingsWindow;
 use gpui::{Context, Subscription, Window};
 use std::mem::size_of_val;
 use windows::Win32::{
@@ -11,8 +10,9 @@ use windows::Win32::{
         HiDpi::GetDpiForWindow,
         Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
         WindowsAndMessaging::{
-            GetClientRect, GetWindowRect, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTLEFT, HTRIGHT,
-            HTTOP, HTTOPLEFT, HTTOPRIGHT, IsIconic, IsZoomed, WM_NCDESTROY, WM_NCHITTEST,
+            GWL_STYLE, GetClientRect, GetWindowLongW, GetWindowRect, HTBOTTOM, HTBOTTOMLEFT,
+            HTBOTTOMRIGHT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, IsIconic, IsZoomed,
+            WM_NCDESTROY, WM_NCHITTEST, WS_THICKFRAME,
         },
     },
 };
@@ -64,10 +64,10 @@ unsafe extern "system" fn resize_edges(
     }
 }
 
-pub(super) fn apply(
+pub(crate) fn apply<T: 'static>(
     hwnd: HWND,
     window: &mut Window,
-    cx: &Context<SettingsWindow>,
+    cx: &Context<T>,
 ) -> Option<Subscription> {
     let preference = DWMWCP_ROUNDSMALL;
     if unsafe {
@@ -83,7 +83,8 @@ pub(super) fn apply(
         return None;
     }
 
-    if !unsafe { SetWindowSubclass(hwnd, Some(resize_edges), 1, 0) }.as_bool() {
+    let resizable = unsafe { GetWindowLongW(hwnd, GWL_STYLE) } as u32 & WS_THICKFRAME.0 != 0;
+    if resizable && !unsafe { SetWindowSubclass(hwnd, Some(resize_edges), 1, 0) }.as_bool() {
         return None;
     }
     let mut applied = None;

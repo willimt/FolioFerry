@@ -52,7 +52,7 @@ impl ReadingPosition {
         self
     }
 
-    fn normalized(self) -> Self {
+    pub(crate) fn normalized(self) -> Self {
         fn fraction(v: f32) -> f32 {
             if v.is_finite() { v.clamp(0., 1.) } else { 0. }
         }

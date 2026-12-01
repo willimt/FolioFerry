@@ -42,20 +42,27 @@ impl Chapters {
             .filter_map(|(index, item)| item.target.map(|target| (target.page, index)))
             .collect();
         page_order.sort_unstable();
-        let branches = outline
+        let branches: Vec<_> = outline
             .entries
             .windows(2)
             .enumerate()
             .filter_map(|(i, pair)| (pair[1].depth > pair[0].depth).then_some(i))
             .collect();
-        Self {
-            visible: (0..outline.entries.len()).collect(),
-            collapsed: HashSet::new(),
+        let collapsed = branches
+            .iter()
+            .copied()
+            .filter(|&i| !outline.entries[i].open)
+            .collect();
+        let mut chapters = Self {
+            visible: Vec::with_capacity(outline.entries.len()),
+            collapsed,
             outline,
             branches,
             page_order,
             anchors: HashMap::new(),
-        }
+        };
+        chapters.rebuild_visible();
+        chapters
     }
 
     fn page_range(&self, page: usize) -> Range<usize> {
@@ -232,7 +239,7 @@ impl Reader {
                     .rounded(px(4.))
                     .border_1()
                     .border_color(transparent_black())
-                    .text_size(px(12.))
+                    .text_size(gpui::rems(12. / 16.))
                     .text_color(if selected { c.ink } else { c.muted })
                     .when(selected, |d| {
                         d.bg(c.muted.opacity(0.13))
@@ -341,7 +348,7 @@ impl Reader {
             div()
                 .px_2()
                 .py_3()
-                .text_size(px(13.))
+                .text_size(gpui::rems(13. / 16.))
                 .text_color(c.muted)
                 .child(label)
                 .into_any_element()
@@ -385,7 +392,7 @@ impl Reader {
                             .items_center()
                             .pl(px(2. + 10. * entry.depth.min(6) as f32))
                             .pr_1()
-                            .text_size(px(13.))
+                            .text_size(gpui::rems(13. / 16.))
                             .rounded_sm()
                             .text_color(c.ink)
                             .when(active == Some(i), |d| d.bg(c.selection_background(0.15)))
@@ -503,6 +510,19 @@ mod tests {
                 .collect(),
             truncated: false,
         })
+    }
+
+    #[test]
+    fn initial_visibility_respects_nested_pdf_outline_counts() {
+        let mut outline = chapters(&[0, 1, 2, 0]).outline;
+        outline.entries[0].open = false;
+        outline.entries[1].open = false;
+        let mut tree = Chapters::new(outline);
+        assert_eq!(tree.visible, [0, 3]);
+        tree.toggle(0);
+        assert_eq!(tree.visible, [0, 1, 3]);
+        tree.toggle(1);
+        assert_eq!(tree.visible, [0, 1, 2, 3]);
     }
 
     #[test]

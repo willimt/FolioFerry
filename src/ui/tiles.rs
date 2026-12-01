@@ -78,11 +78,23 @@ impl TileCache {
         });
     }
 
-    pub fn clear(&mut self, mut window: Option<&mut Window>, cx: &mut Context<Reader>) {
+    pub fn clear(&mut self, window: Option<&mut Window>, cx: &mut Context<Reader>) {
         self.pending = None;
         self.failed.clear();
-        for (_, img) in self.images.drain() {
-            cx.drop_image(img, window.as_deref_mut());
+        if let Some(window) = window {
+            for (_, img) in self.images.drain() {
+                cx.drop_image(img, Some(window));
+            }
+        } else if !self.images.is_empty() {
+            // A preferences notification can arrive inside the reader's window
+            // update. GPUI excludes that window from App::drop_image(None)
+            // until the update returns.
+            let images = std::mem::take(&mut self.images);
+            cx.defer(move |cx| {
+                for image in images.into_values() {
+                    cx.drop_image(image, None);
+                }
+            });
         }
     }
 

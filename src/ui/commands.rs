@@ -310,7 +310,7 @@ impl Reader {
                                         42.
                                     }))
                                     .flex_none()
-                                    .text_size(px(11.))
+                                    .text_size(gpui::rems(11. / 16.))
                                     .text_color(c.muted)
                                     .child(group),
                             )
@@ -319,7 +319,7 @@ impl Reader {
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
-                                    .text_size(px(13.))
+                                    .text_size(gpui::rems(13. / 16.))
                                     .child(label),
                             )
                             .when(!key.is_empty(), |d| {
@@ -331,7 +331,7 @@ impl Reader {
                                         .bg(c.panel)
                                         .border_1()
                                         .border_color(c.line)
-                                        .text_size(px(11.))
+                                        .text_size(gpui::rems(11. / 16.))
                                         .text_color(c.muted)
                                         .child(key),
                                 )

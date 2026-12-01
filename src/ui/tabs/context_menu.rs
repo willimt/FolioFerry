@@ -186,8 +186,7 @@ impl Workspace {
             .p(px(5.))
             .flex()
             .flex_col()
-            .font_family("Segoe UI")
-            .text_size(px(13.))
+            .text_size(gpui::rems(13. / 16.))
             .text_color(c.ink)
             .shadow_md()
             .on_mouse_down_out(cx.listener(|ws, _, w, cx| ws.dismiss_tab_menu(w, cx)))
@@ -236,7 +235,14 @@ impl Workspace {
                     .child(div().flex_1().child(tr(label)))
                     .when(
                         action == TabMenuAction::Close && index == self.active,
-                        |d| d.child(div().text_size(px(11.)).text_color(c.muted).child("Ctrl+W")),
+                        |d| {
+                            d.child(
+                                div()
+                                    .text_size(gpui::rems(11. / 16.))
+                                    .text_color(c.muted)
+                                    .child("Ctrl+W"),
+                            )
+                        },
                     ),
             );
         }

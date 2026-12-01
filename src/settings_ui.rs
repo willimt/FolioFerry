@@ -9,7 +9,7 @@ use gpui::{
     AnyElement, Context, Div, Entity, Focusable, FontWeight, PathPromptOptions, PromptButton,
     PromptLevel, SharedString, Stateful, Window, WindowAppearance, div, prelude::*, px, rgb,
 };
-mod corners;
+pub(crate) mod corners;
 pub(crate) mod lookup;
 mod theme;
 pub(crate) mod updates;
@@ -33,7 +33,7 @@ const CATEGORIES: [SettingsCategory; 6] = [
     SettingsCategory {
         label: "外观",
         icon: "\u{e771}",
-        keywords: "界面语言 简体中文 英文 英语 工作区配色 自定义主题 编辑颜色 界面底色 强调色 恢复默认颜色 zed 雾蓝 暖墨 明暗模式 跟随系统 浅色 深色 appearance theme custom palette edit background surface accent reset colors colour rgb hex interface language english simplified chinese workspace colors mist blue warm ink color mode system light dark",
+        keywords: "字体 字号 font family text size 界面语言 简体中文 英文 英语 工作区配色 自定义主题 编辑颜色 界面底色 强调色 恢复默认颜色 zed 雾蓝 暖墨 明暗模式 跟随系统 浅色 深色 appearance theme custom palette edit background surface accent reset colors colour rgb hex interface language english simplified chinese workspace colors mist blue warm ink color mode system light dark",
     },
     SettingsCategory {
         label: "阅读",
@@ -127,7 +127,7 @@ fn button_style(label: &'static str, selected: bool, colors: Colors) -> Stateful
         .px(px(10.))
         .rounded(px(4.))
         .cursor_pointer()
-        .text_size(px(12.))
+        .text_size(gpui::rems(12. / 16.))
         .border_1()
         .border_color(rgb(if selected { colors.accent } else { colors.line }))
         .bg(rgb(if selected {
@@ -222,14 +222,14 @@ fn row_with_detail(colors: Colors, title: &'static str, hint: impl Into<SharedSt
                 .gap(px(3.))
                 .child(
                     div()
-                        .text_size(px(13.))
+                        .text_size(gpui::rems(13. / 16.))
                         .font_weight(FontWeight::MEDIUM)
                         .child(tr(title)),
                 )
                 .when(!hint.is_empty(), |d| {
                     d.child(
                         div()
-                            .text_size(px(12.))
+                            .text_size(gpui::rems(12. / 16.))
                             .text_color(rgb(colors.muted))
                             .child(hint),
                     )
@@ -287,7 +287,7 @@ fn section_label(label: &'static str, colors: Colors) -> Div {
     div()
         .pt(px(18.))
         .pb(px(2.))
-        .text_size(px(11.))
+        .text_size(gpui::rems(11. / 16.))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(rgb(colors.muted))
         .child(tr(label))
@@ -390,7 +390,7 @@ fn palette_preview(
                 .flex()
                 .items_center()
                 .justify_between()
-                .text_size(px(12.))
+                .text_size(gpui::rems(12. / 16.))
                 .child(tr(label))
                 .when(selected, |d| {
                     d.child(settings_icon("\u{e73e}", colors.accent))
@@ -415,6 +415,32 @@ impl Reader {
             Err(error) => self.message = error,
         }
         cx.notify();
+    }
+
+    fn choose_ui_font(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let dialog = crate::typography::pick(
+            w,
+            cx,
+            &self.prefs,
+            self.prefs.ui_font.clone(),
+            self.prefs.ui_font_size,
+            (crate::typography::UI_MIN, crate::typography::UI_MAX),
+        );
+        cx.spawn_in(w, async move |this, cx| {
+            let choice = dialog.await;
+            let _ = this.update(cx, |r, cx| match choice {
+                Ok(Some((family, size))) => r.set_preference(cx, |p| {
+                    p.ui_font = family;
+                    p.ui_font_size = size;
+                }),
+                Err(e) => {
+                    r.message = e;
+                    cx.notify();
+                }
+                Ok(None) => {}
+            });
+        })
+        .detach();
     }
 
     fn clear_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -485,7 +511,7 @@ impl Reader {
             .when(search_focus.is_focused(window), |d| {
                 d.border_color(rgb(colors.accent))
             })
-            .text_size(px(13.))
+            .text_size(gpui::rems(13. / 16.))
             .on_click(move |_, window, _| window.focus(&click_focus))
             .child(settings_icon("\u{e721}", colors.muted))
             .child(div().flex_1().min_w_0().child(filter.clone()))
@@ -526,7 +552,7 @@ impl Reader {
                         .px(px(9.))
                         .pt(px(if index == 0 { 2. } else { 16. }))
                         .pb(px(4.))
-                        .text_size(px(11.))
+                        .text_size(gpui::rems(11. / 16.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(colors.muted))
                         .child(tr(group)),
@@ -546,7 +572,7 @@ impl Reader {
                     .rounded(px(4.))
                     .border_1()
                     .border_color(gpui::transparent_black())
-                    .text_size(px(13.))
+                    .text_size(gpui::rems(13. / 16.))
                     .cursor_pointer()
                     .when(selected, |d| {
                         d.bg(rgb(colors.selected)).font_weight(FontWeight::SEMIBOLD)
@@ -624,7 +650,7 @@ impl Reader {
                                     .child(settings_icon(CATEGORIES[index].icon, colors.muted))
                                     .child(
                                         div()
-                                            .text_size(px(16.))
+                                            .text_size(gpui::rems(16. / 16.))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .child(tr(CATEGORIES[index].label)),
                                     ),
@@ -648,7 +674,7 @@ impl Reader {
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_size(px(14.))
+                .text_size(gpui::rems(14. / 16.))
                 .text_color(rgb(colors.muted))
                 .child(tr("没有找到匹配的设置"))
                 .into_any_element(),
@@ -736,7 +762,18 @@ impl Reader {
                         d.child(theme::editor(&self.prefs.custom_theme, colors, cx))
                     })
                     .child(row(colors, "明暗模式", "PDF 页面保留文档原色。").child(modes))
-                    .child(row(colors, "界面语言", "").child(languages));
+                    .child(row(colors, "界面语言", "").child(languages))
+                    .child(
+                        row_with_detail(
+                            colors,
+                            "界面字体",
+                            format!("{} · {} pt", self.prefs.ui_font, self.prefs.ui_font_size),
+                        )
+                        .child(
+                            button_style("选择字体和字号", false, colors)
+                                .on_click(cx.listener(|r, _, w, cx| r.choose_ui_font(w, cx))),
+                        ),
+                    );
             }
             1 => {
                 use crate::preferences::ViewMode::*;
@@ -1052,20 +1089,20 @@ impl Reader {
                                     .min_w_0()
                                     .child(
                                         div()
-                                            .text_size(px(16.))
+                                            .text_size(gpui::rems(16. / 16.))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .child(tr("页渡 · FolioFerry")),
                                     )
                                     .child(
                                         div()
-                                            .text_size(px(12.))
+                                            .text_size(gpui::rems(12. / 16.))
                                             .text_color(rgb(colors.muted))
                                             .child(tr("Windows PDF 阅读器 · © 2026 willimt")),
                                     ),
                             )
                             .child(
                                 div()
-                                    .text_size(px(12.))
+                                    .text_size(gpui::rems(12. / 16.))
                                     .text_color(rgb(colors.muted))
                                     .child(concat!("v", env!("CARGO_PKG_VERSION"))),
                             ),
@@ -1102,6 +1139,8 @@ impl Reader {
                         match current {
                             0 => {
                                 p.language = defaults.language;
+                                p.ui_font = defaults.ui_font;
+                                p.ui_font_size = defaults.ui_font_size;
                                 p.palette = defaults.palette;
                                 p.appearance = defaults.appearance;
                             }

@@ -234,6 +234,9 @@ impl PdfDocument {
                     outline.save(api, out.raw, &mut file)?;
                     file.sync_all().map_err(|e| e.to_string())?;
                 }
+                if canceled() {
+                    return Err(tr("已取消拆分").into());
+                }
                 std::fs::rename(dir.path(), &folder).map_err(|e| e.to_string())?;
                 Ok(crate::tr_format!(
                     "已拆分 {} 页至 {}",
@@ -262,6 +265,9 @@ impl PdfDocument {
                     return Err(tr("页码范围无效").into());
                 }
                 let rotate = |raw: Raw, index: usize| {
+                    if canceled() {
+                        return Err(tr("操作已取消").to_string());
+                    }
                     let pg = unsafe { (api.FPDF_LoadPage)(raw, index as i32) };
                     if pg.is_null() {
                         return Err(tr("无法旋转页面").to_string());
@@ -358,6 +364,9 @@ impl PdfDocument {
                 doc.permission(256 | 32, tr("文档权限不允许填写表单"))?;
                 output(&path, &mut |file| {
                     for (page, values) in &updates {
+                        if canceled() {
+                            return Err(tr("操作已取消").into());
+                        }
                         forms::fill(doc, *page, values)?;
                     }
                     highlights::save_document(api, doc.handle.raw, file, true)
@@ -391,6 +400,23 @@ pub(super) fn check_workflows(engine: &PdfEngine, source: &PdfDocument) {
     assert_eq!(assembled.count, 5);
     outlines::check_reordered_outline(&assembled);
     let split = tmp.path().join("single-pages");
+    let canceled_dir = tmp.path().join("canceled-split");
+    let checks = std::cell::Cell::new(0);
+    let result = assembled.run_document_tool(
+        None,
+        Job::Split {
+            pages: vec![0],
+            folder: canceled_dir.clone(),
+        },
+        std::iter::once(&assembled),
+        || {
+            let n = checks.get();
+            checks.set(n + 1);
+            n > 0
+        },
+    );
+    assert!(result.is_err());
+    assert!(!canceled_dir.exists());
     run(
         &assembled,
         None,

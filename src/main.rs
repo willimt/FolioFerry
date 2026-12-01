@@ -10,6 +10,7 @@ mod preferences;
 mod reader;
 mod session;
 mod settings_ui;
+mod typography;
 mod ui;
 mod update;
 mod window_state;

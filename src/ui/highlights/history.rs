@@ -436,6 +436,7 @@ mod tests {
             text_layout: Some(crate::pdf::graphics::TextLayout {
                 bounds: [x, 0.2, x + 0.1, 0.3],
                 font_size: 12.,
+                family: crate::pdf::graphics::DEFAULT_TEXT_FAMILY.into(),
             }),
         }
     }
@@ -464,12 +465,24 @@ mod tests {
         assert!(editor.step(false));
         assert!(!editor.dirty());
         assert_eq!(
-            editor.text_box(local).unwrap().text_layout.unwrap().bounds[0],
+            editor
+                .text_box(local)
+                .unwrap()
+                .text_layout
+                .as_ref()
+                .unwrap()
+                .bounds[0],
             0.1
         );
         assert!(editor.step(true));
         assert_eq!(
-            editor.text_box(local).unwrap().text_layout.unwrap().bounds[0],
+            editor
+                .text_box(local)
+                .unwrap()
+                .text_layout
+                .as_ref()
+                .unwrap()
+                .bounds[0],
             0.6
         );
 
@@ -482,7 +495,7 @@ mod tests {
         let restored = recovered.text_box(embedded).unwrap();
         assert_eq!(restored.caption.as_deref(), Some("uncommitted\n修改"));
         assert_eq!(restored.source_index, Some(2));
-        assert_eq!(restored.text_layout.unwrap().bounds[0], 0.7);
+        assert_eq!(restored.text_layout.as_ref().unwrap().bounds[0], 0.7);
         assert!(recovered.step(false));
         assert_eq!(
             recovered.text_box(embedded).unwrap().caption.as_deref(),

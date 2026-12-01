@@ -130,7 +130,7 @@ impl Palette {
             accent,
             chrome,
             selected,
-            on_accent: 0xffffff,
+            on_accent: contrasting_ink(luminance(accent)),
         }
     }
 }

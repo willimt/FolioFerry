@@ -177,6 +177,7 @@ fn http_update_reuses_blocks_and_bad_download_keeps_the_working_release() {
     feed.publish(&CURRENT, "1.1.0", &files, 1);
     assert!(check(&feed.url, "1.1.0").unwrap().is_none());
     let release = check(&feed.url, "1.0.0").unwrap().unwrap();
+    let stale = check(&feed.url, "1.0.0").unwrap().unwrap();
     let (_, downloaded) = install(release, root.path()).unwrap();
     assert_eq!(downloaded, 128);
     let (dir, m) = active_version(root.path()).unwrap();
@@ -198,6 +199,8 @@ fn http_update_reuses_blocks_and_bad_download_keeps_the_working_release() {
     assert!(delta > 0 && delta < BLOCK as u64 / 10);
     let (upgraded, m) = active_version(root.path()).unwrap();
     verify(&upgraded, &m).unwrap();
+    assert_eq!(install(stale, root.path()).unwrap(), ("1.2.0".into(), 0));
+    assert_eq!(active_version(root.path()).unwrap().0, upgraded);
     assert_eq!(
         fs::read(root.path().join("FolioFerry.exe")).unwrap()[BLOCK],
         42

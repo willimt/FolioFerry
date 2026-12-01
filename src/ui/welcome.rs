@@ -69,7 +69,7 @@ impl Reader {
                     .child(img(self.icon.clone()).size(px(38.)))
                     .child(
                         div()
-                            .text_size(px(25.))
+                            .text_size(gpui::rems(25. / 16.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(tr("页渡 · FolioFerry")),
                     ),
@@ -97,13 +97,18 @@ impl Reader {
                             .font_weight(FontWeight::MEDIUM)
                             .child(tr("打开 PDF 文档")),
                     )
-                    .child(div().text_size(px(11.)).text_color(c.muted).child("Ctrl+O"))
+                    .child(
+                        div()
+                            .text_size(gpui::rems(11. / 16.))
+                            .text_color(c.muted)
+                            .child("Ctrl+O"),
+                    )
                     .on_click(cx.listener(|r, _, w, cx| r.pick(w, cx))),
             );
         if self.session.recent.is_empty() {
             content = content.child(
                 div()
-                    .text_size(px(12.))
+                    .text_size(gpui::rems(12. / 16.))
                     .text_color(c.muted)
                     .child(tr("也可以将 PDF 文件拖到窗口中打开。")),
             );
@@ -115,7 +120,7 @@ impl Reader {
                     div()
                         .px(px(7.))
                         .pb(px(5.))
-                        .text_size(px(12.))
+                        .text_size(gpui::rems(12. / 16.))
                         .text_color(c.muted)
                         .child(tr("最近打开")),
                 )
@@ -182,12 +187,17 @@ impl Reader {
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .child(div().truncate().text_size(px(13.)).child(name))
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(gpui::rems(13. / 16.))
+                            .child(name),
+                    )
                     .child(
                         div()
                             .truncate()
                             .text_color(c.muted)
-                            .text_size(px(11.))
+                            .text_size(gpui::rems(11. / 16.))
                             .child(parent),
                     ),
             )
@@ -196,7 +206,7 @@ impl Reader {
                     div()
                         .flex_none()
                         .text_color(c.muted)
-                        .text_size(px(11.))
+                        .text_size(gpui::rems(11. / 16.))
                         .child(crate::tr_format!(
                             "第 {} 页",
                             "Page {}",

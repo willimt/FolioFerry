@@ -141,7 +141,7 @@ impl OutputOutline {
         write().map_err(|e| {
             crate::tr_format!(
                 "无法写入导出文档的目录：{e}",
-                "Could not write to the export folder: {e}"
+                "Could not write the document outline: {e}"
             )
         })
     }

@@ -1,5 +1,6 @@
 pub(super) fn english(source: &str) -> Option<&'static str> {
     Some(match source {
+        "批注索引无效" => "Invalid annotation index",
         "-整理.pdf" => "-arranged.pdf",
         "FOLIOFERRY_DATA_DIR 必须为绝对路径。" => {
             "FOLIOFERRY_DATA_DIR must be an absolute path."
@@ -112,9 +113,6 @@ pub(super) fn english(source: &str) -> Option<&'static str> {
             "The working copy failed verification. The original file was preserved."
         }
         "已保存到原文件。" => "Saved to the original file.",
-        "已准备更高版本，请重新启动。" => {
-            "A newer version is ready. Restart the app."
-        }
         "已取消" => "Canceled",
         "已取消打印" => "Printing canceled",
         "已取消打印任务" => "Print job canceled",
@@ -166,6 +164,12 @@ pub(super) fn english(source: &str) -> Option<&'static str> {
         "整理页面" => "Organize pages",
         "文件超出进程地址空间" => "The file exceeds the process address space",
         "文字选区工作线程已停止。" => "The text selection worker has stopped.",
+        "字体和字号" => "Font and size",
+        "预览" => "Preview",
+        "字号" => "Size",
+        "搜索字体…" => "Search fonts…",
+        "没有匹配的字体" => "No matching fonts",
+        "应用字体" => "Apply font",
         "文本框" => "Text box",
         "插入文本框" => "Insert text box",
         "单击页面输入文字 · Esc 取消" => "Click the page to type · Esc to cancel",

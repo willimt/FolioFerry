@@ -304,13 +304,15 @@ pub fn install(release: Release, running: &Path) -> Result<(String, u64), String
         .open(store.join("install.lock"))
         .map_err(|e| e.to_string())?;
     lock.try_lock().map_err(|_| tr("另一个窗口正在准备更新"))?;
-    let revision = hash(&release.bytes);
-    let version_dir = store.join(&revision);
-    if let Ok((_, active)) = active_version(root)
+    // A second process can check an older feed while a newer release is staged.
+    if let Ok((path, active)) = active_version(root)
         && Version::parse(&active.version).unwrap() > Version::parse(release.version()).unwrap()
     {
-        return Err(tr("已准备更高版本，请重新启动。").into());
+        verify(&path, &active)?;
+        return Ok((active.version, 0));
     }
+    let revision = hash(&release.bytes);
+    let version_dir = store.join(&revision);
     let mut downloaded = 0u64;
     if !version_dir.is_dir() || verify(&version_dir, &release.manifest).is_err() {
         let stage = tempfile::tempdir_in(&store).map_err(|e| e.to_string())?;
@@ -438,13 +440,24 @@ pub fn install(release: Release, running: &Path) -> Result<(String, u64), String
 fn active_version(root: &Path) -> Result<(PathBuf, Manifest), String> {
     let layout = installed_layout(root).ok_or(tr("请从应用目录运行更新。"))?;
     let store = root.join(layout.store);
-    let rev = fs::read_to_string(store.join("active")).map_err(|e| e.to_string())?;
+    let read_limited = |path, limit: usize| -> Result<Vec<u8>, String> {
+        let mut bytes = Vec::new();
+        File::open(path)
+            .and_then(|file| file.take(limit as u64 + 1).read_to_end(&mut bytes))
+            .map_err(|e| e.to_string())?;
+        if bytes.len() > limit {
+            return Err(tr("无效的更新记录").into());
+        }
+        Ok(bytes)
+    };
+    let rev = String::from_utf8(read_limited(store.join("active"), 64)?)
+        .map_err(|_| tr("无效的更新记录").to_owned())?;
     if !valid_hash(&rev) {
         return Err(tr("无效的更新记录").into());
     }
     let path = store.join(&rev);
-    let bytes = fs::read(path.join("release.json")).map_err(|e| e.to_string())?;
-    if bytes.len() > MANIFEST_LIMIT || hash(&bytes) != rev {
+    let bytes = read_limited(path.join("release.json"), MANIFEST_LIMIT)?;
+    if hash(&bytes) != rev {
         return Err(tr("本地更新清单校验失败").into());
     }
     let manifest = parse(&bytes)?;

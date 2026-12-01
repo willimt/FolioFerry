@@ -18,7 +18,8 @@ if (!$UpdateBaseUri.IsAbsoluteUri -or $UpdateBaseUri.Scheme -ne 'https' -or $Upd
 $baseUri = [uri]($UpdateBaseUri.AbsoluteUri.TrimEnd('/') + '/')
 $root = (Get-Item -LiteralPath (Join-Path $PSScriptRoot '..')).FullName
 $payload = (Get-Item -LiteralPath $InputDirectory).FullName.TrimEnd('\')
-foreach ($file in 'FolioFerry.exe','pdfium.dll') {
+$requiredFiles = @('FolioFerry.exe','pdfium.dll','vcruntime140.dll','dictionaries\ecdict-en-zh-v1.tsv.gz','licenses\ecdict\ECDICT-LICENSE.txt','licenses\ecdict\ECDICT-NOTICE.txt')
+foreach ($file in $requiredFiles) {
     if (!(Test-Path -LiteralPath (Join-Path $payload $file) -PathType Leaf)) {
         throw "Missing $file in $payload. Build the Windows distribution first."
     }
@@ -51,7 +52,7 @@ try {
     foreach ($logo in Get-ChildItem -LiteralPath (Join-Path $resources 'PackageAssets') -File) {
         $mapping.Add(('"{0}" "PackageAssets\{1}"' -f $logo.FullName,$logo.Name))
     }
-    $files = @(Get-ChildItem -LiteralPath $payload -File | Where-Object Name -In 'FolioFerry.exe','pdfium.dll','vcruntime140.dll')
+    $files = @($requiredFiles | Where-Object { $_ -notlike 'licenses\*' } | ForEach-Object { Get-Item -LiteralPath (Join-Path $payload $_) })
     $licenses = Join-Path $payload 'licenses'
     if (Test-Path -LiteralPath $licenses -PathType Container) { $files += @(Get-ChildItem -LiteralPath $licenses -Recurse -File) }
     foreach ($item in $files | Sort-Object FullName) {

@@ -53,7 +53,12 @@ impl Reader {
                     .child(glyph),
             )
             .child(div().flex_1().child(title))
-            .child(div().text_size(px(11.)).text_color(c.muted).child("›"))
+            .child(
+                div()
+                    .text_size(gpui::rems(11. / 16.))
+                    .text_color(c.muted)
+                    .child("›"),
+            )
             .on_click(cx.listener(move |r, _, w, cx| {
                 // Subpages replace the clicked row; keep a live keyboard target.
                 w.focus(&r.focus);
@@ -324,7 +329,7 @@ impl Reader {
                 .top(px(top))
                 .left(px(left))
                 .w(px(width))
-                .text_size(px(13.))
+                .text_size(gpui::rems(13. / 16.))
                 .text_color(c.ink)
                 .shadow_lg()
                 .occlude()

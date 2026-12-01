@@ -27,7 +27,7 @@ type Raw = *mut c_void;
 type Close = unsafe extern "system" fn(Raw);
 
 mod search;
-pub(crate) use search::{PageMatches, SearchHit, SearchRect};
+pub(crate) use search::{MAX_SEARCH_HITS, PageMatches, SearchHit, SearchRect};
 
 #[repr(C)]
 #[derive(Default)]
@@ -510,7 +510,9 @@ impl PdfDocument {
 
     #[cfg(test)]
     pub fn render(&self, index: usize, width: u32) -> Result<RenderedPage, String> {
-        self.render_with_flags(index, width, 1)
+        let (pw, ph) = self.page_size(index)?;
+        let height = (width as f64 * ph / pw).round().max(1.) as u32;
+        self.render_for_screen(index, (width, height), false, &[])
     }
 
     pub(crate) fn render_for_screen(
@@ -524,6 +526,9 @@ impl PdfDocument {
         let boxes = self.editable_text_boxes(page.raw, index);
         let _hidden = self.hide_requested_text_boxes(page.raw, index, hidden, Some(&boxes))?;
         let mut rendered = self.render_page(index, page.raw, size, 1, enhanced_text)?;
+        rendered.label = self.page_label(index);
+        rendered.links = self.page_links(page.raw);
+        rendered.notes = self.page_notes(page.raw);
         rendered.text_boxes = boxes;
         Ok(rendered)
     }
@@ -580,12 +585,12 @@ impl PdfDocument {
             height,
         };
         Ok(RenderedPage {
-            label: self.page_label(index),
+            label: String::new(),
             width,
             height,
             bgra: self.paint_region(page, index, area, flags, enhanced_text)?,
-            links: self.page_links(page),
-            notes: self.page_notes(page),
+            links: Vec::new(),
+            notes: Vec::new(),
             text_boxes: Vec::new(),
         })
     }
@@ -704,11 +709,11 @@ fn english_word_range(
     count: i32,
     at: impl Fn(i32) -> char,
 ) -> Option<std::ops::Range<i32>> {
-    let letter = |c: char| c.is_ascii_alphabetic() || matches!(c, 'ﬀ'..='ﬄ');
+    let letter = |c: char| c.is_ascii_alphabetic() || matches!(c, 'ﬀ'..='ﬆ');
     let part = |i: i32| {
         let c = at(i);
         letter(c)
-            || (matches!(c, '\'' | '’' | '-' | '‐')
+            || (matches!(c, '\'' | '’' | '-' | '‐' | '‑')
                 && i > 0
                 && i + 1 < count
                 && letter(at(i - 1))
@@ -742,8 +747,9 @@ fn dictionary_spelling(text: &str) -> String {
             'ﬂ' => word.push_str("fl"),
             'ﬃ' => word.push_str("ffi"),
             'ﬄ' => word.push_str("ffl"),
+            'ﬅ' | 'ﬆ' => word.push_str("st"),
             '’' => word.push('\''),
-            '‐' => word.push('-'),
+            '‐' | '‑' => word.push('-'),
             c => word.push(c),
         }
     }
@@ -766,6 +772,10 @@ mod tests {
     // Two actual PDF pages sharing an offset crop box. The second is rotated 90°.
     fn write_sample() -> TestFile {
         let text = "BT /F1 16 Tf 40 60 Td (River sediment) Tj 0 -21 Td (basin River) Tj ET\nBT /F2 10 Tf 40 92 Td (XYZ) Tj ET\nBT /F1 10 Tf -100 85 Td (outside) Tj ET\n";
+        sample_with_text(text)
+    }
+
+    fn sample_with_text(text: &str) -> TestFile {
         let cmap = "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n/CMapName /SampleUnicode def\n/CMapType 2 def\n1 begincodespacerange\n<00> <FF>\nendcodespacerange\n3 beginbfchar\n<58> <6CE5>\n<59> <6C99>\n<5A> <D83DDE80>\nendbfchar\nendcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n";
         let page = "/Type /Page /Parent 2 0 R /MediaBox [-10 -10 215 125] /CropBox [10 20 210 120] /Resources << /Font << /F1 5 0 R /F2 7 0 R >> >> /Contents 6 0 R";
         let objects = [
@@ -829,6 +839,22 @@ mod tests {
         let file = write_sample();
         let engine = PdfEngine::load().unwrap();
         let document = engine.open(&file.0, None).unwrap();
+        {
+            let row = format!("({}) Tj 0 -3 Td\n", "a ".repeat(50));
+            let dense = sample_with_text(&format!("BT /F1 2 Tf 12 110 Td {}ET\n", row.repeat(24)));
+            let doc = engine.open(&dense.0, None).unwrap();
+            let matches = doc.search_page(0, "a", 1500, || false).unwrap();
+            assert_eq!(matches.hits.len(), 1200);
+            assert!(!matches.truncated);
+            let polls = std::cell::Cell::new(0);
+            let interrupted = doc
+                .search_page(0, "a", 1500, || {
+                    polls.set(polls.get() + 1);
+                    polls.get() > 3
+                })
+                .unwrap();
+            assert_eq!(interrupted.hits.len(), 3);
+        }
         // A clipped render must use the same page transform as the full bitmap,
         // including for the fixture's rotated and cropped page.
         for page_index in 0..2 {
@@ -922,7 +948,9 @@ mod tests {
                 Some("sediment")
             );
             assert_eq!(document.word_at(index, 0.97, 0.97).unwrap(), None);
-            let matches = document.search_page(index, "SEDIMENT", 4).unwrap();
+            let matches = document
+                .search_page(index, "SEDIMENT", 4, || false)
+                .unwrap();
             assert_eq!(matches.hits.len(), 1);
             let rect = matches.hits[0].rects[0];
             assert!((rect.left..rect.right).contains(&(x as f32)));
@@ -933,28 +961,28 @@ mod tests {
             } else {
                 "River River"
             };
-            let across_lines = document.search_page(index, phrase, 4).unwrap();
+            let across_lines = document.search_page(index, phrase, 4, || false).unwrap();
             assert_eq!(across_lines.hits.len(), 1);
             assert_eq!(across_lines.hits[0].rects.len(), 2);
             let snippet = &across_lines.hits[0].excerpt;
             assert!(snippet.contains(phrase));
             assert!(!snippet.contains(['\r', '\n']));
-            let chinese = document.search_page(index, "泥沙", 4).unwrap();
+            let chinese = document.search_page(index, "泥沙", 4, || false).unwrap();
             assert_eq!(chinese.hits.len(), 1);
             assert!(chinese.hits[0].excerpt.contains("泥沙"));
             assert!(!chinese.hits[0].excerpt.contains("outside"));
         }
-        let limited = document.search_page(0, "rIvEr", 1).unwrap();
+        let limited = document.search_page(0, "rIvEr", 1, || false).unwrap();
         assert_eq!(limited.hits.len(), 1);
         assert!(limited.truncated);
-        let exactly_full = document.search_page(0, "River", 2).unwrap();
+        let exactly_full = document.search_page(0, "River", 2, || false).unwrap();
         assert_eq!(exactly_full.hits.len(), 2);
         assert!(!exactly_full.truncated);
-        let cropped_out = document.search_page(0, "outside", 0).unwrap();
+        let cropped_out = document.search_page(0, "outside", 0, || false).unwrap();
         assert!(cropped_out.hits.is_empty() && !cropped_out.truncated);
         assert!(
             document
-                .search_page(0, "unmatched", 2)
+                .search_page(0, "unmatched", 2, || false)
                 .unwrap()
                 .hits
                 .is_empty()
@@ -978,6 +1006,8 @@ mod tests {
             ("'don’t'", 4, Some("don't")),
             ("'don’t'", 0, None),
             ("ﬂood-plain.", 3, Some("flood-plain")),
+            ("water‑resistant", 5, Some("water-resistant")),
+            ("aﬆer", 1, Some("aster")),
             ("river\r\nbasin", 7, Some("basin")),
             ("河 river", 0, None),
             ("foo--bar", 5, Some("bar")),

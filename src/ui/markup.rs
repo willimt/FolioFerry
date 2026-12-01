@@ -5,6 +5,7 @@ use crate::pdf::{
     graphics::{Graphic, Kind, Picture, Vertex},
     highlights::TextStyle,
 };
+mod font;
 mod lettering;
 mod panel;
 mod text_box;
@@ -457,14 +458,7 @@ impl Reader {
                 let r = reader.read(cx);
                 let scale = f32::from(b.size.width) / r.sizes[page].0 as f32;
                 for g in r.sheet_graphics(page).skip(range.start).take(range.len()) {
-                    paint_paths(
-                        &g.paths,
-                        b,
-                        g.color,
-                        g.weight * scale,
-                        g.kind == Kind::Text,
-                        w,
-                    );
+                    paint_paths(&g.paths, b, g.color, g.weight * scale, g.kind, w);
                 }
                 if drawing_ink {
                     paint_paths(
@@ -472,7 +466,7 @@ impl Reader {
                         b,
                         r.ink_color(),
                         scale * if r.prefs.thick_pen { 2.8 } else { 1.4 },
-                        false,
+                        Kind::Ink,
                         w,
                     );
                 }
@@ -488,35 +482,78 @@ fn paint_paths(
     b: Bounds<Pixels>,
     color: [u8; 3],
     weight: f32,
-    fill: bool,
+    kind: Kind,
     w: &mut Window,
 ) {
-    let mut builder = if fill {
-        PathBuilder::fill()
-    } else {
-        PathBuilder::stroke(px(weight.max(0.5)))
+    use crate::pdf::graphics::freehand::{self, Segment};
+    use lyon_tessellation::{LineCap, LineJoin};
+
+    let to_window = |v: Vertex| point(px(v[0]), px(v[1]));
+    let project = |v: &Vertex| {
+        [
+            f32::from(b.left() + b.size.width * v[0]),
+            f32::from(b.top() + b.size.height * v[1]),
+        ]
     };
+    let tolerance = 0.25 / w.scale_factor();
+    let new_path = || match kind {
+        Kind::Text => PathBuilder::fill(),
+        _ => PathBuilder::default().with_style(PathStyle::Stroke(
+            StrokeOptions::default()
+                .with_line_width(weight.max(0.5))
+                .with_line_cap(LineCap::Round)
+                .with_line_join(LineJoin::Round)
+                .with_tolerance(tolerance),
+        )),
+    };
+    let [r, g, blue] = color;
+    let color = rgba(u32::from_be_bytes([r, g, blue, 255]));
+    let mut paint = |builder: PathBuilder| {
+        if let Ok(path) = builder.build() {
+            w.paint_path(path, color);
+        }
+    };
+    let mut builder = new_path();
+    let mut segments_in_batch = 0;
     for stroke in strokes {
-        if stroke.len() < 2 {
+        let [start, rest @ ..] = stroke.as_slice() else {
+            continue;
+        };
+        if rest.is_empty() {
             continue;
         }
-        for (i, v) in stroke.iter().enumerate() {
-            let p = point(
-                b.left() + b.size.width * v[0],
-                b.top() + b.size.height * v[1],
-            );
-            if i == 0 {
-                builder.move_to(p)
-            } else {
-                builder.line_to(p)
+        let first = project(start);
+        builder.move_to(to_window(first));
+        let vertices = rest.iter().map(project);
+        if matches!(kind, Kind::Ink | Kind::Signature) {
+            freehand::segments(first, vertices, weight, |segment| {
+                let end = match segment {
+                    Segment::Line(end) => {
+                        builder.line_to(to_window(end));
+                        end
+                    }
+                    Segment::Cubic(a, b, end) => {
+                        builder.cubic_bezier_to(to_window(end), to_window(a), to_window(b));
+                        end
+                    }
+                };
+                // GPUI tessellates into 16-bit vertex indices. Bound each
+                // batch so long handwriting stays visible as it grows.
+                segments_in_batch += 1;
+                if segments_in_batch == 512 {
+                    paint(std::mem::replace(&mut builder, new_path()));
+                    builder.move_to(to_window(end));
+                    segments_in_batch = 0;
+                }
+            });
+        } else {
+            for v in vertices {
+                builder.line_to(to_window(v));
+            }
+            if matches!(kind, Kind::Text | Kind::Rectangle | Kind::Ellipse) {
+                builder.close();
             }
         }
-        if fill {
-            builder.close();
-        }
     }
-    if let Ok(path) = builder.build() {
-        let [r, g, bl] = color;
-        w.paint_path(path, rgba(u32::from_be_bytes([r, g, bl, 255])));
-    }
+    paint(builder);
 }

@@ -2,6 +2,7 @@ use super::{Api, OwnedHandle, Raw, page_point};
 use crate::i18n::tr;
 use std::{fmt::Write as _, sync::Arc};
 
+pub(crate) mod freehand;
 mod text_box;
 
 pub type Vertex = [f32; 2];
@@ -175,11 +176,18 @@ pub struct Graphic {
     pub text_layout: Option<TextLayout>,
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
 pub struct TextLayout {
     /// Left, top, right and bottom in displayed-page coordinates.
     pub bounds: [f32; 4],
     pub font_size: f32,
+    #[serde(default = "default_text_family")]
+    pub family: String,
+}
+
+pub(crate) const DEFAULT_TEXT_FAMILY: &str = "Microsoft YaHei";
+fn default_text_family() -> String {
+    DEFAULT_TEXT_FAMILY.into()
 }
 
 pub(super) fn write(api: &Api, doc: Raw, page: Raw, g: &Graphic) -> Result<(), String> {
@@ -271,7 +279,7 @@ pub(super) fn write(api: &Api, doc: Raw, page: Raw, g: &Graphic) -> Result<(), S
         return Err(tr("无法写入批注说明").into());
     }
     if g.kind == Kind::Text && (g.text_layout.is_some() || g.source_index.is_some()) {
-        text_box::write_layout(api, page, a.raw, g.text_layout)?;
+        text_box::write_layout(api, page, a.raw, g.text_layout.as_ref())?;
     }
     if let Some(picture) = &g.image {
         let stroke = &g.paths[0];
@@ -332,6 +340,21 @@ pub(super) fn write(api: &Api, doc: Raw, page: Raw, g: &Graphic) -> Result<(), S
         {
             return Err(tr("无法保存笔迹坐标").into());
         }
+        if matches!(g.kind, Kind::Ink | Kind::Signature) {
+            let [x, y] = path[0];
+            writeln!(appearance, "{x:.4} {y:.4} m").unwrap();
+            freehand::segments(path[0], path[1..].iter().copied(), g.weight, |segment| {
+                match segment {
+                    freehand::Segment::Line([x, y]) => writeln!(appearance, "{x:.4} {y:.4} l"),
+                    freehand::Segment::Cubic([a, b], [c, d], [x, y]) => {
+                        writeln!(appearance, "{a:.4} {b:.4} {c:.4} {d:.4} {x:.4} {y:.4} c")
+                    }
+                }
+                .unwrap()
+            });
+            appearance.push_str("S\n");
+            continue;
+        }
         for (i, [x, y]) in path.iter().enumerate() {
             writeln!(
                 appearance,
@@ -340,7 +363,11 @@ pub(super) fn write(api: &Api, doc: Raw, page: Raw, g: &Graphic) -> Result<(), S
             )
             .unwrap();
         }
-        appearance.push_str(if g.kind == Kind::Text { "h\n" } else { "S\n" });
+        appearance.push_str(match g.kind {
+            Kind::Text => "h\n",
+            Kind::Rectangle | Kind::Ellipse => "h S\n",
+            _ => "S\n",
+        });
     }
     if g.kind == Kind::Text {
         appearance.push_str("f*\n");
@@ -499,6 +526,7 @@ pub(super) fn check_export(engine: &super::PdfEngine, doc: &super::PdfDocument) 
         edited.text_layout = Some(TextLayout {
             bounds: [0.20, 0.45, 0.48, 0.63],
             font_size: 14.,
+            family: "Consolas".into(),
         });
         for p in edited.paths.iter_mut().flatten() {
             p[0] -= 0.50;
@@ -535,8 +563,9 @@ pub(super) fn check_export(engine: &super::PdfEngine, doc: &super::PdfDocument) 
         let restored = &reread.text_boxes[0];
         assert_eq!(restored.source_index, source_index);
         assert_eq!(restored.caption.as_deref(), Some("修改后的文字\nLine two"));
-        let layout = restored.text_layout.unwrap();
+        let layout = restored.text_layout.as_ref().unwrap();
         assert_eq!(layout.font_size, 14.);
+        assert_eq!(layout.family, "Consolas");
         for (got, expected) in layout.bounds.into_iter().zip([0.20, 0.45, 0.48, 0.63]) {
             assert!(
                 (got - expected).abs() < 0.0001,

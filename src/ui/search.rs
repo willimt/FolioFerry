@@ -2,7 +2,7 @@ use super::{Colors, Reader};
 use crate::i18n::tr;
 use crate::{
     find_input::{FindInput, QueryChanged},
-    pdf::SearchHit,
+    pdf::{MAX_SEARCH_HITS, SearchHit},
 };
 use gpui::{prelude::*, *};
 use std::time::{Duration, Instant};
@@ -10,7 +10,6 @@ mod results;
 
 pub(super) const BAR_HEIGHT: f32 = 42.;
 pub(super) const RESULTS_WIDTH: f32 = 264.;
-const MAX_HITS: usize = 5000;
 
 pub(super) struct SearchState {
     pub(super) input: Entity<FindInput>,
@@ -167,7 +166,7 @@ impl Reader {
                             document,
                             page,
                             query.clone(),
-                            MAX_HITS - r.search.hits.len(),
+                            MAX_SEARCH_HITS - r.search.hits.len(),
                         )
                     })
                 }) else {
@@ -199,7 +198,7 @@ impl Reader {
                     }
                     let done = r.search.scanned == pages
                         || r.search.error.is_some()
-                        || (r.search.hits.len() == MAX_HITS && r.search.limited);
+                        || (r.search.hits.len() == MAX_SEARCH_HITS && r.search.limited);
                     r.search.running = !done;
                     if first_match || done || last_refresh.elapsed() >= Duration::from_millis(70) {
                         last_refresh = Instant::now();

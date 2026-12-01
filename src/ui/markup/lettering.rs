@@ -59,11 +59,11 @@ impl OutlineBuilder for Glyphs {
         self.push(first);
     }
 }
-pub(super) const FONT: &str = "Microsoft YaHei";
 pub(super) const LINE_SPACING: f32 = 1.4;
 
 pub(super) fn layout(
     text: &str,
+    family: &str,
     size: f32,
     width: f32,
     shaper: &WindowTextSystem,
@@ -73,7 +73,7 @@ pub(super) fn layout(
     }
     let run = TextRun {
         len: text.len(),
-        font: font(FONT),
+        font: font(family.to_owned()),
         color: black(),
         background_color: None,
         underline: None,
@@ -98,7 +98,11 @@ pub(super) fn height(lines: &[WrappedLine], size: f32) -> f32 {
         .sum()
 }
 
-pub(super) fn outline(lines: &[WrappedLine], size: f32) -> Result<Vec<Vec<Vertex>>, String> {
+pub(super) fn outline(
+    lines: &[WrappedLine],
+    family: &str,
+    size: f32,
+) -> Result<Vec<Vec<Vertex>>, String> {
     static FONTS: OnceLock<Vec<Vec<u8>>> = OnceLock::new();
     let fonts = FONTS.get_or_init(|| {
         let folder =
@@ -109,9 +113,16 @@ pub(super) fn outline(lines: &[WrappedLine], size: f32) -> Result<Vec<Vec<Vertex
             .filter_map(|name| std::fs::read(folder.join(name)).ok())
             .collect()
     });
-    let faces: Vec<_> = fonts
-        .iter()
-        .filter_map(|v| Face::parse(v, 0).ok())
+    // The legacy fallback stack already starts with the default typeface.
+    // It also works on installations without the optional Chinese fonts.
+    let selected = (family != crate::pdf::graphics::DEFAULT_TEXT_FAMILY)
+        .then(|| super::font::face_data(family))
+        .transpose()?;
+    let faces: Vec<_> = selected
+        .as_ref()
+        .and_then(|data| Face::parse(&data.0, data.1).ok())
+        .into_iter()
+        .chain(fonts.iter().filter_map(|v| Face::parse(v, 0).ok()))
         .collect();
     let mut g = Glyphs {
         paths: vec![],

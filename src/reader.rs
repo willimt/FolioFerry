@@ -53,6 +53,14 @@ pub struct Viewport {
 
 impl Viewport {
     const FULL_PAGE_EDGE: u32 = 4096;
+    // A page also needs a GPU texture and may need a second text-enhancement
+    // bitmap. Switch to native-resolution tiles before those copies grow large.
+    const FULL_PAGE_PIXELS: u64 = 4 * 1024 * 1024;
+
+    fn use_tiles(width: u32, height: u32) -> bool {
+        width.max(height) > Self::FULL_PAGE_EDGE
+            || u64::from(width) * u64::from(height) > Self::FULL_PAGE_PIXELS
+    }
 
     pub fn device_size(self, size: (f64, f64)) -> (u32, u32) {
         let (w, h) = self.display_size(size);
@@ -61,12 +69,12 @@ impl Viewport {
     }
     pub fn needs_tiles(self, size: (f64, f64)) -> bool {
         let (w, h) = self.device_size(size);
-        w.max(h) > Self::FULL_PAGE_EDGE
+        Self::use_tiles(w, h)
     }
     pub fn raster_size(self, size: (f64, f64)) -> (u32, u32) {
         let (width, height) = self.device_size(size);
         let longest = width.max(height);
-        if longest <= Self::FULL_PAGE_EDGE {
+        if !Self::use_tiles(width, height) {
             return (width, height);
         }
         // Tiles supply native detail. Bound the overview on its long edge even
@@ -292,8 +300,10 @@ impl PdfService {
                         let _ = reply.send(result);
                     }
                     Command::SearchPage(id, page, query, limit, reply) if !reply.is_canceled() => {
-                        let _ = reply
-                            .send(current(id).and_then(|doc| doc.search_page(page, &query, limit)));
+                        let result = current(id).and_then(|doc| {
+                            doc.search_page(page, &query, limit, || reply.is_canceled())
+                        });
+                        let _ = reply.send(result);
                     }
                     Command::ExportAnnotations(
                         id,
@@ -669,6 +679,9 @@ pub(crate) mod tests {
         }
         assert_eq!(view.raster_size((1., 40_000.)), (1, 1536));
         assert_eq!(view.raster_size((40_000., 1.)), (1536, 1));
+        assert!(!Viewport::use_tiles(2048, 2048));
+        assert!(Viewport::use_tiles(2049, 2048));
+        assert!(Viewport::use_tiles(4097, 1));
     }
 
     #[test]

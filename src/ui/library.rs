@@ -54,6 +54,9 @@ impl Reader {
                     .map(|v| v.marks)
                     .unwrap_or_default();
                 self.library.marks.retain(|mark| mark.page < self.count);
+                for mark in &mut self.library.marks {
+                    *mark = mark.normalized();
+                }
             }
             Err(e) => {
                 self.message = e;
@@ -94,6 +97,7 @@ impl Reader {
                 marks.push(pos);
                 marks.sort_by_key(|p| p.page);
             }
+            entries.retain(|entry| !entry.marks.is_empty());
             let bytes = serde_json::to_vec(&entries).map_err(|e| e.to_string())?;
             write_atomic(&file, &bytes).map_err(|e| e.to_string())?;
             Ok::<_, String>(if removed.is_some() {
@@ -214,7 +218,7 @@ impl Reader {
                             .child(tile)
                             .child(
                                 div()
-                                    .text_size(px(11.))
+                                    .text_size(gpui::rems(11. / 16.))
                                     .text_color(if active { c.accent } else { c.muted })
                                     .child(crate::tr_format!("第 {} 页", "Page {}", i + 1)),
                             )
@@ -238,12 +242,19 @@ impl Reader {
     pub(super) fn release_thumbnails(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.library.request = None;
         self.library.failed.clear();
-        for (_, thumbnail) in self.library.thumbnails.drain() {
-            cx.drop_image(thumbnail.image, Some(w));
+        if !self.library.thumbnails.is_empty() {
+            for (_, thumbnail) in self.library.thumbnails.drain() {
+                cx.drop_image(thumbnail.image, Some(w));
+            }
         }
     }
 
-    fn prepare_thumbnails(&mut self, range: Range<usize>, window: &Window, cx: &mut Context<Self>) {
+    fn prepare_thumbnails(
+        &mut self,
+        range: Range<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let keep = range.start.saturating_sub(8)..range.end.saturating_add(8);
         // GPUI also requests item zero to measure every list, regardless of scroll position.
         if range != (0..1) {
@@ -251,7 +262,7 @@ impl Reader {
                 if *i == 0 || keep.contains(i) {
                     true
                 } else {
-                    cx.drop_image(thumbnail.image.clone(), None);
+                    cx.drop_image(thumbnail.image.clone(), Some(window));
                     false
                 }
             });

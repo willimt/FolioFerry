@@ -26,7 +26,7 @@ impl Reader {
                             b,
                             r.ink_color(),
                             if r.prefs.thick_pen { 2.8 } else { 1.4 },
-                            false,
+                            Kind::Signature,
                             w,
                         );
                     },

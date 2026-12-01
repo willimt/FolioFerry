@@ -25,7 +25,7 @@ impl Reader {
                 )
                 .child(div().flex_1().min_w_0().overflow_hidden().child(value))
         };
-        let mut rows = div().flex().flex_col().text_size(px(12.));
+        let mut rows = div().flex().flex_col().text_size(gpui::rems(12. / 16.));
         if let Some(path) = &self.path {
             rows = rows
                 .child(row(

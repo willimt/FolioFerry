@@ -534,9 +534,9 @@ impl Reader {
             .absolute()
             .right(px(14.))
             .top(px(top))
-            .w(px(318.))
-            .p_3()
-            .gap_2()
+            .w(px(330.).min((window.viewport_size().width - px(28.)).max(px(1.))))
+            .rounded(px(6.))
+            .overflow_hidden()
             .flex()
             .flex_col()
             .shadow_md()
@@ -561,7 +561,12 @@ impl Reader {
             div()
                 .flex()
                 .items_center()
+                .h(px(39.))
+                .px_3()
                 .gap_2()
+                .bg(c.chrome)
+                .border_b_1()
+                .border_color(c.line)
                 .child(
                     div()
                         .size(px(23.))
@@ -569,7 +574,7 @@ impl Reader {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .bg(c.selection_background(0.12))
+                        .bg(c.selection_background(0.09))
                         .text_color(c.accent)
                         .font_family("Segoe MDL2 Assets")
                         .text_size(px(12.))
@@ -578,7 +583,7 @@ impl Reader {
                 .child(
                     div()
                         .flex_1()
-                        .text_size(px(13.))
+                        .text_size(gpui::rems(13. / 16.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(match card {
                             NoteCard::Embedded { .. } => tr("便签 · 只读"),
@@ -598,43 +603,66 @@ impl Reader {
                     .child(
                         div()
                             .id("read-note-body")
+                            .p_3()
                             .max_h(px(field_h + 32.))
                             .overflow_y_scroll()
                             .text_sm()
                             .child(text.clone()),
                     )
-                    .child(div().flex().justify_end().child(self.button(
-                        "close-note",
-                        tr("关闭"),
-                        c,
-                        false,
-                        Self::cancel_note,
-                        cx,
-                    )));
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .px_3()
+                            .py_2()
+                            .bg(c.panel)
+                            .border_t_1()
+                            .border_color(c.line)
+                            .child(self.button(
+                                "close-note",
+                                tr("关闭"),
+                                c,
+                                false,
+                                Self::cancel_note,
+                                cx,
+                            )),
+                    );
             }
             NoteCard::Draft(d) => {
                 container = container.child(
                     div()
                         .h(px(field_h))
-                        .p_2()
-                        .bg(c.panel)
-                        .border_1()
+                        .m_3()
+                        .pl_2()
+                        .bg(c.paper)
+                        .border_l_2()
                         .border_color(if d.input.focus_handle(cx).is_focused(window) {
-                            c.accent
+                            c.accent.opacity(0.60)
                         } else {
                             c.line
                         })
-                        .rounded_sm()
                         .child(d.input.clone()),
                 );
                 if let Some(e) = &d.error {
-                    container = container.child(div().text_xs().text_color(c.ink).child(e.clone()));
+                    container = container.child(
+                        div()
+                            .px_3()
+                            .pb_2()
+                            .text_xs()
+                            .text_color(c.ink)
+                            .child(e.clone()),
+                    );
                 }
                 container = container.child(
                     div()
                         .flex()
                         .items_center()
-                        .gap_1()
+                        .gap_2()
+                        .px_3()
+                        .py_2()
+                        .bg(c.panel)
+                        .border_t_1()
+                        .border_color(c.line)
                         .when(
                             matches!(d.origin, DraftOrigin::Local { id: Some(_), .. }),
                             |s| {
@@ -657,14 +685,19 @@ impl Reader {
                             Self::cancel_note,
                             cx,
                         ))
-                        .child(self.header_button(
-                            ("apply-note", "\u{e73e}", tr("应用便签（Ctrl+Enter）")),
-                            Some(tr("应用便签")),
-                            true,
-                            c,
-                            Self::accept_note,
-                            cx,
-                        )),
+                        .child(
+                            self.header_button(
+                                ("apply-note", "\u{e73e}", tr("应用便签（Ctrl+Enter）")),
+                                Some(tr("应用便签")),
+                                true,
+                                c,
+                                Self::accept_note,
+                                cx,
+                            )
+                            .bg(c.accent)
+                            .text_color(c.on_accent)
+                            .hover(move |d| d.bg(c.accent.opacity(0.9)).text_color(c.on_accent)),
+                        ),
                 );
             }
         }

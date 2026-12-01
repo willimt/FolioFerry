@@ -22,7 +22,7 @@ impl Reader {
             .child(
                 div()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(px(12.))
+                    .text_size(gpui::rems(12. / 16.))
                     .child(tr("查找结果")),
             )
             .child(self.header_button(

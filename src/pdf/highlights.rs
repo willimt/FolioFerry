@@ -379,7 +379,7 @@ pub(super) fn check_export(engine: &super::PdfEngine, doc: &PdfDocument, source:
         .unwrap();
     assert_eq!(std::fs::read(&output).unwrap(), original);
     let pages = [(0, "sediment basin"), (1, "River River")].map(|(page, query)| {
-        let mut hits = doc.search_page(page, query, 8).unwrap().hits;
+        let mut hits = doc.search_page(page, query, 8, || false).unwrap().hits;
         (page, hits.remove(0).rects)
     });
     let highlight = Highlight {

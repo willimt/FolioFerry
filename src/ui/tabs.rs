@@ -655,7 +655,10 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let prefs = &self.current().read(cx).prefs;
+        crate::typography::apply_size(window, prefs.ui_font_size);
         div()
+            .font_family(prefs.ui_font.clone())
             .id("workspace")
             .size_full()
             .relative()
@@ -780,7 +783,7 @@ impl Workspace {
                             .min_w_0()
                             .overflow_hidden()
                             .whitespace_nowrap()
-                            .text_size(px(12.))
+                            .text_size(gpui::rems(12. / 16.))
                             .tooltip(move |_, cx| {
                                 cx.new(|_| HeaderTip(full_path.clone(), c)).into()
                             })

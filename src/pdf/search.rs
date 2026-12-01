@@ -49,12 +49,15 @@ pub(crate) struct PageMatches {
     pub truncated: bool,
 }
 
+pub(crate) const MAX_SEARCH_HITS: usize = 5000;
+
 impl PdfDocument {
     pub(crate) fn search_page(
         &self,
         index: usize,
         query: &str,
         limit: usize,
+        canceled: impl Fn() -> bool,
     ) -> Result<PageMatches, String> {
         let mut matches = PageMatches::default();
         if query.trim().is_empty() {
@@ -63,7 +66,7 @@ impl PdfDocument {
         if query.contains('\0') {
             return Err(tr("查找文字包含无效字符").into());
         }
-        let limit = limit.min(1000);
+        let limit = limit.min(MAX_SEARCH_HITS);
         let page = self.page(index)?;
         let text = self.text_page(&page)?;
         let api = &self.runtime.api;
@@ -82,7 +85,7 @@ impl PdfDocument {
             raw,
             close: api.FPDFText_FindClose,
         };
-        while unsafe { (api.FPDFText_FindNext)(search.raw) } != 0 {
+        while !canceled() && unsafe { (api.FPDFText_FindNext)(search.raw) } != 0 {
             let start = unsafe { (api.FPDFText_GetSchResultIndex)(search.raw) };
             let len = unsafe { (api.FPDFText_GetSchCount)(search.raw) };
             if start < 0 || len <= 0 {

@@ -86,7 +86,12 @@ impl Reader {
                     .child(glyph),
             )
             .when_some(label, |d, text| {
-                d.child(div().text_size(px(12.)).whitespace_nowrap().child(text))
+                d.child(
+                    div()
+                        .text_size(gpui::rems(12. / 16.))
+                        .whitespace_nowrap()
+                        .child(text),
+                )
             })
     }
 
@@ -122,8 +127,7 @@ impl Reader {
                 )
                 .w(px(44.))
                 .h(px(24.))
-                .font_family("Segoe UI")
-                .text_size(px(12.))
+                .text_size(gpui::rems(12. / 16.))
                 .text_color(c.ink)
                 .child(format!("{}%", self.percent())),
             )
@@ -157,7 +161,7 @@ impl Reader {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .text_size(px(12.))
+                        .text_size(gpui::rems(12. / 16.))
                         .text_color(c.muted)
                         .child(tr("文档导航")),
                 )
@@ -240,7 +244,7 @@ impl Reader {
                     self.tools_anchor.clone(),
                     self.header_button(
                         ("doc-tools", "\u{e8b7}", tr("文档工具与属性")),
-                        (width >= 920.).then_some(tr("文档工具")),
+                        None,
                         self.doc_tools_visible(),
                         c,
                         Self::toggle_doc_tools,

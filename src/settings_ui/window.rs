@@ -37,7 +37,7 @@ fn set_window_value(hwnd: HWND, index: WINDOW_LONG_PTR_INDEX, value: isize) -> R
     Ok(())
 }
 
-fn attach_to_owner(window: &Window, owner: HWND) -> Result<HWND> {
+pub(crate) fn attach_to_owner(window: &Window, owner: HWND) -> Result<HWND> {
     let hwnd = native_handle(window)?;
     set_window_value(hwnd, GWLP_HWNDPARENT, owner.0 as isize)?;
     // GPUI gives floating windows WS_EX_APPWINDOW. An owned window without
@@ -265,6 +265,9 @@ impl Render for SettingsWindow {
             self.title_language = language();
             window.set_window_title(tr("页渡 · FolioFerry 设置"));
         }
+        let prefs = &self.reader.read(cx).prefs;
+        let family = prefs.ui_font.clone();
+        crate::typography::apply_size(window, prefs.ui_font_size);
         let windowed_border = self.corner_subscription.is_some() && !window.is_maximized();
         let (titlebar, body, border) = self.reader.update(cx, |r, cx| {
             (
@@ -276,7 +279,7 @@ impl Render for SettingsWindow {
         div()
             .id("settings-window")
             .on_key_down(cx.listener(Self::key))
-            .font_family("Segoe UI")
+            .font_family(family)
             .size_full()
             .flex()
             .flex_col()

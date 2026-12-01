@@ -55,7 +55,11 @@ pub(crate) fn register() -> Result<(), String> {
             command.as_str(),
         ),
         (caps, "ApplicationName", tr("页渡 · FolioFerry")),
-        (caps, "ApplicationDescription", tr("页渡 · FolioFerry PDF 阅读器")),
+        (
+            caps,
+            "ApplicationDescription",
+            tr("页渡 · FolioFerry PDF 阅读器"),
+        ),
         (caps, "ApplicationIcon", icon.as_str()),
         (
             r"Software\FolioFerry\Capabilities\FileAssociations",

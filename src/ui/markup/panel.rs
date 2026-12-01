@@ -18,11 +18,12 @@ fn row() -> Div {
 }
 
 fn section(title: &'static str, c: Colors) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(6.))
-        .child(div().text_size(px(11.)).text_color(c.muted).child(title))
+    div().flex().flex_col().gap(px(6.)).child(
+        div()
+            .text_size(gpui::rems(11. / 16.))
+            .text_color(c.muted)
+            .child(title),
+    )
 }
 
 impl Reader {
@@ -58,7 +59,11 @@ impl Reader {
                             .font_family("Segoe MDL2 Assets")
                             .child(drawing_icon(mode)),
                     )
-                    .child(div().text_size(px(12.)).child(tr(mode.label()))),
+                    .child(
+                        div()
+                            .text_size(gpui::rems(12. / 16.))
+                            .child(tr(mode.label())),
+                    ),
             );
             if !matches!(mode, Kind::Stamp | Kind::Text) {
                 strip = strip.child(self.pen_style(c, cx));
@@ -101,7 +106,7 @@ impl Reader {
                     .px(px(8.))
                     .flex()
                     .items_center()
-                    .text_size(px(13.))
+                    .text_size(gpui::rems(13. / 16.))
                     .text_color(if active { c.ink } else { c.muted })
                     .border_b_2()
                     .border_color(if active {
@@ -246,7 +251,7 @@ impl Reader {
         if !self.can_annotate {
             return body.child(
                 div()
-                    .text_size(px(12.))
+                    .text_size(gpui::rems(12. / 16.))
                     .text_color(c.muted)
                     .child(tr("此文档的权限仅允许查看批注。")),
             );
@@ -277,7 +282,7 @@ impl Reader {
                 .justify_between()
                 .child(
                     div()
-                        .text_size(px(12.))
+                        .text_size(gpui::rems(12. / 16.))
                         .text_color(c.muted)
                         .child(tr("笔触")),
                 )
@@ -475,7 +480,7 @@ impl Reader {
                 .child(
                     div()
                         .p(px(6.))
-                        .text_size(px(12.))
+                        .text_size(gpui::rems(12. / 16.))
                         .text_color(c.muted)
                         .child(error.clone()),
                 )
@@ -494,7 +499,7 @@ impl Reader {
             body = body.child(
                 div()
                     .py(px(18.))
-                    .text_size(px(12.))
+                    .text_size(gpui::rems(12. / 16.))
                     .text_center()
                     .text_color(c.muted)
                     .child(tr("没有匹配的批注")),
@@ -517,12 +522,12 @@ impl Reader {
                             .min_w_0()
                             .flex_1()
                             .truncate()
-                            .text_size(px(12.))
+                            .text_size(gpui::rems(12. / 16.))
                             .child(text.clone()),
                     )
                     .child(
                         div()
-                            .text_size(px(11.))
+                            .text_size(gpui::rems(11. / 16.))
                             .text_color(c.muted)
                             .child(crate::tr_format!("第 {} 页", "Page {}", page + 1)),
                     )
@@ -574,7 +579,12 @@ impl Reader {
             } else {
                 crate::tr_format!("{} 条批注", "Annotations: {}", rows.len())
             };
-            footer = footer.child(div().text_size(px(11.)).text_color(c.muted).child(label));
+            footer = footer.child(
+                div()
+                    .text_size(gpui::rems(11. / 16.))
+                    .text_color(c.muted)
+                    .child(label),
+            );
         }
         footer = footer.child(div().flex_1());
         if self.markup.scanned == self.count && !rows.is_empty() {

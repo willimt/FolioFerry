@@ -47,7 +47,7 @@ mod tests {
     #[test]
     fn dragging_beyond_the_sheet_preserves_size_and_type() {
         let initial = layout_at([0.42, 0.25], 600., 800.);
-        let moved = translated(initial, -2., 2.);
+        let moved = translated(initial.clone(), -2., 2.);
         let [l, t, r, b] = moved.bounds;
         assert_eq!(l, 0.);
         assert!((b - 1.).abs() < 1e-6);
@@ -66,11 +66,12 @@ fn layout_at([x, y]: Vertex, w: f32, h: f32) -> TextLayout {
     TextLayout {
         bounds: [l, t, (l + width).min(1.), (t + height).min(1.)],
         font_size,
+        family: crate::pdf::graphics::DEFAULT_TEXT_FAMILY.into(),
     }
 }
 
 fn existing_layout(graphic: &Graphic, w: f32, h: f32) -> Option<TextLayout> {
-    if let Some(layout) = graphic.text_layout {
+    if let Some(layout) = graphic.text_layout.clone() {
         return Some(layout);
     }
     // Older versions stored glyph outlines without the editable frame or type size.
@@ -85,6 +86,7 @@ fn existing_layout(graphic: &Graphic, w: f32, h: f32) -> Option<TextLayout> {
             bounds[3],
         ],
         font_size,
+        family: crate::pdf::graphics::DEFAULT_TEXT_FAMILY.into(),
     })
 }
 
@@ -107,6 +109,8 @@ impl PageTextEditor {
         }
         let [l, t, r, b] = self.layout.bounds;
         if text == self.caption()
+            && self.layout.family == self.initial.family
+            && self.layout.font_size == self.initial.font_size
             && let Some(mut g) = self.original.clone()
         {
             // Keep the original glyph shapes and line breaks during a pure move.
@@ -116,14 +120,20 @@ impl PageTextEditor {
                 pt[0] = (pt[0] + dx).clamp(0., 1.);
                 pt[1] = (pt[1] + dy).clamp(0., 1.);
             }
-            g.text_layout = Some(self.layout);
+            g.text_layout = Some(self.layout.clone());
             return Ok(Some(g));
         }
         let (w, h) = (size.0 as f32, size.1 as f32);
-        let lines = lettering::layout(text, self.layout.font_size, (r - l) * w, &self.shaper)?;
+        let lines = lettering::layout(
+            text,
+            &self.layout.family,
+            self.layout.font_size,
+            (r - l) * w,
+            &self.shaper,
+        )?;
         let height = lettering::height(&lines, self.layout.font_size);
-        let mut paths = lettering::outline(&lines, self.layout.font_size)?;
-        let mut layout = self.layout;
+        let mut paths = lettering::outline(&lines, &self.layout.family, self.layout.font_size)?;
+        let mut layout = self.layout.clone();
         let needed = (height / h).max(b - t);
         if needed > 1. {
             return Err(tr("文字超出页面，请移动文本框或缩短内容。").into());
@@ -237,7 +247,9 @@ impl Reader {
                 && point[1] <= b + 3. / slot.height
         };
         let hit = |g: &Graphic| {
-            g.text_layout.is_none_or(|layout| inside(layout.bounds))
+            g.text_layout
+                .as_ref()
+                .is_none_or(|layout| inside(layout.bounds))
                 && ink_bounds(g).is_some_and(inside)
         };
         self.annotations
@@ -325,7 +337,7 @@ impl Reader {
             original,
             input,
             page: p.page,
-            initial,
+            initial: initial.clone(),
             layout: initial,
             color,
             dirty: false,
@@ -342,14 +354,15 @@ impl Reader {
         let Some(editor) = &self.markup.text_editor else {
             return false;
         };
-        let Some((start, original)) = editor.drag else {
+        let Some((start, original)) = editor.drag.as_ref() else {
             return false;
         };
         let Some(pt) = self.clamped_page_point(editor.page, pos) else {
             return true;
         };
+        let layout = translated(original.clone(), pt[0] - start[0], pt[1] - start[1]);
         let e = self.markup.text_editor.as_mut().unwrap();
-        e.layout = translated(original, pt[0] - start[0], pt[1] - start[1]);
+        e.layout = layout;
         e.dirty = e.layout != e.initial || e.input.read(cx).value() != e.caption();
         cx.notify();
         true
@@ -376,7 +389,8 @@ impl Reader {
         let slot = self.layout.sheets[page];
         let scale = slot.width / self.sizes[page].0 as f32;
         let font_px = e.layout.font_size * scale;
-        let toolbar_h = 22.;
+        let toolbar_h = 28_f32.min(slot.height);
+        let gap = 4.;
         let page_width = self.sizes[page].0 as f32;
         let content_width = (r - l) * page_width;
         let width = (content_width * scale + 2.).min(slot.width);
@@ -386,29 +400,47 @@ impl Reader {
         let height = if value.is_empty() {
             line_h
         } else {
-            lettering::layout(value, e.layout.font_size, content_width, &e.shaper)
-                .map_or(line_h * 8., |lines| {
-                    lettering::height(&lines, e.layout.font_size) * scale
-                })
+            lettering::layout(
+                value,
+                &e.layout.family,
+                e.layout.font_size,
+                content_width,
+                &e.shaper,
+            )
+            .map_or(line_h * 8., |lines| {
+                lettering::height(&lines, e.layout.font_size) * scale
+            })
         };
         let text_height = ((b - t) * slot.height)
             .max(height)
             .clamp(line_h, line_h * 8.)
             + 2.;
-        let text_height = text_height.min(slot.height - toolbar_h).max(1.);
+        let text_height = text_height.min((slot.height - toolbar_h - gap).max(1.));
         let text_top = (t * slot.height).min((slot.height - text_height).max(0.));
-        let toolbar_above =
-            text_top >= toolbar_h || text_top + text_height + toolbar_h > slot.height;
-        let top = if toolbar_above {
-            (text_top - toolbar_h).max(0.)
+        // Add breathing room outside the PDF text bounds so the caret and line breaks
+        // stay at the same page coordinates when editing ends.
+        let inset_l = left.min(6.);
+        let inset_r = (slot.width - left - width).clamp(0., 6.);
+        let inset_t = text_top.min(4.);
+        let inset_b = (slot.height - text_top - text_height).clamp(0., 4.);
+        let body_left = left - inset_l;
+        let body_top = text_top - inset_t;
+        let body_width = width + inset_l + inset_r;
+        let body_height = text_height + inset_t + inset_b;
+        let toolbar_w = 84_f32.min(slot.width);
+        let toolbar_left = body_left.min(slot.width - toolbar_w);
+        let toolbar_top = if body_top >= toolbar_h + gap {
+            body_top - toolbar_h - gap
         } else {
-            text_top
+            (body_top + body_height + gap).min(slot.height - toolbar_h)
         };
+        let top = body_top.min(toolbar_top);
         let handle = div()
             .id("move-inline-text-box")
-            .flex_1()
-            .min_w_0()
+            .w(px(toolbar_w * 0.27))
             .h_full()
+            .rounded(px(3.))
+            .hover(|d| d.bg(c.muted.opacity(0.10)))
             .flex()
             .items_center()
             .justify_center()
@@ -427,7 +459,7 @@ impl Reader {
                     if let Some(p) = s.clamped_page_point(page, event.position)
                         && let Some(ed) = &mut s.markup.text_editor
                     {
-                        ed.drag = Some((p, ed.layout));
+                        ed.drag = Some((p, ed.layout.clone()));
                         w.focus(&ed.input.focus_handle(cx));
                         cx.stop_propagation();
                         cx.notify();
@@ -436,19 +468,46 @@ impl Reader {
             )
             .child(
                 div()
-                    .w(px((width - 32.).clamp(0., 25.)))
-                    .h(px(2.))
-                    .rounded_sm()
-                    .bg(c.muted),
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .children((0..3).map(|_| {
+                        div()
+                            .flex()
+                            .gap(px(2.))
+                            .children((0..2).map(|_| div().size(px(2.)).rounded_full().bg(c.muted)))
+                    })),
             );
         let bar = div()
-            .w_full()
+            .absolute()
+            .left_0()
+            .top(px(toolbar_top - top))
+            .w(px(toolbar_w))
             .h(px(toolbar_h))
-            .flex_none()
             .flex()
             .items_center()
-            .bg(c.chrome)
+            .justify_between()
+            .px(px(2.))
+            .bg(c.paper)
+            .rounded(px(6.))
+            .shadow_sm()
+            .border_1()
+            .border_color(c.line)
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(handle)
+            .child(
+                self.header_button(
+                    ("inline-font", "\u{e8d2}", tr("字体和字号")),
+                    None,
+                    false,
+                    c,
+                    Self::choose_text_font,
+                    cx,
+                )
+                .h(px(22.))
+                .w(px(toolbar_w * 0.30)),
+            )
             .child(
                 self.header_button(
                     (
@@ -466,35 +525,37 @@ impl Reader {
                     },
                     cx,
                 )
-                .h(px(toolbar_h)),
+                .bg(c.selection_background(0.12))
+                .text_color(c.accent)
+                .h(px(22.))
+                .w(px(toolbar_w * 0.30)),
             );
         let [red, green, blue] = e.color;
         let ink = rgb((u32::from(red) << 16) | (u32::from(green) << 8) | u32::from(blue));
         let body = div()
-            .flex_1()
-            .w_full()
-            .min_h_0()
-            .bg(white())
-            .font_family(lettering::FONT)
-            .text_size(px(font_px))
-            .text_color(ink)
-            .child(e.input.clone());
-        let identity = e.input.entity_id();
-        let frame = div()
-            .id(("inline-text-editor", page))
             .absolute()
-            .left(px(left))
-            .top(px(top))
-            .w(px(width))
-            .h(px(text_height + toolbar_h))
-            .flex()
-            .flex_col()
+            .left(px(body_left - toolbar_left))
+            .top(px(body_top - top))
+            .w(px(body_width))
+            .h(px(body_height))
+            .pl(px(inset_l))
+            .pr(px(inset_r))
+            .pt(px(inset_t))
+            .pb(px(inset_b))
+            .rounded(px(4.))
+            .overflow_hidden()
             .border_1()
-            .border_color(c.accent)
+            .border_color(c.accent.opacity(0.6))
             .bg(white())
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_mouse_down_out(cx.listener(move |s, _, w, cx| {
+            .font_family(e.layout.family.clone())
+            .text_size(px(font_px))
+            .text_color(if value.is_empty() { rgb(0x626b77) } else { ink })
+            .child(e.input.clone());
+        let identity = e.input.entity_id();
+        let finish =
+            move |s: &mut Self, _: &MouseDownEvent, w: &mut Window, cx: &mut Context<Self>| {
                 if let Some(ed) = &s.markup.text_editor
                     && ed.input.entity_id() == identity
                     && ed.drag.is_none()
@@ -509,11 +570,65 @@ impl Reader {
                         cx.stop_propagation();
                     }
                 }
-            }));
-        Some(if toolbar_above {
-            frame.child(bar).child(body)
-        } else {
-            frame.child(body).child(bar)
+            };
+        Some(
+            div()
+                .id(("inline-text-editor", page))
+                .absolute()
+                .left(px(toolbar_left))
+                .top(px(top))
+                .w(px(toolbar_w.max(body_left - toolbar_left + body_width)))
+                .h(px(
+                    (body_top + body_height).max(toolbar_top + toolbar_h) - top
+                ))
+                .on_mouse_down(MouseButton::Left, cx.listener(finish))
+                .on_mouse_down_out(cx.listener(finish))
+                .child(body)
+                .child(bar),
+        )
+    }
+}
+impl Reader {
+    pub(super) fn choose_text_font(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(e) = self.markup.text_editor.as_ref() else {
+            return;
+        };
+        let identity = e.input.entity_id();
+        let dialog = crate::typography::pick(
+            w,
+            cx,
+            &self.prefs,
+            e.layout.family.clone(),
+            e.layout.font_size,
+            (4, 144),
+        );
+        cx.spawn_in(w, async move |this, cx| {
+            let choice = dialog.await;
+            let _ = this.update_in(cx, |r, w, cx| {
+                let Some(e) = r
+                    .markup
+                    .text_editor
+                    .as_mut()
+                    .filter(|e| e.input.entity_id() == identity)
+                else {
+                    return;
+                };
+                w.focus(&e.input.focus_handle(cx));
+                match choice {
+                    Ok(Some((family, size))) => {
+                        e.layout.family = family;
+                        e.layout.font_size = size;
+                        e.dirty = e.initial != e.layout || e.input.read(cx).value() != e.caption();
+                        r.notify_annotation_change(cx);
+                    }
+                    Err(err) => {
+                        r.message = err;
+                        cx.notify();
+                    }
+                    Ok(None) => {}
+                }
+            });
         })
+        .detach();
     }
 }

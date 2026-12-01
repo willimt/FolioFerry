@@ -24,7 +24,7 @@ impl Reader {
                 drag_region().child(
                     div()
                         .pl(px(14.))
-                        .text_size(px(13.))
+                        .text_size(gpui::rems(13. / 16.))
                         .text_color(colors.ink)
                         .child(tr("设置")),
                 ),

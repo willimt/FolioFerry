@@ -64,6 +64,8 @@ pub enum ViewMode {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
+    pub ui_font: String,
+    pub ui_font_size: f32,
     pub language: crate::i18n::Language,
     pub update_feed: String,
     pub auto_check_updates: bool,
@@ -88,6 +90,8 @@ pub struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            ui_font: "Segoe UI".into(),
+            ui_font_size: 10.,
             language: crate::i18n::Language::default(),
             update_feed: crate::update::default_feed().into(),
             auto_check_updates: true,
@@ -532,6 +536,16 @@ impl Preferences {
         if crate::update::is_official_feed(&prefs.update_feed) {
             prefs.update_feed = crate::update::default_feed().into();
         }
+        if prefs.ui_font.trim().is_empty()
+            || prefs.ui_font.len() > 256
+            || prefs.ui_font.chars().any(char::is_control)
+        {
+            prefs.ui_font = "Segoe UI".into();
+        }
+        prefs.ui_font_size = prefs.ui_font_size.clamp(
+            crate::typography::UI_MIN as f32,
+            crate::typography::UI_MAX as f32,
+        );
         prefs.default_zoom = prefs.default_zoom.clamp(50, 200);
         prefs.pen_color = prefs.pen_color.min(3);
         prefs.signature_slot = prefs.signature_slot.min(2);
@@ -769,6 +783,8 @@ mod tests {
             serde_json::from_str(r#"{"default_zoom":125,"lookup_enabled":true}"#).unwrap();
         assert!(old.remember_position && old.restore_on_startup);
         assert_eq!(old.default_zoom, 125);
+        assert_eq!(old.ui_font, "Segoe UI");
+        assert_eq!(old.ui_font_size, 10.);
         assert!(old.lookup_enabled);
         assert_eq!(old.highlight_color, HighlightColor::Yellow);
     }
