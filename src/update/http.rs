@@ -35,7 +35,7 @@ impl Client {
     pub(crate) fn new(url: &Url) -> Result<Self, String> {
         unsafe {
             let session = Internet::new(WinHttpOpen(
-                w!("PaperRipple"),
+                w!("FolioFerry"),
                 WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
                 PCWSTR::null(),
                 PCWSTR::null(),

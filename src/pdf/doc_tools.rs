@@ -4,16 +4,11 @@ use same_file::Handle;
 use std::io;
 use tempfile::NamedTempFile;
 pub(crate) mod forms;
-pub(crate) mod ocr;
 mod outlines;
 mod print;
 use outlines::{OutputOutline, SourceOutline};
 
 pub(crate) enum Job {
-    Region {
-        page: usize,
-        bounds: [f64; 4],
-    },
     Split {
         pages: Vec<usize>,
         folder: PathBuf,
@@ -24,35 +19,17 @@ pub(crate) enum Job {
         title: String,
         owner: usize,
     },
-    Image {
-        page: usize,
-        path: PathBuf,
-    },
     Assemble {
         pages: Vec<usize>,
         rotation: i32,
         append: Vec<PathBuf>,
         path: PathBuf,
     },
-    Fields {
-        page: usize,
-        legacy_pages: Vec<usize>,
-    },
     Fill {
-        updates: std::collections::BTreeMap<usize, Vec<(i32, forms::FieldValue)>>,
+        updates: Vec<(usize, Vec<(i32, forms::FieldValue)>)>,
         path: PathBuf,
     },
 }
-pub(crate) enum Outcome {
-    Clipboard(Vec<u8>),
-    Done(String),
-    Fields {
-        current: Vec<forms::Field>,
-        legacy: Vec<(usize, Vec<forms::Field>)>,
-    },
-    Text(String),
-}
-
 pub(crate) fn page_range(text: &str, count: usize) -> Result<Vec<usize>, String> {
     if count == 0 {
         return Err(tr("文档没有页面").into());
@@ -139,7 +116,7 @@ impl OutputTarget {
         self,
         canceled: &impl Fn() -> bool,
         write: &mut dyn FnMut(&mut File) -> Result<(), String>,
-    ) -> Result<Outcome, String> {
+    ) -> Result<String, String> {
         let path = self.path.as_path();
         let old = self.old;
         let mut temp = NamedTempFile::new_in(path.parent().ok_or(tr("输出路径无效"))?)
@@ -160,11 +137,11 @@ impl OutputTarget {
             temp.persist_noclobber(path)
         }
         .map_err(|e| crate::tr_format!("保存失败：{}", "Could not save: {}", e.error))?;
-        Ok(Outcome::Done(crate::tr_format!(
+        Ok(crate::tr_format!(
             "已保存：{}",
             "Saved to {}",
             path.display()
-        )))
+        ))
     }
 }
 
@@ -187,7 +164,7 @@ impl PdfDocument {
         job: Job,
         open: impl Iterator<Item = &'a PdfDocument>,
         canceled: impl Fn() -> bool,
-    ) -> Result<Outcome, String> {
+    ) -> Result<String, String> {
         let engine = PdfEngine(self.runtime.clone());
         let source = snapshot
             .map(|p| engine.open(p, self.password.as_ref().and_then(|p| p.to_str().ok())))
@@ -202,7 +179,7 @@ impl PdfDocument {
         }
         let output = |path: &Path,
                       write: &mut dyn FnMut(&mut File) -> Result<(), String>|
-         -> Result<Outcome, String> {
+         -> Result<String, String> {
             OutputTarget::new(path, &protected)?.write(&canceled, write)
         };
         match job {
@@ -258,12 +235,12 @@ impl PdfDocument {
                     file.sync_all().map_err(|e| e.to_string())?;
                 }
                 std::fs::rename(dir.path(), &folder).map_err(|e| e.to_string())?;
-                Ok(Outcome::Done(crate::tr_format!(
+                Ok(crate::tr_format!(
                     "已拆分 {} 页至 {}",
                     "Pages extracted: {}. Destination: {}",
                     pages.len(),
                     folder.display()
-                )))
+                ))
             }
             Job::Print {
                 actual_size,
@@ -273,62 +250,6 @@ impl PdfDocument {
             } => {
                 doc.permission(4, tr("文档权限不允许打印"))?;
                 print::print(doc, &title, actual_size, annotations, owner, &canceled)
-                    .map(Outcome::Done)
-            }
-            Job::Region { page, bounds } => {
-                doc.permission(16, tr("文档权限不允许复制页面图片"))?;
-                let image = doc.render(page, doc.safe_bitmap_width(page, 3200)?)?;
-                let [x0, y0, x1, y1] = bounds;
-                if !bounds
-                    .iter()
-                    .all(|v| v.is_finite() && (0.0..=1.0).contains(v))
-                    || x0 >= x1
-                    || y0 >= y1
-                {
-                    return Err(tr("请在同一页拖出截图区域").into());
-                }
-                let left = (x0 * f64::from(image.width)).floor() as u32;
-                let right = (x1 * f64::from(image.width)).ceil() as u32;
-                let top = (y0 * f64::from(image.height)).floor() as u32;
-                let bottom = (y1 * f64::from(image.height)).ceil() as u32;
-                let mut rgba = Vec::with_capacity(((right - left) * (bottom - top) * 4) as usize);
-                for row in top..bottom {
-                    let start = ((row * image.width + left) * 4) as usize;
-                    let end = ((row * image.width + right) * 4) as usize;
-                    for p in image.bgra[start..end].chunks_exact(4) {
-                        rgba.extend_from_slice(&[p[2], p[1], p[0], p[3]]);
-                    }
-                }
-                use image::ImageEncoder;
-                let mut bytes = Vec::new();
-                image::codecs::png::PngEncoder::new(&mut bytes)
-                    .write_image(
-                        &rgba,
-                        right - left,
-                        bottom - top,
-                        image::ExtendedColorType::Rgba8,
-                    )
-                    .map_err(|e| e.to_string())?;
-                Ok(Outcome::Clipboard(bytes))
-            }
-            Job::Image { page, path } => {
-                doc.permission(16, tr("文档权限不允许导出页面图片"))?;
-                output(&path, &mut |file| {
-                    let image = doc.render(page, doc.safe_bitmap_width(page, 3200)?)?;
-                    let mut rgba = image.bgra;
-                    for p in rgba.chunks_exact_mut(4) {
-                        p.swap(0, 2);
-                    }
-                    use image::ImageEncoder;
-                    image::codecs::png::PngEncoder::new(file)
-                        .write_image(
-                            &rgba,
-                            image.width,
-                            image.height,
-                            image::ExtendedColorType::Rgba8,
-                        )
-                        .map_err(|e| e.to_string())
-                })
             }
             Job::Assemble {
                 pages,
@@ -430,27 +351,14 @@ impl PdfDocument {
                     outline.save(api, dest.raw, file)
                 })
             }
-            Job::Fields { page, legacy_pages } => {
-                let current = forms::fields(doc, page)?;
-                let mut legacy = Vec::new();
-                for old_page in legacy_pages {
-                    let fields = if page == old_page {
-                        current.clone()
-                    } else {
-                        forms::fields(doc, old_page)?
-                    };
-                    legacy.push((old_page, fields));
-                }
-                Ok(Outcome::Fields { current, legacy })
-            }
             Job::Fill { updates, path } => {
                 if source.is_none() {
                     return Err(tr("缺少独立工作副本").into());
                 }
                 doc.permission(256 | 32, tr("文档权限不允许填写表单"))?;
                 output(&path, &mut |file| {
-                    for (&page, values) in &updates {
-                        forms::fill(doc, page, values)?;
+                    for (page, values) in &updates {
+                        forms::fill(doc, *page, values)?;
                     }
                     highlights::save_document(api, doc.handle.raw, file, true)
                 })
@@ -522,31 +430,6 @@ pub(super) fn check_workflows(engine: &PdfEngine, source: &PdfDocument) {
     );
     let (w, h) = source.page_size(1).unwrap();
     assert_eq!(assembled.page_size(0).unwrap(), (h, w));
-    let png = tmp.path().join("page.png");
-    run(
-        &assembled,
-        None,
-        Job::Image {
-            page: 0,
-            path: png.clone(),
-        },
-    )
-    .unwrap();
-    assert_eq!(&std::fs::read(png).unwrap()[..8], b"\x89PNG\r\n\x1a\n");
-    let cropped = run(
-        &assembled,
-        None,
-        Job::Region {
-            page: 0,
-            bounds: [0.25, 0.25, 0.75, 0.75],
-        },
-    )
-    .unwrap();
-    let Outcome::Clipboard(bytes) = cropped else {
-        panic!("region image expected")
-    };
-    let region = image::load_from_memory(&bytes).unwrap();
-    assert_eq!(region.width().max(region.height()), 1600);
     let fixture = include_bytes!("fixtures/document-tools.pdf");
     let src = tmp.path().join("form.pdf");
     std::fs::write(&src, fixture).unwrap();
@@ -555,11 +438,11 @@ pub(super) fn check_workflows(engine: &PdfEngine, source: &PdfDocument) {
     assert_eq!(fields.len(), 5);
     let updates = fields
         .iter()
-        .filter_map(|f| match f.name.as_str() {
-            "Name" => Some((f.index, "测量 / River".into())),
-            "Accept" => Some((f.index, "✓".into())),
-            "Region" => Some((f.index, "East".into())),
-            "Group" if f.value.is_empty() => Some((f.index, "✓".into())),
+        .filter_map(|(index, f)| match f.name.as_str() {
+            "Name" => Some((0, *index, "测量 / River".into())),
+            "Accept" => Some((0, *index, "✓".into())),
+            "Region" => Some((0, *index, "East".into())),
+            "Group" if f.value.is_empty() => Some((0, *index, "✓".into())),
             _ => None,
         })
         .collect();
@@ -568,33 +451,39 @@ pub(super) fn check_workflows(engine: &PdfEngine, source: &PdfDocument) {
         &d,
         Some(&src),
         Job::Fill {
-            updates: [(0, updates)].into_iter().collect(),
+            updates: forms::edits::FormEdits::restore(d.count, updates, Vec::new()).updates(),
             path: copy.clone(),
         },
     )
     .unwrap();
     let filled = engine.open(&copy, None).unwrap();
     let after = forms::fields(&filled, 0).unwrap();
-    assert_eq!(after[0].value, "测量 / River");
-    assert_eq!(after[1].value, "✓");
-    assert_eq!(after[2].value, "East");
-    assert!(after[3].value.is_empty() && after[4].value == "✓");
-    assert_ne!(
-        d.render(0, 600).unwrap().bgra,
-        filled.render(0, 600).unwrap().bgra
+    assert_eq!(after[0].1.value, "测量 / River");
+    assert_eq!(after[1].1.value, "✓");
+    assert_eq!(after[2].1.value, "East");
+    assert!(after[3].1.value.is_empty() && after[4].1.value == "✓");
+    let painted = filled.render(0, 600).unwrap();
+    assert!(
+        painted.links.is_empty(),
+        "read-only widgets became link targets"
     );
+    assert_ne!(d.render(0, 600).unwrap().bgra, painted.bgra);
     assert_eq!(std::fs::read(&src).unwrap(), fixture);
     let shared_path = tmp.path().join("shared.pdf");
     std::fs::write(&shared_path, include_bytes!("fixtures/shared-form.pdf")).unwrap();
     let shared = engine.open(&shared_path, None).unwrap();
-    let first = forms::fields(&shared, 0).unwrap().remove(0);
-    let second = forms::fields(&shared, 1).unwrap().remove(0);
-    assert_eq!(first.name, "SharedName");
-    assert_eq!(second.name, first.name);
-    let mut edits = forms::edits::FormEdits::default();
-    edits.change(1, &second, "earlier".into());
-    assert_eq!(edits.value(0, &first), "earlier");
-    edits.change(0, &first, "final value".into());
+    let (index, field) = forms::fields(&shared, 0).unwrap().remove(0);
+    assert_eq!(field.name, "SharedName");
+    let draft = serde_json::json!([{
+        "key": {"Name": "SharedName"}, "page": 0, "index": index,
+        "value": "final value", "option": ""
+    }]);
+    let (second_index, _) = forms::fields(&shared, 1).unwrap().remove(0);
+    let edits = forms::edits::FormEdits::restore(
+        2,
+        vec![(1, second_index, "older draft".to_owned())],
+        serde_json::from_value(draft).unwrap(),
+    );
     let saved = tmp.path().join("shared-filled.pdf");
     run(
         &shared,
@@ -608,12 +497,12 @@ pub(super) fn check_workflows(engine: &PdfEngine, source: &PdfDocument) {
     let reopened = engine.open(&saved, None).unwrap();
     for page in 0..2 {
         assert_eq!(
-            forms::fields(&reopened, page).unwrap()[0].value,
+            forms::fields(&reopened, page).unwrap()[0].1.value,
             "final value"
         );
-        assert!(forms::fields(&shared, page).unwrap()[0].value.is_empty());
+        assert!(forms::fields(&shared, page).unwrap()[0].1.value.is_empty());
     }
-    if std::env::var_os("PAPERRIPPLE_TEST_PRINT").is_some() {
+    if std::env::var_os("FOLIOFERRY_TEST_PRINT").is_some() {
         let output = tmp.path().join("virtual-printer.pdf");
         print::check_virtual(&filled, &output);
         let printed = engine.open(&output, None).unwrap();
@@ -627,7 +516,6 @@ pub(super) fn check_workflows(engine: &PdfEngine, source: &PdfDocument) {
                 > 100
         );
     }
-    ocr::check_mixed_pages(engine, &src);
 }
 
 #[cfg(test)]

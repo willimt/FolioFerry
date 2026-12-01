@@ -17,9 +17,57 @@ use url::Url;
 
 const BLOCK: usize = 256 * 1024;
 const MANIFEST_LIMIT: usize = 2 * 1024 * 1024;
-const STORE: &str = "PaperRippleVersions";
-pub(crate) const DEFAULT_FEED: &str =
-    "https://raw.githubusercontent.com/willimt/PaperRipple/updates/manifest.json";
+struct ReleaseLayout {
+    product: &'static str,
+    executable: &'static str,
+    marker: &'static str,
+    store: &'static str,
+    feed: &'static str,
+}
+
+const CURRENT: ReleaseLayout = ReleaseLayout {
+    product: "FolioFerry",
+    executable: "FolioFerry.exe",
+    marker: "FolioFerry.portable",
+    store: "FolioFerryVersions",
+    feed: "https://raw.githubusercontent.com/willimt/FolioFerry/updates/folioferry.json",
+};
+// Existing root launchers validate the original product, filenames and version store.
+const LEGACY: ReleaseLayout = ReleaseLayout {
+    product: "PaperRipple",
+    executable: "PaperRipple.exe",
+    marker: "PaperRipple.portable",
+    store: "PaperRippleVersions",
+    feed: "https://raw.githubusercontent.com/willimt/FolioFerry/updates/manifest.json",
+};
+
+fn installed_layout(root: &Path) -> Option<&'static ReleaseLayout> {
+    [&CURRENT, &LEGACY]
+        .into_iter()
+        .find(|layout| root.join(layout.marker).is_file())
+}
+
+pub(crate) fn launcher_at(root: &Path) -> Option<PathBuf> {
+    Some(root.join(installed_layout(root)?.executable))
+}
+
+pub(crate) fn default_feed() -> &'static str {
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| installed_layout(install_root(exe.parent()?)))
+        .unwrap_or(&CURRENT)
+        .feed
+}
+
+pub(crate) fn is_official_feed(feed: &str) -> bool {
+    feed == LEGACY.feed
+        || feed == CURRENT.feed
+        || matches!(
+            feed,
+            "https://raw.githubusercontent.com/willimt/PaperRipple/updates/manifest.json"
+                | "https://raw.githubusercontent.com/willimt/PaperRipple/updates/folioferry.json"
+        )
+}
 
 #[derive(Deserialize, Serialize)]
 struct ReleaseFile {
@@ -78,11 +126,11 @@ pub fn feed_url(input: &str) -> Result<Url, String> {
     }
     Ok(url)
 }
-fn allowed_path(path: &str) -> bool {
-    if matches!(
-        path,
-        "PaperRipple.exe" | "pdfium.dll" | "vcruntime140.dll" | "PaperRipple.portable"
-    ) {
+fn allowed_path(path: &str, layout: &ReleaseLayout) -> bool {
+    if path == layout.executable
+        || path == layout.marker
+        || matches!(path, "pdfium.dll" | "vcruntime140.dll")
+    {
         return true;
     }
     path.starts_with("licenses/")
@@ -108,8 +156,11 @@ fn parse(bytes: &[u8]) -> Result<Manifest, String> {
             "Could not read the update manifest: {e}"
         )
     })?;
+    let layout = [&CURRENT, &LEGACY]
+        .into_iter()
+        .find(|l| l.product == m.product)
+        .ok_or(tr("更新清单与此版本不兼容"))?;
     if !matches!(m.format, 1 | 2)
-        || m.product != "PaperRipple"
         || m.target != "windows-x64"
         || m.block_size != BLOCK
         || m.files.len() > 2048
@@ -122,7 +173,7 @@ fn parse(bytes: &[u8]) -> Result<Manifest, String> {
     for f in &m.files {
         total = total.checked_add(f.size).ok_or(tr("发布文件过大"))?;
         if total > 1024 * 1024 * 1024
-            || !allowed_path(&f.path)
+            || !allowed_path(&f.path, layout)
             || !seen.insert(f.path.to_ascii_lowercase())
             || !valid_hash(&f.sha256)
             || f.blocks.len() as u64 != f.size.div_ceil(BLOCK as u64)
@@ -132,13 +183,13 @@ fn parse(bytes: &[u8]) -> Result<Manifest, String> {
         }
     }
     if ![
-        "paperripple.exe",
+        layout.executable,
         "pdfium.dll",
         "vcruntime140.dll",
-        "paperripple.portable",
+        layout.marker,
     ]
     .iter()
-    .all(|s| seen.contains(*s))
+    .all(|s| seen.contains(&s.to_ascii_lowercase()))
     {
         return Err(tr("更新缺少必需文件").into());
     }
@@ -166,9 +217,11 @@ pub(crate) fn install_root(binary_dir: &Path) -> &Path {
         .and_then(|s| s.to_str())
         .is_some_and(valid_hash)
         && let Some(store) = binary_dir.parent()
-        && store.file_name().is_some_and(|s| s == STORE)
         && let Some(root) = store.parent()
-        && root.join("PaperRipple.portable").is_file()
+        && [&CURRENT, &LEGACY].into_iter().any(|layout| {
+            store.file_name().is_some_and(|s| s == layout.store)
+                && root.join(layout.marker).is_file()
+        })
     {
         return root;
     }
@@ -232,10 +285,11 @@ fn publish_rebuilt(stage: &Path, destination: &Path) -> Result<(), String> {
 /// final pointer swap affects the next launch. PDF and profile files are outside this store.
 pub fn install(release: Release, running: &Path) -> Result<(String, u64), String> {
     let root = install_root(running);
-    if !root.join("PaperRipple.portable").is_file() {
-        return Err(tr("请从应用目录运行更新。").into());
+    let layout = installed_layout(root).ok_or(tr("请从应用目录运行更新。"))?;
+    if release.manifest.product != layout.product {
+        return Err(tr("更新清单与此版本不兼容").into());
     }
-    let store = root.join(STORE);
+    let store = root.join(layout.store);
     fs::create_dir_all(&store).map_err(|e| {
         crate::tr_format!(
             "无法写入应用目录：{e}",
@@ -382,7 +436,8 @@ pub fn install(release: Release, running: &Path) -> Result<(String, u64), String
 }
 
 fn active_version(root: &Path) -> Result<(PathBuf, Manifest), String> {
-    let store = root.join(STORE);
+    let layout = installed_layout(root).ok_or(tr("请从应用目录运行更新。"))?;
+    let store = root.join(layout.store);
     let rev = fs::read_to_string(store.join("active")).map_err(|e| e.to_string())?;
     if !valid_hash(&rev) {
         return Err(tr("无效的更新记录").into());
@@ -392,7 +447,11 @@ fn active_version(root: &Path) -> Result<(PathBuf, Manifest), String> {
     if bytes.len() > MANIFEST_LIMIT || hash(&bytes) != rev {
         return Err(tr("本地更新清单校验失败").into());
     }
-    Ok((path, parse(&bytes)?))
+    let manifest = parse(&bytes)?;
+    if manifest.product != layout.product {
+        return Err(tr("更新清单与此版本不兼容").into());
+    }
+    Ok((path, manifest))
 }
 
 pub fn launch_active() -> bool {
@@ -402,9 +461,12 @@ pub fn launch_active() -> bool {
     let Some(root) = exe.parent() else {
         return false;
     };
-    if root != install_root(root) || !root.join("PaperRipple.portable").is_file() {
+    if root != install_root(root) {
         return false;
     }
+    let Some(layout) = installed_layout(root) else {
+        return false;
+    };
     let Ok((path, m)) = active_version(root) else {
         return false;
     };
@@ -413,7 +475,7 @@ pub fn launch_active() -> bool {
     {
         return false;
     }
-    Command::new(path.join("PaperRipple.exe"))
+    Command::new(path.join(layout.executable))
         .args(std::env::args_os().skip(1))
         .spawn()
         .is_ok()

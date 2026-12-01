@@ -71,7 +71,7 @@ impl Reader {
                         div()
                             .text_size(px(25.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("PaperRipple"),
+                            .child(tr("页渡 · FolioFerry")),
                     ),
             )
             .child(

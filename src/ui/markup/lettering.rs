@@ -1,5 +1,6 @@
-use super::{TemplateData, Vertex, tools::normalize};
+use super::Vertex;
 use crate::i18n::tr;
+use gpui::{TextRun, WindowTextSystem, WrappedLine, black, font, px};
 use std::{path::PathBuf, sync::OnceLock};
 use ttf_parser::{Face, OutlineBuilder};
 
@@ -58,10 +59,46 @@ impl OutlineBuilder for Glyphs {
         self.push(first);
     }
 }
-pub(super) fn outline(text: &str) -> Result<TemplateData, String> {
+pub(super) const FONT: &str = "Microsoft YaHei";
+pub(super) const LINE_SPACING: f32 = 1.4;
+
+pub(super) fn layout(
+    text: &str,
+    size: f32,
+    width: f32,
+    shaper: &WindowTextSystem,
+) -> Result<Vec<WrappedLine>, String> {
     if text.is_empty() || text.chars().count() > 256 {
         return Err(tr("文本框请输入 1 到 256 个字符。").into());
     }
+    let run = TextRun {
+        len: text.len(),
+        font: font(FONT),
+        color: black(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    shaper
+        .shape_text(
+            text.to_owned().into(),
+            px(size),
+            &[run],
+            Some(px(width)),
+            None,
+        )
+        .map(|lines| lines.into_vec())
+        .map_err(|e| e.to_string())
+}
+
+pub(super) fn height(lines: &[WrappedLine], size: f32) -> f32 {
+    lines
+        .iter()
+        .map(|line| f32::from(line.size(px(size * LINE_SPACING)).height))
+        .sum()
+}
+
+pub(super) fn outline(lines: &[WrappedLine], size: f32) -> Result<Vec<Vec<Vertex>>, String> {
     static FONTS: OnceLock<Vec<Vec<u8>>> = OnceLock::new();
     let fonts = FONTS.get_or_init(|| {
         let folder =
@@ -82,31 +119,43 @@ pub(super) fn outline(text: &str) -> Result<TemplateData, String> {
         baseline: 0.,
         scale: 1.,
     };
-    for c in text.chars() {
-        if c == '\n' {
-            g.x = 0.;
-            g.baseline += 28.;
-            continue;
-        }
-        let Some((face, id)) = faces
+    let line_height = size * LINE_SPACING;
+    let mut y = 0.;
+    for line in lines {
+        let mut wraps = line
+            .wrap_boundaries()
             .iter()
-            .find_map(|face| face.glyph_index(c).map(|id| (face, id)))
-        else {
-            return Err(crate::tr_format!(
-                "系统字体缺少字符“{c}”的字形。",
-                "The system font has no glyph for “{c}”."
-            ));
-        };
-        g.scale = 20. / f32::from(face.units_per_em());
-        let advance =
-            f32::from(face.glyph_hor_advance(id).unwrap_or(face.units_per_em())) * g.scale;
-        if g.x + advance > 480. {
-            g.x = 0.;
-            g.baseline += 28.;
+            .map(|boundary| &line.runs()[boundary.run_ix].glyphs[boundary.glyph_ix])
+            .peekable();
+        let mut line_start_x = 0.;
+        g.baseline = y + (line_height + f32::from(line.ascent() - line.descent())) * 0.5;
+        for (ix, c) in line.text.char_indices() {
+            if wraps.peek().is_some_and(|glyph| glyph.index == ix) {
+                line_start_x = f32::from(wraps.next().unwrap().position.x);
+                g.baseline += line_height;
+            }
+            if c.is_whitespace() {
+                continue;
+            }
+            let missing = || {
+                crate::tr_format!(
+                    "系统字体缺少字符“{c}”的字形。",
+                    "The system font has no glyph for “{c}”."
+                )
+            };
+            let (face, id) = faces
+                .iter()
+                .find_map(|face| face.glyph_index(c).map(|id| (face, id)))
+                .ok_or_else(missing)?;
+            g.x = f32::from(line.unwrapped_layout.x_for_index(ix)) - line_start_x;
+            g.scale = size / f32::from(face.units_per_em());
+            face.outline_glyph(id, &mut g).ok_or_else(missing)?;
         }
-        face.outline_glyph(id, &mut g);
-        g.x += advance;
+        y += f32::from(line.size(px(line_height)).height);
     }
     g.paths.retain(|p| p.len() > 1);
-    normalize(g.paths).ok_or_else(|| tr("没有可显示的文字。").into())
+    if g.paths.is_empty() {
+        return Err(tr("没有可显示的文字。").into());
+    }
+    Ok(g.paths)
 }

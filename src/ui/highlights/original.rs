@@ -8,7 +8,10 @@ impl Reader {
             cx.notify();
             return;
         }
-        if self.saving_annotations() || !self.apply_note_draft(cx) || !self.has_edits_to_save() {
+        if self.saving_annotations()
+            || !self.apply_annotation_drafts(cx)
+            || !self.has_edits_to_save()
+        {
             return;
         }
         let Some(source) = self.path.clone() else {
@@ -18,8 +21,8 @@ impl Reader {
             PromptLevel::Warning,
             tr("保存到原文件？"),
             Some(&crate::tr_format!(
-                "将批注和表单修改写入 {}。",
-                "Write annotations and form changes to {}.",
+                "将当前修改写入 {}。",
+                "Write your changes to {}.",
                 source.display()
             )),
             &[
@@ -38,7 +41,7 @@ impl Reader {
                     return Ok(None);
                 }
                 let dir = tempfile::Builder::new()
-                    .prefix(".paperripple-save-")
+                    .prefix(".folioferry-save-")
                     .tempdir_in(source.parent().ok_or(tr("原文件路径无效"))?)
                     .map_err(|e| {
                         crate::tr_format!(

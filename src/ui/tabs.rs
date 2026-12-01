@@ -391,6 +391,9 @@ impl Workspace {
         self.standby
             .retain(|id| *id != reader.entity_id() && *id != active);
         self.standby.push(reader.entity_id());
+        reader.update(cx, |r, cx| {
+            r.commit_text_box(cx);
+        });
         Self::suspend(reader, window, cx);
         let mut budget = 64 * 1024 * 1024;
         for id in self.standby.iter().rev() {
@@ -440,19 +443,26 @@ impl Workspace {
             self.standby.retain(|id| *id != tab.reader.entity_id());
             Self::start_pending(tab, cx);
         }
-        let title = self
-            .tabs
-            .get(self.active)
-            .and_then(|tab| tab.path.file_name())
-            .map(|s| format!("{} · PaperRipple", s.to_string_lossy()))
-            .unwrap_or_else(|| "PaperRipple".into());
-        window.set_window_title(&title);
         self.current().update(cx, |r, cx| {
             r.refresh_shared_data(cx);
             r.restore_tab_focus(window, cx);
         });
+        self.update_window_title(window);
         self.open_next_background(cx);
         cx.notify();
+    }
+
+    fn update_window_title(&self, window: &mut Window) {
+        let brand = tr("页渡 · FolioFerry");
+        if let Some(name) = self
+            .tabs
+            .get(self.active)
+            .and_then(|tab| tab.path.file_name())
+        {
+            window.set_window_title(&format!("{} · {brand}", name.to_string_lossy()));
+        } else {
+            window.set_window_title(brand);
+        }
     }
 
     fn start_pending(tab: &mut DocumentTab, cx: &mut Context<Self>) {
@@ -581,6 +591,7 @@ impl Workspace {
                 }
             }
             TabRequest::PreferencesChanged => {
+                self.update_window_title(window);
                 let prefs = reader.read(cx).prefs.clone();
                 for other in
                     std::iter::once(&self.welcome).chain(self.tabs.iter().map(|t| &t.reader))

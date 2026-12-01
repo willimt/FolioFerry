@@ -284,7 +284,11 @@ impl Reader {
         let Some(store) = self.markup.recovery.clone() else {
             return;
         };
-        if !self.annotations.dirty() && self.recovery_note(cx).is_none() && !self.forms_dirty() {
+        if !self.annotations.dirty()
+            && !self.text_box_dirty()
+            && self.recovery_note(cx).is_none()
+            && !self.forms_dirty()
+        {
             if let Err(e) = self.clear_markup_draft() {
                 self.message = e;
                 cx.notify();
@@ -304,7 +308,7 @@ impl Reader {
                 let (forms, fields) = r.form_draft_snapshot();
                 Record {
                     version: 2,
-                    history: r.annotations.recovery_edits(),
+                    history: r.annotations.recovery_edits(r.recovery_text_box(cx)),
                     pending: r.recovery_note(cx),
                     forms,
                     fields,
@@ -359,6 +363,8 @@ mod tests {
             history: vec![Edit::Graphic(Graphic {
                 page: 2,
                 kind: Kind::Signature,
+                source_index: None,
+                text_layout: None,
                 color: [32, 40, 50],
                 weight: 1.5,
                 paths: vec![vec![[0.1, 0.2], [0.4, 0.5]]],
@@ -407,6 +413,8 @@ mod tests {
         let graphic = Graphic {
             page: 0,
             kind: Kind::Stamp,
+            source_index: None,
+            text_layout: None,
             color: [0; 3],
             weight: 1.,
             paths: vec![],

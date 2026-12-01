@@ -268,7 +268,7 @@ pub(super) fn section(colors: Colors, reader: &Reader, cx: &Context<Reader>) -> 
             let source = if *total == FALLBACK_BYTES {
                 tr("ECDICT 原仓库")
             } else {
-                tr("PaperRipple 仓库")
+                tr("页渡 · FolioFerry 仓库")
             };
             crate::tr_format!(
                 "正在从 {source} 下载（{:.2} / {:.2} MiB）",

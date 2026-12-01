@@ -27,7 +27,7 @@ impl Reader {
 
     fn document_action(
         &self,
-        (id, glyph, title, detail): (&'static str, &'static str, &'static str, &'static str),
+        (id, glyph, title): (&'static str, &'static str, &'static str),
         c: Colors,
         invoke: fn(&mut Self, &mut Window, &mut Context<Self>),
         cx: &Context<Self>,
@@ -53,7 +53,7 @@ impl Reader {
                     .child(glyph),
             )
             .child(div().flex_1().child(title))
-            .child(div().text_size(px(11.)).text_color(c.muted).child(detail))
+            .child(div().text_size(px(11.)).text_color(c.muted).child("›"))
             .on_click(cx.listener(move |r, _, w, cx| {
                 // Subpages replace the clicked row; keep a live keyboard target.
                 w.focus(&r.focus);
@@ -63,80 +63,31 @@ impl Reader {
 
     fn document_actions(
         &self,
-        mut body: Stateful<Div>,
+        body: Stateful<Div>,
         c: Colors,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        let action = |id, glyph, title, detail, invoke| {
-            self.document_action((id, glyph, title, detail), c, invoke, cx)
-        };
-        let divider = || div().flex_none().mx(px(7.)).my(px(3.)).h(px(1.)).bg(c.line);
-        body = body
-            .child(action(
-                "tool-properties",
-                "\u{e946}",
-                tr("文档属性"),
-                "›",
-                Self::show_properties,
-            ))
-            .child(action(
-                "tool-organize",
-                "\u{e8b7}",
-                tr("整理页面"),
-                "›",
-                Self::organize,
-            ))
-            .child(action(
-                "tool-form",
-                "\u{e70f}",
-                tr("填写本页表单"),
-                "›",
-                Self::forms,
-            ))
-            .child(divider())
-            .child(action(
-                "tool-ocr",
-                "\u{e8d2}",
-                tr("识别本页文字"),
-                "OCR",
-                Self::ocr_page,
-            ))
-            .child(action(
-                "tool-searchable",
-                "\u{e8a5}",
-                tr("导出可搜索 PDF…"),
-                "",
-                |r, w, cx| r.tool_save_picker(Save::Searchable, w, cx),
-            ))
-            .child(action(
-                "tool-image",
-                "\u{eb9f}",
-                tr("导出当前页图片…"),
-                "PNG",
-                Self::export_page_image,
-            ))
-            .child(action(
-                "tool-capture",
-                "\u{e722}",
-                tr("复制页面区域"),
-                "",
-                |r, w, cx| {
-                    r.close_doc_tools(w, cx);
-                    r.start_crop(w, cx);
-                },
-            ))
-            .child(divider())
-            .child(action(
-                "tool-print",
-                "\u{e749}",
-                tr("打印"),
-                "›",
-                |r, _, cx| {
-                    r.tools.panel = Panel::Print;
-                    cx.notify();
-                },
-            ));
-        body
+        body.child(self.document_action(
+            ("tool-properties", "\u{e946}", tr("文档属性")),
+            c,
+            Self::show_properties,
+            cx,
+        ))
+        .child(self.document_action(
+            ("tool-organize", "\u{e8b7}", tr("整理页面")),
+            c,
+            Self::organize,
+            cx,
+        ))
+        .child(self.document_action(
+            ("tool-print", "\u{e749}", tr("打印")),
+            c,
+            |r, _, cx| {
+                r.tools.panel = Panel::Print;
+                cx.notify();
+            },
+            cx,
+        ))
     }
 
     fn organize_page(
@@ -223,200 +174,13 @@ impl Reader {
             .child(button(
                 "save-organize",
                 tr("保存整理副本…"),
-                |r, w, cx| r.tool_save_picker(Save::Organize, w, cx),
+                Self::save_organized_copy,
             ))
             .child(button(
                 "split-per-page",
                 tr("逐页拆分到目录…"),
                 Self::split_pages,
             ));
-        body
-    }
-
-    fn form_page(
-        &self,
-        mut body: Stateful<Div>,
-        c: Colors,
-        window: &Window,
-        cx: &Context<Self>,
-    ) -> Stateful<Div> {
-        let button = |id, label, f| self.document_button(id, label, c, f, cx);
-        body = body.child(crate::tr_format!(
-            "第 {} 页表单",
-            "Page {} fields",
-            self.tools.field_page + 1
-        ));
-        for (idx, row) in self.tools.fields.iter().enumerate() {
-            let f = &row.field;
-            if self.tools.active_field.is_some_and(|(i, _)| i != f.index) {
-                continue;
-            }
-            let name = if f.caption.is_empty() {
-                crate::tr_format!("字段 {}", "Field {}", idx + 1)
-            } else {
-                f.caption.clone()
-            };
-            if matches!(f.kind, 2 | 3) {
-                let selected = !row.input.read(cx).value().is_empty();
-                let radio = f.kind == 3;
-                let glyph = match (radio, selected) {
-                    (true, true) => "\u{eccb}",
-                    (true, false) => "\u{ecca}",
-                    (false, true) => "\u{e73d}",
-                    (false, false) => "\u{e739}",
-                };
-                body = body.child(
-                    div()
-                        .id(("form-toggle", idx))
-                        .h(px(26.))
-                        .flex_none()
-                        .px_1()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .rounded_sm()
-                        .child(
-                            div()
-                                .font_family("Segoe MDL2 Assets")
-                                .text_size(px(15.))
-                                .text_color(if selected { c.accent } else { c.muted })
-                                .child(glyph),
-                        )
-                        .child(name)
-                        .when(f.readonly, |d| {
-                            d.opacity(0.65)
-                                .child(div().text_xs().text_color(c.muted).child(tr("只读")))
-                        })
-                        .when(!f.readonly, |d| {
-                            d.tab_index(0)
-                                .cursor_pointer()
-                                .hover(move |s| s.bg(c.canvas))
-                                .focus(move |s| s.bg(c.canvas))
-                                .on_click(cx.listener(move |r, _, _, cx| {
-                                    let value = if radio || !selected { "✓" } else { "" };
-                                    r.edit_field(idx, FieldValue::Text(value.into()), cx);
-                                }))
-                        }),
-                );
-                continue;
-            }
-            body = body.child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .text_xs()
-                    .text_color(c.muted)
-                    .child(name)
-                    .when(f.readonly, |d| d.child(tr("只读"))),
-            );
-            if f.readonly {
-                body = body.child(row.input.read(cx).value().to_owned());
-                continue;
-            }
-            if matches!(f.kind, 4 | 5) {
-                let mut opts = div().flex().flex_wrap().gap_1();
-                let selected_choice = self.tools.edits.selected_choice(self.tools.field_page, f);
-                for (j, choice) in f.choices.iter().cloned().enumerate() {
-                    let selected = selected_choice == Some(j);
-                    let label = if choice.is_empty() {
-                        tr("空值").to_owned()
-                    } else {
-                        choice.clone()
-                    };
-                    opts = opts.child(
-                        div()
-                            .id(("form-option", (idx as u64) << 32 | j as u64))
-                            .tab_index(0)
-                            .px_2()
-                            .py_1()
-                            .rounded_sm()
-                            .border_1()
-                            .border_color(if selected { c.accent } else { c.line })
-                            .when(selected, |d| {
-                                d.text_color(c.accent).bg(c.selection_background(0.10))
-                            })
-                            .hover(move |d| d.bg(c.canvas))
-                            .focus(move |d| d.border_color(c.accent))
-                            .cursor_pointer()
-                            .child(label)
-                            .on_click(cx.listener(move |r, _, _, cx| {
-                                r.edit_field(
-                                    idx,
-                                    FieldValue::Choice {
-                                        index: j,
-                                        label: choice.clone(),
-                                    },
-                                    cx,
-                                );
-                            })),
-                    );
-                }
-                body = body.child(opts);
-            } else {
-                body = body.child(
-                    div()
-                        .flex_none()
-                        .h(px(if f.multiline { 50. } else { 36. }))
-                        .rounded_sm()
-                        .bg(c.panel)
-                        .border_1()
-                        .border_color(if row.input.focus_handle(cx).is_focused(window) {
-                            c.accent
-                        } else {
-                            c.line
-                        })
-                        .p_1()
-                        .child(row.input.clone()),
-                );
-            }
-        }
-        if !self.tools.fields.is_empty() {
-            body = body
-                .child(button(
-                    "save-form",
-                    tr("保存填写副本…"),
-                    |r, w, cx| {
-                        r.save_annotations(w, cx);
-                    },
-                ))
-                .child(button(
-                    "discard-form",
-                    if self.tools.active_field.is_some() {
-                        tr("还原此字段")
-                    } else {
-                        tr("还原本页字段")
-                    },
-                    |r, w, cx| {
-                        if r.saving_annotations() {
-                            return;
-                        }
-                        let page = r.tools.field_page;
-                        let field = r.tools.active_field.map(|(i, _)| i);
-                        for row in &r.tools.fields {
-                            if field.is_none_or(|id| id == row.field.index) {
-                                r.tools
-                                    .edits
-                                    .logical
-                                    .remove(&FieldKey::new(page, &row.field));
-                            }
-                        }
-                        r.tools.fields.clear();
-                        cx.emit(TabRequest::AnnotationsChanged(r.annotations_dirty()));
-                        r.queue_draft(cx);
-                        r.show_form_fields(page, field, w, cx);
-                    },
-                ));
-        }
-        if self.tools.active_field.is_some() {
-            body = body.child(button(
-                "all-form-fields",
-                tr("查看本页所有字段"),
-                |r, _, cx| {
-                    r.tools.active_field = None;
-                    cx.notify();
-                },
-            ));
-        }
         body
     }
 
@@ -541,20 +305,6 @@ impl Reader {
                 Panel::Organize => {
                     body = self.organize_page(body, c, cx);
                 }
-                Panel::Ocr => {
-                    body = body.child(div().text_sm().child(self.tools.text.clone()));
-                    if !self.tools.text.is_empty() {
-                        body =
-                            body.child(button("copy-ocr", tr("复制识别文字"), |r, _, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(
-                                    r.tools.text.clone(),
-                                ));
-                            }));
-                    }
-                }
-                Panel::Forms => {
-                    body = self.form_page(body, c, window, cx);
-                }
             }
         }
         let status = if self.tools.busy {
@@ -565,10 +315,8 @@ impl Reader {
         let title = match self.tools.panel {
             Panel::Actions => tr("文档工具"),
             Panel::Organize => tr("整理页面"),
-            Panel::Forms => tr("填写表单"),
             Panel::Properties => tr("文档属性"),
             Panel::Print => tr("打印"),
-            Panel::Ocr => tr("文字识别"),
         };
         Some(
             c.popup()

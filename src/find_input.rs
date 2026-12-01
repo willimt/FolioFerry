@@ -83,6 +83,18 @@ impl FindInput {
         input
     }
 
+    pub(crate) fn page_text(
+        text: String,
+        click: Option<Point<Pixels>>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut input = Self::multiline(text, "输入文本…", cx);
+        let layout = input.multiline.as_mut().unwrap();
+        layout.scale_line_height = true;
+        layout.initial_click = click;
+        input
+    }
+
     pub fn value(&self) -> &str {
         &self.text
     }
@@ -270,8 +282,8 @@ impl FindInput {
                 let layout = self.multiline.as_ref().unwrap();
                 let mut pos = layout.position(self.caret);
                 match key.key.as_str() {
-                    "up" => pos.y -= multiline::line_height(),
-                    "down" => pos.y += multiline::line_height(),
+                    "up" => pos.y -= layout.line_height,
+                    "down" => pos.y += layout.line_height,
                     "home" => pos.x = layout.origin.x,
                     _ => pos.x = layout.origin.x + layout.width,
                 }
@@ -390,7 +402,7 @@ impl EntityInputHandler for FindInput {
             };
             return Some(Bounds::from_corners(
                 a,
-                point(end, a.y + multiline::line_height()),
+                point(end, a.y + layout.line_height),
             ));
         }
         let line = self.line.as_ref()?;
@@ -435,8 +447,14 @@ impl Render for FindInput {
             .on_key_down(cx.listener(Self::key))
             .when(self.multiline.is_some(), |d| {
                 d.on_scroll_wheel(cx.listener(|s, e: &ScrollWheelEvent, _, cx| {
+                    if e.modifiers.control {
+                        return;
+                    }
                     if let Some(layout) = &mut s.multiline {
-                        layout.pan(e.delta.pixel_delta(multiline::line_height()).y);
+                        let scrolled = layout.pan(e.delta.pixel_delta(layout.line_height).y);
+                        if layout.scale_line_height && !scrolled {
+                            return;
+                        }
                         cx.stop_propagation();
                         cx.notify();
                     }

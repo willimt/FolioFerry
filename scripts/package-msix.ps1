@@ -4,7 +4,7 @@ param(
     [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$Publisher,
     [Parameter(Mandatory)][uri]$UpdateBaseUri,
     [ValidatePattern('^[0-9A-Fa-f]{40}$')][string]$CertificateThumbprint,
-    [string]$InputDirectory = (Join-Path $PSScriptRoot '..\dist\PaperRipple'),
+    [string]$InputDirectory = (Join-Path $PSScriptRoot '..\dist\FolioFerry'),
     [string]$OutputDirectory = (Join-Path $PSScriptRoot '..\dist\msix')
 )
 
@@ -18,7 +18,7 @@ if (!$UpdateBaseUri.IsAbsoluteUri -or $UpdateBaseUri.Scheme -ne 'https' -or $Upd
 $baseUri = [uri]($UpdateBaseUri.AbsoluteUri.TrimEnd('/') + '/')
 $root = (Get-Item -LiteralPath (Join-Path $PSScriptRoot '..')).FullName
 $payload = (Get-Item -LiteralPath $InputDirectory).FullName.TrimEnd('\')
-foreach ($file in 'PaperRipple.exe','pdfium.dll') {
+foreach ($file in 'FolioFerry.exe','pdfium.dll') {
     if (!(Test-Path -LiteralPath (Join-Path $payload $file) -PathType Leaf)) {
         throw "Missing $file in $payload. Build the Windows distribution first."
     }
@@ -32,8 +32,8 @@ $sdk = Get-ChildItem -LiteralPath (Join-Path $sdkRoot 'bin') -Directory |
     Where-Object { $_.Name -match '^\d+\.\d+\.\d+\.\d+$' -and (Test-Path -LiteralPath (Join-Path $_.FullName 'x64\makeappx.exe')) } |
     Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1
 if (!$sdk) { throw 'The Windows 10/11 SDK with x64 MakeAppx.exe is required.' }
-$packageName = "PaperRipple-$Version-x64.msix"
-$feedName = 'PaperRipple.appinstaller'
+$packageName = "FolioFerry-$Version-x64.msix"
+$feedName = 'FolioFerry.appinstaller'
 $scratch = [IO.Directory]::CreateDirectory((Join-Path $root '.build\msix')).FullName
 $stage = [IO.Directory]::CreateDirectory((Join-Path $scratch ([guid]::NewGuid().ToString('N')))).FullName
 try {
@@ -51,7 +51,7 @@ try {
     foreach ($logo in Get-ChildItem -LiteralPath (Join-Path $resources 'PackageAssets') -File) {
         $mapping.Add(('"{0}" "PackageAssets\{1}"' -f $logo.FullName,$logo.Name))
     }
-    $files = @(Get-ChildItem -LiteralPath $payload -File | Where-Object Name -In 'PaperRipple.exe','pdfium.dll','vcruntime140.dll')
+    $files = @(Get-ChildItem -LiteralPath $payload -File | Where-Object Name -In 'FolioFerry.exe','pdfium.dll','vcruntime140.dll')
     $licenses = Join-Path $payload 'licenses'
     if (Test-Path -LiteralPath $licenses -PathType Container) { $files += @(Get-ChildItem -LiteralPath $licenses -Recurse -File) }
     foreach ($item in $files | Sort-Object FullName) {
@@ -91,6 +91,10 @@ try {
     [void][IO.Directory]::CreateDirectory($out)
     [IO.File]::Copy($packagePath,(Join-Path $out $packageName),$true)
     [IO.File]::Copy($feedPath,(Join-Path $out $feedName),$true)
+    # Windows may still poll the URL recorded by an earlier installation.
+    $legacyFeedName = 'PaperRipple.appinstaller'
+    $feed.AppInstaller.SetAttribute('Uri', [uri]::new($baseUri,$legacyFeedName).AbsoluteUri)
+    $feed.Save((Join-Path $out $legacyFeedName))
     Write-Output "Created $packageName and $feedName in $out."
     if (!$CertificateThumbprint) {
         Write-Output 'Unsigned package for inspection. Sign with a trusted publisher certificate before installing or serving this feed.'

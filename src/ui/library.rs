@@ -270,7 +270,7 @@ impl Reader {
             return;
         };
         let doc = self.document_id;
-        let answer = self.worker.render(doc, i, view, false);
+        let answer = self.worker.render_thumbnail(doc, i, view);
         self.library.request = Some((
             i,
             cx.spawn(async move |reader, cx| {
@@ -278,7 +278,7 @@ impl Reader {
                     .await
                     .ok()
                     .and_then(Result::ok)
-                    .and_then(|p| Raster::new(p).ok());
+                    .and_then(|p| Raster::new(p, Vec::new()).ok());
                 let _ = reader.update(cx, |r, cx| {
                     if r.document_id != doc {
                         return;

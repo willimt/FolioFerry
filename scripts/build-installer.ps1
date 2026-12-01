@@ -1,16 +1,16 @@
 [CmdletBinding()]
 param(
-    [string]$InputDirectory = (Join-Path $PSScriptRoot '../dist/PaperRipple'),
+    [string]$InputDirectory = (Join-Path $PSScriptRoot '../dist/FolioFerry'),
     [string]$OutputDirectory,
     [string]$Compiler
 )
 
 $ErrorActionPreference = 'Stop'
 $payload = (Get-Item -LiteralPath $InputDirectory).FullName.TrimEnd('\')
-$exe = Get-Item -LiteralPath (Join-Path $payload 'PaperRipple.exe')
+$exe = Get-Item -LiteralPath (Join-Path $payload 'FolioFerry.exe')
 $version = $exe.VersionInfo.ProductVersion
 if ($version -notmatch '^\d+\.\d+\.\d+$') {
-    throw "Expected a release version in PaperRipple.exe. Found '$version'."
+    throw "Expected a release version in FolioFerry.exe. Found '$version'."
 }
 if (!$OutputDirectory) { $OutputDirectory = Split-Path $payload -Parent }
 $out = [IO.Path]::GetFullPath($OutputDirectory).TrimEnd('\')
@@ -32,4 +32,4 @@ $scriptPath = Join-Path $PSScriptRoot '../packaging/windows/setup.iss'
 $null = New-Item -ItemType Directory -Path $out -Force
 & $compilerPath '/Qp' "/DPayloadDir=$payload" "/DAppVersion=$version" "/O$out" $scriptPath
 if ($LASTEXITCODE -ne 0) { throw "Inno Setup compiler failed ($LASTEXITCODE)." }
-Write-Output (Join-Path $out "PaperRipple-$version-windows-x64-setup.exe")
+Write-Output (Join-Path $out "FolioFerry-$version-windows-x64-setup.exe")

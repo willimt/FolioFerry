@@ -35,34 +35,34 @@ pub(crate) fn register() -> Result<(), String> {
     let dir = exe.parent().ok_or(tr("无法定位程序目录"))?;
     let root = crate::update::install_root(dir);
     let launcher = if root != dir {
-        root.join("PaperRipple.exe")
+        crate::update::launcher_at(root).ok_or(tr("无法定位程序目录"))?
     } else {
         exe
     };
     let icon = format!("\"{}\",0", launcher.display());
     let command = format!("\"{}\" \"%1\"", launcher.display());
-    let caps = r"Software\PaperRipple\Capabilities";
+    let caps = r"Software\FolioFerry\Capabilities";
     for (key, name, value) in [
-        (r"Software\Classes\PaperRipple.PDF", "", tr("PDF 文档")),
+        (r"Software\Classes\FolioFerry.PDF", "", tr("PDF 文档")),
         (
-            r"Software\Classes\PaperRipple.PDF\DefaultIcon",
+            r"Software\Classes\FolioFerry.PDF\DefaultIcon",
             "",
             icon.as_str(),
         ),
         (
-            r"Software\Classes\PaperRipple.PDF\shell\open\command",
+            r"Software\Classes\FolioFerry.PDF\shell\open\command",
             "",
             command.as_str(),
         ),
-        (caps, "ApplicationName", "PaperRipple"),
-        (caps, "ApplicationDescription", tr("PaperRipple PDF 阅读器")),
+        (caps, "ApplicationName", tr("页渡 · FolioFerry")),
+        (caps, "ApplicationDescription", tr("页渡 · FolioFerry PDF 阅读器")),
         (caps, "ApplicationIcon", icon.as_str()),
         (
-            r"Software\PaperRipple\Capabilities\FileAssociations",
+            r"Software\FolioFerry\Capabilities\FileAssociations",
             ".pdf",
-            "PaperRipple.PDF",
+            "FolioFerry.PDF",
         ),
-        (r"Software\RegisteredApplications", "PaperRipple", caps),
+        (r"Software\RegisteredApplications", "FolioFerry", caps),
     ] {
         set(key, name, value).map_err(|e| e.to_string())?;
     }

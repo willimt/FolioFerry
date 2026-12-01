@@ -22,7 +22,7 @@ pub(super) fn english(source: &str) -> Option<&'static str> {
         "最近打开" => "Recent documents",
         "页面像素数据不完整。" => "The page image is incomplete.",
         "PDF 工作线程已停止，请重新启动阅读器。" => {
-            "The PDF worker stopped. Restart PaperRipple to continue."
+            "The PDF worker stopped. Restart FolioFerry to continue."
         }
         "PDF 中没有可显示的页面。" => "This PDF has no pages to display.",
         "文件选择窗口已断开。" => "The file picker closed unexpectedly.",
@@ -71,13 +71,9 @@ pub(super) fn english(source: &str) -> Option<&'static str> {
         "保存到原文件…" => "Save to original file…",
         "打印…" => "Print…",
         "文档" => "Document",
-        "页面与表单工具" => "Page and form tools",
         "文档属性" => "Document properties",
-        "导出页面图片…" => "Export page as image…",
-        "复制区域截图" => "Copy a snapshot",
         "阅读" => "Reading",
         "查询选中单词" => "Look up selected word",
-        "文字识别 OCR" => "Recognize text (OCR)",
         "关闭（Esc）" => "Close (Esc)",
         "没有匹配的命令" => "No matching commands",
         "位置" => "Location",

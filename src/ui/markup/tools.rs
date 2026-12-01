@@ -141,7 +141,6 @@ impl Reader {
         self.markup.template = Some(Template {
             data,
             picture: None,
-            caption: None,
         });
         self.select_draw(Kind::Signature, w, cx);
     }
@@ -171,7 +170,6 @@ impl Reader {
                 self.markup.template = Some(Template {
                     data,
                     picture: None,
-                    caption: None,
                 });
                 self.select_draw(Kind::Signature, w, cx);
             }
@@ -216,7 +214,6 @@ impl Reader {
                     r.markup.template = Some(Template {
                         data,
                         picture: Some(pic),
-                        caption: None,
                     });
                     r.select_draw(Kind::Stamp, w, cx);
                 }
@@ -227,31 +224,6 @@ impl Reader {
             });
         })
         .detach();
-    }
-    pub(super) fn prepare_text(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let text = self
-            .markup
-            .text_input
-            .as_ref()
-            .unwrap()
-            .read(cx)
-            .value()
-            .trim()
-            .to_owned();
-        match lettering::outline(&text) {
-            Ok(data) => {
-                self.markup.template = Some(Template {
-                    data,
-                    picture: None,
-                    caption: Some(text),
-                });
-                self.select_draw(Kind::Text, w, cx)
-            }
-            Err(e) => {
-                self.message = e;
-                cx.notify()
-            }
-        }
     }
 }
 impl Reader {
@@ -333,6 +305,16 @@ impl Reader {
             }
         };
         for entry in &self.markup.original_rows {
+            if self
+                .annotations
+                .text_box(TextBoxId::Embedded {
+                    page: entry.page,
+                    index: entry.index,
+                })
+                .is_some()
+            {
+                continue;
+            }
             add(
                 entry.page,
                 entry.label,

@@ -39,7 +39,8 @@ pub fn connect(
     let mut session = 0;
     unsafe { ProcessIdToSessionId(std::process::id(), &mut session)? };
     let mut profile = DefaultHasher::new();
-    std::env::var_os("PAPERRIPPLE_DATA_DIR").hash(&mut profile);
+    crate::preferences::data_dir_override().hash(&mut profile);
+    // Keep one reader per profile even while an older release is still running.
     let name = format!(
         r"\\.\pipe\PaperRipple.tabs.v1.{session}.{user}.{:x}",
         profile.finish()
@@ -205,7 +206,7 @@ mod tests {
 
     #[test]
     fn warm_open_forwards_without_checking_the_update() {
-        let name = format!(r"\\.\pipe\PaperRipple.forward-test.{}", std::process::id());
+        let name = format!(r"\\.\pipe\FolioFerry.forward-test.{}", std::process::id());
         assert!(connect_at(&name, &[], || true).unwrap().is_none());
         let receiver = connect_at(&name, &[], || false).unwrap().unwrap();
         let document = std::path::absolute("second document.pdf").unwrap();

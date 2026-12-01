@@ -9,6 +9,7 @@ use gpui::{prelude::*, *};
 use std::{
     cell::Cell,
     collections::{HashMap, HashSet, VecDeque},
+    mem::{size_of, size_of_val},
     ops::Range,
     path::PathBuf,
     rc::Rc,
@@ -16,7 +17,6 @@ use std::{
     time::Duration,
 };
 
-mod capture;
 mod commands;
 mod doc_tools;
 mod header;
@@ -105,6 +105,8 @@ struct Raster {
     enhanced_text: bool,
     links: Rc<[PageLink]>,
     notes: Vec<crate::pdf::notes::EmbeddedNote>,
+    text_boxes: Vec<crate::pdf::graphics::Graphic>,
+    hidden_text_boxes: Vec<usize>,
     bytes: usize,
 }
 
@@ -146,15 +148,30 @@ impl Raster {
             .ok_or_else(|| tr("页面像素数据不完整。").to_string())?;
         Ok(Arc::new(RenderImage::new([image::Frame::new(buffer)])))
     }
-    fn new(page: Page) -> Result<Self, String> {
+    fn new(page: Page, hidden_text_boxes: Vec<usize>) -> Result<Self, String> {
         let bitmap = page.bitmap;
-        let bytes = bitmap.bgra.len();
+        let bytes = bitmap.bgra.len()
+            + bitmap
+                .text_boxes
+                .iter()
+                .map(|g| {
+                    size_of_val(g)
+                        + g.caption.as_ref().map_or(0, String::capacity)
+                        + g.paths.capacity() * size_of::<Vec<crate::pdf::graphics::Vertex>>()
+                        + g.paths
+                            .iter()
+                            .map(|path| path.capacity() * size_of::<crate::pdf::graphics::Vertex>())
+                            .sum::<usize>()
+                })
+                .sum::<usize>();
         Ok(Self {
             label: bitmap.label,
             image: Self::make_image(bitmap.width, bitmap.height, bitmap.bgra)?,
             enhanced_text: page.enhanced_text,
             links: bitmap.links.into(),
             notes: bitmap.notes,
+            text_boxes: bitmap.text_boxes,
+            hidden_text_boxes,
             bytes,
         })
     }
@@ -169,7 +186,6 @@ struct Definition {
 }
 
 pub(crate) struct Reader {
-    crop: capture::Crop,
     properties: crate::pdf::properties::Properties,
     unlock: Option<unlock::Prompt>,
     pub(crate) prefs: Preferences,
@@ -205,7 +221,7 @@ pub(crate) struct Reader {
     page_interaction_task: Option<Task<()>>,
     cache: HashMap<usize, Raster>,
     tiles: tiles::TileCache,
-    failed: HashSet<usize>,
+    failed: HashMap<usize, Vec<usize>>,
     pub(crate) session: crate::session::Session,
     pending_position: Option<ReadingPosition>,
     last_position: Option<ReadingPosition>,
@@ -282,7 +298,7 @@ impl Reader {
             });
             let icon = Arc::new(Image::from_bytes(
                 ImageFormat::Png,
-                include_bytes!("../assets/icons/PaperRipple.png").to_vec(),
+                include_bytes!("../assets/icons/FolioFerry.png").to_vec(),
             ));
             (prefs, session, icon)
         };
@@ -306,7 +322,6 @@ impl Reader {
         .detach();
         Self {
             workspace,
-            crop: Default::default(),
             unlock: None,
             properties: Default::default(),
             document_tab: defaults.is_some(),
@@ -350,7 +365,7 @@ impl Reader {
             page_interaction_task: None,
             cache: HashMap::new(),
             tiles: Default::default(),
-            failed: HashSet::new(),
+            failed: HashMap::new(),
             definition: None,
             selection: Default::default(),
             annotations: Default::default(),
@@ -817,7 +832,11 @@ impl Reader {
             cx.drop_image(raster.image.clone(), Some(window));
             false
         });
-        self.failed.retain(|i| nearby.contains(i));
+        if !self.failed.is_empty() {
+            let mut failed = std::mem::take(&mut self.failed);
+            failed.retain(|i, hidden| nearby.contains(i) && self.hidden_text_boxes(*i) == *hidden);
+            self.failed = failed;
+        }
         if let Some((i, _)) = &self.render_task {
             if nearby.contains(i) {
                 return;
@@ -828,28 +847,30 @@ impl Reader {
         // Keep the actual viewport resident. Preload one neighboring page in
         // either direction only while the extra textures fit the cache budget.
         let cached_bytes = self.cache.values().map(|r| r.bytes).sum::<usize>();
-        let next = visible.clone().chain(nearby).find(|i| {
-            if self
-                .cache
-                .get(i)
-                .is_some_and(|raster| is_current(*i, raster))
-                || self.failed.contains(i)
-            {
-                return false;
-            }
-            if visible.contains(i) {
-                return true;
-            }
-            let (w, h) = view.raster_size(sizes[*i]);
-            let bytes = w as usize * h as usize * 4;
-            cached_bytes.saturating_add(bytes) <= 64 * 1024 * 1024
-        });
-        let Some(index) = next else {
+        let next = visible
+            .clone()
+            .chain(nearby.filter(|i| !visible.contains(i)))
+            .find_map(|i| {
+                let hidden = self.hidden_text_boxes(i);
+                if self.cache.get(&i).is_some_and(|raster| {
+                    is_current(i, raster) && raster.hidden_text_boxes == hidden
+                }) || self.failed.contains_key(&i)
+                {
+                    return None;
+                }
+                if visible.contains(&i) {
+                    return Some((i, hidden));
+                }
+                let (w, h) = view.raster_size(sizes[i]);
+                let bytes = w as usize * h as usize * 4;
+                (cached_bytes.saturating_add(bytes) <= 64 * 1024 * 1024).then_some((i, hidden))
+            });
+        let Some((index, hidden)) = next else {
             return;
         };
-        let result = self
-            .worker
-            .render(self.document_id, index, view, enhance_text);
+        let result =
+            self.worker
+                .render(self.document_id, index, view, enhance_text, hidden.clone());
         let generation = self.generation;
         let task = cx.spawn(async move |this, cx| {
             let page = result
@@ -860,16 +881,27 @@ impl Reader {
                     return;
                 }
                 r.render_task = None;
+                if r.hidden_text_boxes(index) != hidden {
+                    cx.notify();
+                    return;
+                }
                 let first_preview = r.cache.is_empty() && r.failed.is_empty();
-                match page.and_then(Raster::new) {
+                match page.and_then(|page| Raster::new(page, hidden.clone())) {
                     Ok(raster) => {
+                        r.failed.remove(&index);
+                        if r.cache
+                            .get(&index)
+                            .is_some_and(|old| old.hidden_text_boxes != raster.hidden_text_boxes)
+                        {
+                            r.tiles.invalidate_page(index, cx);
+                        }
                         if let Some(old) = r.cache.insert(index, raster) {
                             cx.drop_image(old.image, None);
                         }
                     }
                     Err(e) => {
                         r.message = e;
-                        r.failed.insert(index);
+                        r.failed.insert(index, hidden);
                     }
                 }
                 if first_preview {
@@ -970,7 +1002,6 @@ impl Reader {
 
     fn cancel_page_interaction(&mut self) {
         self.sidebar_drag = None;
-        self.crop = Default::default();
         self.selection.end_gesture();
         self.interaction_generation += 1;
         self.page_interaction_task = None;
@@ -978,6 +1009,9 @@ impl Reader {
     }
 
     fn open_settings(&mut self, section: Option<usize>, cx: &mut Context<Self>) {
+        if !self.commit_text_box(cx) {
+            return;
+        }
         self.recent_open = false;
         self.dismiss_doc_tools();
         self.markup.close_panel();
@@ -1003,13 +1037,6 @@ impl Reader {
             return;
         }
         if self.recent_open && self.recent_key(event, window, cx) {
-            return;
-        }
-        if self.crop.active && event.keystroke.key == "escape" {
-            self.crop = Default::default();
-            self.message.clear();
-            cx.stop_propagation();
-            cx.notify();
             return;
         }
         if self.palette.open && self.palette_key(event, window, cx) {
@@ -1316,22 +1343,16 @@ impl Reader {
             if let Some(raster) = self.cache.get(&index) {
                 let page = sheet
                     .id(("page-sheet", index))
-                    .cursor(
-                        if self.notes.placing || self.crop.active || self.markup_hint().is_some() {
-                            CursorStyle::Crosshair
-                        } else {
-                            CursorStyle::IBeam
-                        },
-                    )
+                    .cursor(if self.notes.placing || self.markup_hint().is_some() {
+                        CursorStyle::Crosshair
+                    } else {
+                        CursorStyle::IBeam
+                    })
                     .child(raster_layer(
                         raster.image.clone(),
                         size(slot.width, slot.height),
                     ))
                     .when_some(self.tiles.layer(index), |page, detail| page.child(detail))
-                    .when_some(
-                        self.crop.outline(index, slot.width, slot.height, c),
-                        |page, rect| page.child(rect),
-                    )
                     .when(self.annotations.page_has_marks(index), |page| {
                         page.child(self.annotation_layer(index, cx))
                     })
@@ -1342,7 +1363,6 @@ impl Reader {
                     .when(
                         !raster.links.is_empty()
                             && !self.notes.placing
-                            && !self.crop.active
                             && self.markup_hint().is_none(),
                         |page| page.child(links::cursor_layer(raster.links.clone())),
                     )
@@ -1350,9 +1370,9 @@ impl Reader {
                         page.child(self.selection_layer(index, cx))
                     });
                 let page = self.add_note_markers(page, index, raster, cx);
-                extent = extent.child(self.markup_sheet(page, index, cx));
+                extent = extent.child(self.markup_sheet(page, index, c, cx));
             } else {
-                let label = if self.failed.contains(&index) {
+                let label = if self.failed.contains_key(&index) {
                     tr("页面无法显示")
                 } else {
                     tr("正在载入")

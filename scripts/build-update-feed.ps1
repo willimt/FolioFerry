@@ -11,22 +11,23 @@ if (!$Version) {
 }
 if ($Version -notmatch '^\d+\.\d+\.\d+(-[0-9a-zA-Z.-]+)?$') {throw 'Provide a valid release version.'}
 if (!$PortableDirectory) {
-    $PortableDirectory = Join-Path $PSScriptRoot "../dist/$Version/PaperRipple"
+    $PortableDirectory = Join-Path $PSScriptRoot "../dist/$Version/FolioFerry"
     if (!(Test-Path -LiteralPath $PortableDirectory)) {
-        $PortableDirectory = Join-Path $PSScriptRoot '../dist/PaperRipple'
+        $PortableDirectory = Join-Path $PSScriptRoot '../dist/FolioFerry'
     }
 }
 $source=(Resolve-Path -LiteralPath $PortableDirectory).Path
-$binaryVersion=(Get-Item -LiteralPath (Join-Path $source 'PaperRipple.exe')).VersionInfo.ProductVersion
-if ($binaryVersion -cne $Version) {throw "Expected release $Version but $source/PaperRipple.exe is $binaryVersion. Build the matching portable package first."}
+$binaryVersion=(Get-Item -LiteralPath (Join-Path $source 'FolioFerry.exe')).VersionInfo.ProductVersion
+if ($binaryVersion -cne $Version) {throw "Expected release $Version but $source/FolioFerry.exe is $binaryVersion. Build the matching portable package first."}
 $out=[IO.Path]::GetFullPath($OutputDirectory)
 $blocks=Join-Path $out 'blocks'
 [void][IO.Directory]::CreateDirectory($blocks)
 # Git on Windows must preserve the exact bytes addressed by each block hash.
 [IO.File]::WriteAllText((Join-Path $out '.gitattributes'),"blocks/* -text`n",[Text.UTF8Encoding]::new($false))
-$files=@('PaperRipple.exe','pdfium.dll','vcruntime140.dll','PaperRipple.portable' | ForEach-Object {Get-Item -LiteralPath (Join-Path $source $_)})
+$files=@('FolioFerry.exe','pdfium.dll','vcruntime140.dll','FolioFerry.portable' | ForEach-Object {Get-Item -LiteralPath (Join-Path $source $_)})
 $files+=@(Get-ChildItem -LiteralPath (Join-Path $source 'licenses') -File -Recurse | Sort-Object FullName)
 $size=262144
+
 function Write-Block([string]$Path,[byte[]]$Bytes,[string]$Hash) {
     if (Test-Path -LiteralPath $Path) {
         $stream=[IO.File]::OpenRead($Path)
@@ -48,24 +49,47 @@ function Write-Block([string]$Path,[byte[]]$Bytes,[string]$Hash) {
         [IO.File]::Move($temporary,$Path)
     } finally { if (Test-Path -LiteralPath $temporary) {Remove-Item -LiteralPath $temporary} }
 }
-$records=foreach($file in $files){
-    $chunks=[Collections.Generic.List[string]]::new()
-    $stream=[IO.File]::OpenRead($file.FullName)
-    $reader=[IO.BinaryReader]::new($stream)
-    try {
-        while($stream.Position -lt $stream.Length){
-            $bytes=$reader.ReadBytes($size)
-            $sha=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
-            Write-Block (Join-Path $blocks "$sha.gz") $bytes $sha
-            $chunks.Add($sha)
-        }
-    }finally{$reader.Dispose();$stream.Dispose()}
-    [ordered]@{path=[IO.Path]::GetRelativePath($source,$file.FullName).Replace('\','/');size=$file.Length;sha256=(Get-FileHash -LiteralPath $file.FullName).Hash.ToLowerInvariant();blocks=$chunks.ToArray()}
-}
-$manifest=[ordered]@{format=2;product='PaperRipple';target='windows-x64';version=$Version;block_size=$size;files=@($records)}
-$temp=Join-Path $out ([guid]::NewGuid().ToString()+'.tmp')
+$sha256=[Security.Cryptography.SHA256]::Create()
 try {
-    [IO.File]::WriteAllText($temp,($manifest|ConvertTo-Json -Depth 5 -Compress),[Text.UTF8Encoding]::new($false))
-    [IO.File]::Move($temp,(Join-Path $out 'manifest.json'),$true)
-}finally{if (Test-Path -LiteralPath $temp) {Remove-Item -LiteralPath $temp}}
+    $records=foreach($file in $files){
+        $chunks=[Collections.Generic.List[string]]::new()
+        $stream=[IO.File]::OpenRead($file.FullName)
+        $reader=[IO.BinaryReader]::new($stream)
+        try {
+            while($stream.Position -lt $stream.Length){
+                $bytes=$reader.ReadBytes($size)
+                $sha=[BitConverter]::ToString($sha256.ComputeHash($bytes)).Replace('-','').ToLowerInvariant()
+                Write-Block (Join-Path $blocks "$sha.gz") $bytes $sha
+                $chunks.Add($sha)
+            }
+        }finally{$reader.Dispose();$stream.Dispose()}
+        [ordered]@{path=$file.FullName.Substring($source.TrimEnd('\').Length+1).Replace('\','/');size=$file.Length;sha256=(Get-FileHash -LiteralPath $file.FullName).Hash.ToLowerInvariant();blocks=$chunks.ToArray()}
+    }
+} finally { $sha256.Dispose() }
+
+function Write-Manifest([string]$Name,[string]$Product,$Files) {
+    $manifest=[ordered]@{format=2;product=$Product;target='windows-x64';version=$Version;block_size=$size;files=@($Files)}
+    $temp=Join-Path $out ([guid]::NewGuid().ToString()+'.tmp')
+    $destination=Join-Path $out $Name
+    try {
+        [IO.File]::WriteAllText($temp,($manifest|ConvertTo-Json -Depth 5 -Compress),[Text.UTF8Encoding]::new($false))
+        if ([IO.File]::Exists($destination)) {
+            [IO.File]::Replace($temp,$destination,[NullString]::Value)
+        } else {
+            [IO.File]::Move($temp,$destination)
+        }
+    } finally { if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp } }
+}
+Write-Manifest 'folioferry.json' 'FolioFerry' $records
+# Previously installed launchers validate these exact names. Both manifests
+# address identical bytes, so no second archive or duplicate blocks are needed.
+$legacyRecords=foreach ($record in $records) {
+    $legacyPath=switch ($record.path) {
+        'FolioFerry.exe' { 'PaperRipple.exe' }
+        'FolioFerry.portable' { 'PaperRipple.portable' }
+        default { $record.path }
+    }
+    [ordered]@{path=$legacyPath;size=$record.size;sha256=$record.sha256;blocks=$record.blocks}
+}
+Write-Manifest 'manifest.json' 'PaperRipple' $legacyRecords
 Write-Output "Update feed for $Version at $out"

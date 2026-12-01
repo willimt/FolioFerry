@@ -106,7 +106,7 @@ pub(super) fn english(source: &str) -> Option<&'static str> {
         "打开仓库" => "Open repository",
         "恢复本页默认设置" => "Reset this page to defaults",
         "无法获取 Windows 窗口句柄" => "Could not access the Windows window handle",
-        "PaperRipple 设置" => "PaperRipple Settings",
+        "页渡 · FolioFerry 设置" => "FolioFerry Settings",
         "搜索设置" => "Search settings",
         "HTTPS 更新清单地址" => "HTTPS update manifest URL",
         "正在检查版本…" => "Checking for updates…",
@@ -151,7 +151,7 @@ pub(super) fn english(source: &str) -> Option<&'static str> {
             "Download complete. Verifying and installing the dictionary…"
         }
         "ECDICT 原仓库" => "the ECDICT repository",
-        "PaperRipple 仓库" => "the PaperRipple repository",
+        "页渡 · FolioFerry 仓库" => "the FolioFerry repository",
         "ECDICT 英汉词库" => "ECDICT English–Chinese dictionary",
         "重试" => "Retry",
         "划词与词条" => "Word lookup",

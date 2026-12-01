@@ -11,7 +11,7 @@ use std::path::Path;
 pub(in crate::ui) mod draft;
 mod history;
 mod original;
-pub(super) use history::AnnotationEditor;
+pub(super) use history::{AnnotationEditor, TextBoxId};
 
 impl Reader {
     pub(super) fn export_working_copy(
@@ -19,9 +19,9 @@ impl Reader {
         path: PathBuf,
         cx: &mut Context<Self>,
     ) -> oneshot::Receiver<Result<(), String>> {
-        if !self.apply_note_draft(cx) {
+        if !self.apply_annotation_drafts(cx) {
             let (tx, rx) = oneshot::channel();
-            let _ = tx.send(Err(tr("请检查便签内容后重试").into()));
+            let _ = tx.send(Err(tr("请检查批注内容后重试").into()));
             return rx;
         }
         let (highlights, notes, edits) = self.annotations.snapshot();
@@ -35,7 +35,10 @@ impl Reader {
         )
     }
     pub(super) fn annotations_dirty(&self) -> bool {
-        self.annotations.dirty() || self.note_draft_dirty() || self.forms_dirty()
+        self.annotations.dirty()
+            || self.text_box_dirty()
+            || self.note_draft_dirty()
+            || self.forms_dirty()
     }
 
     pub(super) fn has_edits_to_save(&self) -> bool {
@@ -49,9 +52,9 @@ impl Reader {
     pub(super) fn can_step_annotation_history(&self, redo: bool) -> bool {
         !self.saving_annotations()
             && if redo {
-                self.annotations.can_redo()
+                !self.text_box_dirty() && self.annotations.can_redo()
             } else {
-                self.annotations.can_undo()
+                self.annotations.can_undo() || self.text_box_dirty()
             }
     }
 
@@ -123,7 +126,8 @@ impl Reader {
     }
 
     pub(super) fn step_annotation_history(&mut self, redo: bool, cx: &mut Context<Self>) {
-        if self.saving_annotations() || !self.prepare_note_history(cx) {
+        if self.saving_annotations() || !self.prepare_note_history(cx) || !self.commit_text_box(cx)
+        {
             return;
         }
         if self.annotations.step(redo) {
@@ -236,7 +240,7 @@ impl Reader {
         if self.saving_annotations() {
             return footer;
         }
-        if self.annotations.can_undo() {
+        if self.can_step_annotation_history(false) {
             footer = footer.child(action(
                 "undo-highlight",
                 tr("撤销"),
@@ -245,7 +249,7 @@ impl Reader {
                 |r, _, cx| r.step_annotation_history(false, cx),
             ));
         }
-        if self.annotations.can_redo() {
+        if self.can_step_annotation_history(true) {
             footer = footer.child(action(
                 "redo-highlight",
                 tr("重做"),
@@ -314,7 +318,7 @@ impl Reader {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<oneshot::Receiver<bool>> {
-        if self.count == 0 || self.saving_annotations() || !self.apply_note_draft(cx) {
+        if self.count == 0 || self.saving_annotations() || !self.apply_annotation_drafts(cx) {
             return None;
         }
         // Applying a draft removes its editor. Restore the active reader's

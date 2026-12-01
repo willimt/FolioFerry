@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Published release tag with a PaperRipple-windows-x64.zip asset
+        description: Published release tag with a FolioFerry-windows-x64.zip asset
         required: true
         type: string
 permissions:
@@ -30,10 +30,10 @@ jobs:
           if ($env:RELEASE_TAG -notmatch '^v?(\d+\.\d+\.\d+)$') { throw 'Expected a stable semantic version tag.' }
           $version = $Matches[1]
           $archive = Join-Path $env:RUNNER_TEMP 'release'
-          gh release download $env:RELEASE_TAG --repo $env:GITHUB_REPOSITORY --pattern PaperRipple-windows-x64.zip --dir $archive
-          Expand-Archive -LiteralPath (Join-Path $archive 'PaperRipple-windows-x64.zip') -DestinationPath $archive
-          $portable = Join-Path $archive 'PaperRipple'
-          if ((Get-Item -LiteralPath (Join-Path $portable 'PaperRipple.exe')).VersionInfo.ProductVersion -ne $version) {
+          gh release download $env:RELEASE_TAG --repo $env:GITHUB_REPOSITORY --pattern FolioFerry-windows-x64.zip --dir $archive
+          Expand-Archive -LiteralPath (Join-Path $archive 'FolioFerry-windows-x64.zip') -DestinationPath $archive
+          $portable = Join-Path $archive 'FolioFerry'
+          if ((Get-Item -LiteralPath (Join-Path $portable 'FolioFerry.exe')).VersionInfo.ProductVersion -ne $version) {
             throw 'Tag and executable version differ.'
           }
           $site = Join-Path $env:RUNNER_TEMP 'update-site'
@@ -49,6 +49,6 @@ jobs:
           ./scripts/build-update-feed.ps1 -PortableDirectory $portable -OutputDirectory $site -Version $version
           git -C $site config user.name 'github-actions[bot]'
           git -C $site config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git -C $site add -- .gitattributes manifest.json blocks
-          git -C $site commit -m "Publish PaperRipple $version update blocks"
+          git -C $site add -- .gitattributes folioferry.json manifest.json blocks
+          git -C $site commit -m "Publish FolioFerry $version update blocks"
           git -C $site push origin HEAD:refs/heads/updates

@@ -13,7 +13,7 @@ pub(crate) struct LinkRegion {
 }
 
 impl LinkRegion {
-    pub(super) fn from_points(mut corners: [[f32; 2]; 4]) -> Option<Self> {
+    fn from_points(mut corners: [[f32; 2]; 4]) -> Option<Self> {
         let mut left = 1_f32;
         let mut top = 1_f32;
         let mut right = 0_f32;
@@ -67,7 +67,6 @@ pub(crate) struct PageLink {
 pub(crate) enum LinkAction {
     Internal(LinkTarget),
     Web(String),
-    FormField(i32),
 }
 
 fn web_url(bytes: &[u8]) -> Option<String> {

@@ -22,17 +22,15 @@ enum Command {
     Bookmark,
     Bookmarks,
     Note,
+    TextBox,
     Markup,
     Tools,
     Print,
-    Image,
-    Ocr,
     Save,
     SaveOriginal,
     Undo,
     Redo,
     Properties,
-    Capture,
     Define,
     Jump(usize),
 }
@@ -99,17 +97,15 @@ impl Reader {
             (Actual, "视图", "实际大小 100%", "Ctrl+0"),
             (Markup, "批注", "批注工具与签名", ""),
             (Note, "批注", "添加便签", "Ctrl+Shift+N"),
+            (TextBox, "批注", "插入文本框", ""),
             (Undo, "批注", "撤销修改", "Ctrl+Z"),
             (Redo, "批注", "重做修改", "Ctrl+Y"),
             (Save, "文件", "保存批注副本…", "Ctrl+S"),
             (SaveOriginal, "文件", "保存到原文件…", ""),
             (Print, "文件", "打印…", "Ctrl+P"),
-            (Tools, "文档", "页面与表单工具", ""),
+            (Tools, "文档", "文档工具", ""),
             (Properties, "文档", "文档属性", ""),
-            (Image, "文档", "导出页面图片…", ""),
-            (Capture, "文档", "复制区域截图", ""),
             (Define, "阅读", "查询选中单词", "Ctrl+Shift+D"),
-            (Ocr, "文档", "文字识别 OCR", ""),
         ];
         for (cmd, group, label, key) in entries {
             if matches!(cmd, Define) && (!self.prefs.lookup_enabled || !self.has_selection()) {
@@ -118,7 +114,7 @@ impl Reader {
             if self.count == 0 && !matches!(cmd, Open | Recent | Settings | Updates | Focus) {
                 continue;
             }
-            if !self.can_annotate && matches!(cmd, Note) {
+            if !self.can_annotate && matches!(cmd, Note | TextBox) {
                 continue;
             }
             if matches!(cmd, Recent) && self.session.recent.is_empty() {
@@ -193,14 +189,12 @@ impl Reader {
             Bookmark => self.toggle_bookmark(cx),
             Bookmarks => self.show_bookmarks(cx),
             Note => self.toggle_note_tool(w, cx),
+            TextBox => self.select_text_box_tool(w, cx),
             Properties => self.show_properties(w, cx),
-            Capture => self.start_crop(w, cx),
             Define => self.define_selection(cx),
             Markup => self.toggle_markup(cx),
             Tools => self.open_doc_tools(w, cx),
             Print => self.print_document(w, cx),
-            Image => self.export_page_image(w, cx),
-            Ocr => self.ocr_page(w, cx),
             Save => {
                 self.save_annotations(w, cx);
             }

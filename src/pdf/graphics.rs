@@ -2,7 +2,10 @@ use super::{Api, OwnedHandle, Raw, page_point};
 use crate::i18n::tr;
 use std::{fmt::Write as _, sync::Arc};
 
+mod text_box;
+
 pub type Vertex = [f32; 2];
+
 #[derive(Clone)]
 pub struct Listing {
     pub page: usize,
@@ -165,6 +168,18 @@ pub struct Graphic {
     pub paths: Vec<Vec<Vertex>>,
     pub image: Option<Arc<Picture>>,
     pub caption: Option<String>,
+    /// An existing annotation on this page replaced by this graphic when saving.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_index: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_layout: Option<TextLayout>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct TextLayout {
+    /// Left, top, right and bottom in displayed-page coordinates.
+    pub bounds: [f32; 4],
+    pub font_size: f32,
 }
 
 pub(super) fn write(api: &Api, doc: Raw, page: Raw, g: &Graphic) -> Result<(), String> {
@@ -201,7 +216,16 @@ pub(super) fn write(api: &Api, doc: Raw, page: Raw, g: &Graphic) -> Result<(), S
         Kind::Text => 3,
         _ => 15,
     };
-    let raw = unsafe { (api.FPDFPage_CreateAnnot)(page, subtype) };
+    let raw = if let Some(index) = g.source_index {
+        if g.kind != Kind::Text {
+            return Err(tr("批注索引无效").into());
+        }
+        unsafe {
+            (api.FPDFPage_GetAnnot)(page, i32::try_from(index).map_err(|_| tr("批注索引无效"))?)
+        }
+    } else {
+        unsafe { (api.FPDFPage_CreateAnnot)(page, subtype) }
+    };
     if raw.is_null() {
         return Err(tr("PDF 引擎未能创建批注").into());
     }
@@ -209,6 +233,16 @@ pub(super) fn write(api: &Api, doc: Raw, page: Raw, g: &Graphic) -> Result<(), S
         raw,
         close: api.FPDFPage_CloseAnnot,
     };
+    if let Some(index) = g.source_index {
+        if text_box::read(api, page, a.raw, g.page, index).is_none()
+            || unsafe { (api.FPDFAnnot_SetAP)(a.raw, 0, std::ptr::null()) } == 0
+        {
+            return Err(crate::tr_format!(
+                "无法修改原文本框。",
+                "Could not modify the original text box."
+            ));
+        }
+    }
     let [r, bg, b] = g.color.map(u32::from);
     if subtype != 13 {
         let pad = g.weight;
@@ -220,7 +254,7 @@ pub(super) fn write(api: &Api, doc: Raw, page: Raw, g: &Graphic) -> Result<(), S
         ];
     }
     if unsafe {
-        (api.FPDFAnnot_SetFlags)(a.raw, 4) == 0
+        (g.source_index.is_none() && (api.FPDFAnnot_SetFlags)(a.raw, 4) == 0)
             || (api.FPDFAnnot_SetRect)(a.raw, &bounds) == 0
             || (api.FPDFAnnot_SetColor)(a.raw, 0, r, bg, b, 255) == 0
     } {
@@ -235,6 +269,9 @@ pub(super) fn write(api: &Api, doc: Raw, page: Raw, g: &Graphic) -> Result<(), S
         .collect();
     if unsafe { (api.FPDFAnnot_SetStringValue)(a.raw, c"Contents".as_ptr(), title.as_ptr()) } == 0 {
         return Err(tr("无法写入批注说明").into());
+    }
+    if g.kind == Kind::Text && (g.text_layout.is_some() || g.source_index.is_some()) {
+        text_box::write_layout(api, page, a.raw, g.text_layout)?;
     }
     if let Some(picture) = &g.image {
         let stroke = &g.paths[0];
@@ -348,6 +385,8 @@ pub(super) fn check_export(engine: &super::PdfEngine, doc: &super::PdfDocument) 
                 vec![vec![[x, y], [x + 0.09, y + 0.1], [x, y + 0.1], [x, y]]]
             };
             graphics.push(Graphic {
+                source_index: None,
+                text_layout: None,
                 page,
                 kind,
                 paths,
@@ -357,6 +396,26 @@ pub(super) fn check_export(engine: &super::PdfEngine, doc: &super::PdfDocument) 
                 caption: (kind == Kind::Text).then(|| "图例".to_owned()),
             });
         }
+    }
+    for page in 0..2 {
+        // A later, partially opaque annotation overlaps part of the text box.
+        let mut cover = graphics
+            .iter()
+            .find(|g| g.page == page && g.kind == Kind::Stamp)
+            .unwrap()
+            .clone();
+        cover.paths = vec![vec![[0.71, 0.86], [0.77, 0.89]]];
+        graphics.push(cover);
+        let mut other = graphics
+            .iter()
+            .find(|g| g.page == page && g.kind == Kind::Text)
+            .unwrap()
+            .clone();
+        for point in other.paths.iter_mut().flatten() {
+            point[1] -= 0.3;
+        }
+        other.caption = Some("另一处文字".into());
+        graphics.push(other);
     }
     use super::SearchRect;
     use super::highlights::{Highlight, TextStyle};
@@ -389,6 +448,133 @@ pub(super) fn check_export(engine: &super::PdfEngine, doc: &super::PdfDocument) 
         }
         let clean = doc.render(page, 500).unwrap();
         let render = output.render(page, 500).unwrap();
+        let size = (render.width, render.height);
+        let untouched = output.render_for_screen(page, size, false, &[]).unwrap();
+        assert_eq!(
+            untouched.text_boxes.len(),
+            2,
+            "recognize older, unmarked FolioFerry text"
+        );
+        assert!(
+            untouched.bgra == render.bgra,
+            "preserve the original stacking order"
+        );
+        assert!(output.render_thumbnail(page, size).unwrap().bgra == render.bgra);
+        let mut edited = untouched.text_boxes.into_iter().next().unwrap();
+        let source_index = edited.source_index;
+        let mask = [source_index.unwrap()];
+        let screen = output.render_for_screen(page, size, false, &mask).unwrap();
+        let second = screen.text_boxes[1].source_index.unwrap();
+        let both = output
+            .render_for_screen(page, size, false, &[mask[0], second])
+            .unwrap();
+        assert!(
+            both.bgra != screen.bgra,
+            "the unedited box must stay in the native layer"
+        );
+        let stamp = rows.iter().find(|r| r.label == "图章").unwrap().index;
+        assert!(
+            output
+                .render_for_screen(page, size, false, &[mask[0], stamp])
+                .is_err()
+        );
+        assert!(
+            output
+                .render_for_screen(page, size, false, &[usize::MAX])
+                .is_err()
+        );
+        let duplicate_mask = [mask[0], mask[0]];
+        let guarded = output
+            .render_for_screen(page, size, false, &duplicate_mask)
+            .unwrap();
+        assert!(
+            guarded.bgra == screen.bgra,
+            "only editable text boxes may be masked"
+        );
+        assert!(
+            screen.bgra != render.bgra,
+            "glyph outlines are painted separately in the editor"
+        );
+        edited.caption = Some("修改后的文字\nLine two".into());
+        edited.text_layout = Some(TextLayout {
+            bounds: [0.20, 0.45, 0.48, 0.63],
+            font_size: 14.,
+        });
+        for p in edited.paths.iter_mut().flatten() {
+            p[0] -= 0.50;
+            p[1] -= 0.30;
+        }
+        let modified = dir.path().join(format!("edited-{page}.pdf"));
+        output
+            .export_markup(
+                &modified,
+                &[],
+                &[],
+                &[],
+                &[edited],
+                std::iter::once(&output),
+            )
+            .unwrap();
+        let reopened = engine.open(&modified, None).unwrap();
+        let listing = reopened.annotation_listing(page).unwrap();
+        assert_eq!(listing.len(), rows.len());
+        assert_eq!(listing.iter().filter(|r| r.label == "文本框").count(), 2);
+        assert!(listing.iter().any(|r| r.text == "另一处文字"));
+        assert!(!listing.iter().any(|r| r.text == "图例"));
+        let native = reopened
+            .render_thumbnail(page, (render.width, render.height))
+            .unwrap();
+        assert!(native.bgra != render.bgra);
+        let reread = reopened
+            .render_for_screen(page, size, false, &mask)
+            .unwrap();
+        assert!(
+            reread.bgra == screen.bgra,
+            "no duplicate or ghost remains after moving"
+        );
+        let restored = &reread.text_boxes[0];
+        assert_eq!(restored.source_index, source_index);
+        assert_eq!(restored.caption.as_deref(), Some("修改后的文字\nLine two"));
+        let layout = restored.text_layout.unwrap();
+        assert_eq!(layout.font_size, 14.);
+        for (got, expected) in layout.bounds.into_iter().zip([0.20, 0.45, 0.48, 0.63]) {
+            assert!(
+                (got - expected).abs() < 0.0001,
+                "rotated or cropped bounds drifted"
+            );
+        }
+        let region = super::RasterRegion {
+            page_width: render.width,
+            page_height: render.height,
+            x: 0,
+            y: 0,
+            width: render.width,
+            height: render.height,
+        };
+        assert!(reopened.render_tile(page, region, false, &mask).unwrap() == reread.bgra);
+        assert!(reopened.render_tile(page, region, false, &[]).unwrap() == native.bgra);
+        // Locked annotations and third-party FreeText must stay in the native layer.
+        let api = &reopened.runtime.api;
+        let pdf_page = reopened.page(page).unwrap();
+        let index = source_index.unwrap();
+        let raw = unsafe { (api.FPDFPage_GetAnnot)(pdf_page.raw, index as i32) };
+        assert!(!raw.is_null());
+        let annot = OwnedHandle {
+            raw,
+            close: api.FPDFPage_CloseAnnot,
+        };
+        assert_ne!(unsafe { (api.FPDFAnnot_SetFlags)(annot.raw, 4 | 128) }, 0);
+        assert!(text_box::read(api, pdf_page.raw, annot.raw, page, index).is_none());
+        assert_ne!(unsafe { (api.FPDFAnnot_SetFlags)(annot.raw, 4) }, 0);
+        let foreign: Vec<u16> = "q BT (External) Tj ET Q"
+            .encode_utf16()
+            .chain(Some(0))
+            .collect();
+        assert_ne!(
+            unsafe { (api.FPDFAnnot_SetAP)(annot.raw, 0, foreign.as_ptr()) },
+            0
+        );
+        assert!(text_box::read(api, pdf_page.raw, annot.raw, page, index).is_none());
         for i in 0..7 {
             let x = 0.05 + 0.13 * i as f32;
             let sample = |col: f32| {

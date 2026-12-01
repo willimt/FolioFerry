@@ -34,18 +34,18 @@ try {
     $metadataRaw = & cargo metadata --format-version 1 --filter-platform x86_64-pc-windows-msvc @cargoFlags
     if ($LASTEXITCODE -ne 0) { throw 'Unable to identify dependency licenses.' }
     $metadata = $metadataRaw | ConvertFrom-Json
-    $out = Join-Path ([IO.Path]::GetFullPath($OutputDirectory)) 'PaperRipple'
+    $out = Join-Path ([IO.Path]::GetFullPath($OutputDirectory)) 'FolioFerry'
     $notices = Join-Path $out 'licenses'
     $pdfNotices = Join-Path $notices 'pdfium'
     New-Item -ItemType Directory -Path $out, $notices, $pdfNotices -Force | Out-Null
-    Copy-Item -LiteralPath (Join-Path $metadata.target_directory 'release/paperripple.exe') -Destination (Join-Path $out 'PaperRipple.exe') -Force
+    Copy-Item -LiteralPath (Join-Path $metadata.target_directory 'release/folioferry.exe') -Destination (Join-Path $out 'FolioFerry.exe') -Force
     Copy-Item -LiteralPath (Join-Path $vendor 'pdfium.dll') -Destination $out -Force
     $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
     $runtime = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -find 'VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT\vcruntime140.dll' |
         Get-Item | Sort-Object { [version]$_.VersionInfo.FileVersionRaw } -Descending | Select-Object -First 1
     if (!$runtime) { throw 'Cannot find the x64 Visual C++ redistributable in Visual Studio.' }
     Copy-Item -LiteralPath $runtime.FullName -Destination $out -Force
-    $marker = Join-Path $out 'PaperRipple.portable'
+    $marker = Join-Path $out 'FolioFerry.portable'
     if (!(Test-Path -LiteralPath $marker)) { New-Item -ItemType File -Path $marker | Out-Null }
     Copy-Item -LiteralPath (Join-Path $vendor 'LICENSE') -Destination $pdfNotices -Force
     # Older builds copied the dictionary itself under licenses. A reused
@@ -79,9 +79,9 @@ try {
             $writer.WriteLine()
         }
     } finally { $writer.Dispose() }
-    $zip = Join-Path (Split-Path $out -Parent) 'PaperRipple-windows-x64.zip'
+    $zip = Join-Path (Split-Path $out -Parent) 'FolioFerry-windows-x64.zip'
     # The unpacked reader may have local reading history beside it. Package only shipped files.
-    $files = @('PaperRipple.exe','pdfium.dll','vcruntime140.dll','PaperRipple.portable' | ForEach-Object { Get-Item -LiteralPath (Join-Path $out $_) })
+    $files = @('FolioFerry.exe','pdfium.dll','vcruntime140.dll','FolioFerry.portable' | ForEach-Object { Get-Item -LiteralPath (Join-Path $out $_) })
     $files += $wordPack
     $files += @(Get-ChildItem -LiteralPath $notices -Recurse -File)
     Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -90,7 +90,7 @@ try {
         $archive = [IO.Compression.ZipFile]::Open($stageZip, [IO.Compression.ZipArchiveMode]::Create)
         try {
             foreach ($file in $files) {
-                $entry = 'PaperRipple/' + $file.FullName.Substring($out.Length + 1).Replace('\','/')
+                $entry = 'FolioFerry/' + $file.FullName.Substring($out.Length + 1).Replace('\','/')
                 [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $file.FullName, $entry)
             }
         } finally { $archive.Dispose() }

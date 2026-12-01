@@ -26,7 +26,13 @@ impl Language {
         let Some(directory) = executable.parent() else {
             return Self::default();
         };
-        let path = crate::update::install_root(directory).join("PaperRipple.install.ini");
+        let root = crate::update::install_root(directory);
+        let path = root.join("FolioFerry.install.ini");
+        let path = if path.is_file() {
+            path
+        } else {
+            root.join("PaperRipple.install.ini")
+        };
         let mut value = [0u16; 8];
         let count = unsafe {
             GetPrivateProfileStringW(

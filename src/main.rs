@@ -19,7 +19,7 @@ use gpui::{
 };
 use std::path::PathBuf;
 use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
-use windows::core::{HSTRING, w};
+use windows::core::HSTRING;
 
 fn show_error(message: String) {
     eprintln!("{message}");
@@ -27,7 +27,7 @@ fn show_error(message: String) {
         MessageBoxW(
             None,
             &HSTRING::from(message),
-            w!("PaperRipple"),
+            &HSTRING::from(i18n::tr("页渡 · FolioFerry")),
             MB_OK | MB_ICONERROR,
         );
     }
@@ -69,7 +69,7 @@ fn main() {
             ))),
             window_min_size: Some(size(px(550.), px(400.))),
             titlebar: Some(TitlebarOptions {
-                title: Some("PaperRipple".into()),
+                title: Some(i18n::tr("页渡 · FolioFerry").into()),
                 appears_transparent: true,
                 ..Default::default()
             }),
@@ -109,8 +109,8 @@ fn main() {
             }
             Err(err) => {
                 show_error(crate::tr_format!(
-                    "无法创建 PaperRipple 窗口：{err}",
-                    "Could not create the PaperRipple window: {err}"
+                    "无法创建页渡 · FolioFerry 窗口：{err}",
+                    "Could not create the FolioFerry window: {err}"
                 ));
                 cx.quit();
             }

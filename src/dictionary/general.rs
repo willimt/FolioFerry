@@ -22,7 +22,7 @@ pub(crate) const PACK_WORDS: usize = WORD_COUNT;
 
 const CACHE_NAME: &str = "ecdict-en-zh-v1.tsv";
 const BUNDLED_PATH: &str = "dictionaries/ecdict-en-zh-v1.tsv.gz";
-const PROJECT_URL: &str = "https://raw.githubusercontent.com/willimt/PaperRipple/main/assets/dictionary/ecdict-en-zh-v1.tsv.gz";
+const PROJECT_URL: &str = "https://raw.githubusercontent.com/willimt/FolioFerry/main/assets/dictionary/ecdict-en-zh-v1.tsv.gz";
 const UPSTREAM_URL: &str = "https://raw.githubusercontent.com/skywind3000/ECDICT/39cfb9672c0906b63569e0453c2e6abfb9ab182a/ecdict.csv";
 
 /// Store UTF-8 once. Binary search uses one offset per headword.
@@ -304,8 +304,8 @@ mod tests {
     fn versioned_portable_reader_uses_bundled_pack_without_a_writable_profile() {
         let portable = tempfile::tempdir().unwrap();
         let root = portable.path();
-        fs::write(root.join("PaperRipple.portable"), []).unwrap();
-        let binary_dir = root.join("PaperRippleVersions").join("a".repeat(64));
+        fs::write(root.join("FolioFerry.portable"), []).unwrap();
+        let binary_dir = root.join("FolioFerryVersions").join("a".repeat(64));
         fs::create_dir_all(&binary_dir).unwrap();
         let archive = root.join(BUNDLED_PATH);
         fs::create_dir_all(archive.parent().unwrap()).unwrap();
@@ -460,7 +460,7 @@ mod tests {
         let bytes = read_verified(GzDecoder::new(pack_file), TSV_SIZE, TSV_HASH, &cancel)
             .unwrap()
             .unwrap();
-        if let Some(source) = std::env::var_os("PAPERRIPPLE_TEST_DICTIONARY_SOURCE") {
+        if let Some(source) = std::env::var_os("FOLIOFERRY_TEST_DICTIONARY_SOURCE") {
             let upstream = BufReader::new(File::open(source).unwrap());
             assert_eq!(convert_upstream(upstream, &cancel).unwrap(), bytes);
         }

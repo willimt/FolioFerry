@@ -71,6 +71,9 @@ impl Reader {
                     false,
                     c,
                     |r, w, cx| {
+                        if !r.commit_text_box(cx) {
+                            return;
+                        }
                         r.stop_drawing();
                         w.focus(&r.focus);
                         cx.notify();
@@ -331,27 +334,11 @@ impl Reader {
             )
             .child(
                 self.header_button(
-                    (
-                        "free-text",
-                        drawing_icon(Kind::Text),
-                        tr("在页面上放置文本"),
-                    ),
+                    ("free-text", drawing_icon(Kind::Text), tr("插入文本框")),
                     Some(tr("文本框")),
-                    self.markup.editing_text,
+                    self.markup.mode == Some(Kind::Text),
                     c,
-                    |r, w, cx| {
-                        r.markup.pad = false;
-                        r.markup.editing_text = !r.markup.editing_text;
-                        if r.markup.editing_text {
-                            let input = r.markup.text_input.get_or_insert_with(|| {
-                                cx.new(|cx| FindInput::multiline(String::new(), "输入文本…", cx))
-                            });
-                            w.focus(&input.focus_handle(cx));
-                        } else {
-                            w.focus(&r.focus);
-                        }
-                        cx.notify();
-                    },
+                    Self::select_text_box_tool,
                     cx,
                 )
                 .flex_1()
@@ -360,28 +347,6 @@ impl Reader {
         body = body
             .child(div().h(px(1.)).bg(c.line))
             .child(section(tr("插入"), c).child(inserts));
-        if self.markup.editing_text
-            && let Some(input) = &self.markup.text_input
-        {
-            body = body
-                .child(
-                    div()
-                        .h(px(76.))
-                        .p(px(7.))
-                        .rounded_sm()
-                        .border_1()
-                        .border_color(c.accent)
-                        .child(input.clone()),
-                )
-                .child(row().justify_end().child(self.header_button(
-                    ("place-text", "\u{e73e}", tr("放置文本（Ctrl+Enter）")),
-                    Some(tr("放置文本")),
-                    true,
-                    c,
-                    Self::prepare_text,
-                    cx,
-                )));
-        }
         let signatures = row()
             .child(
                 self.header_button(
@@ -391,7 +356,6 @@ impl Reader {
                     c,
                     |r, w, cx| {
                         r.markup.pad = !r.markup.pad;
-                        r.markup.editing_text = false;
                         w.focus(&r.focus);
                         cx.notify();
                     },

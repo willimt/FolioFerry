@@ -59,6 +59,25 @@ pub(super) struct TileCache {
 }
 
 impl TileCache {
+    pub(super) fn invalidate_page(&mut self, page: usize, cx: &mut Context<Reader>) {
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|(tile, _)| tile.page == page)
+        {
+            self.pending = None;
+        }
+        self.failed.retain(|tile| tile.page != page);
+        self.images.retain(|tile, image| {
+            if tile.page == page {
+                cx.drop_image(image.clone(), None);
+                false
+            } else {
+                true
+            }
+        });
+    }
+
     pub fn clear(&mut self, mut window: Option<&mut Window>, cx: &mut Context<Reader>) {
         self.pending = None;
         self.failed.clear();
@@ -115,7 +134,15 @@ impl Reader {
         let mut visible = Vec::new();
         for i in self.visible.clone() {
             let size_pt = self.sizes[i];
-            if view.needs_tiles(size_pt) {
+            // Composite detail only over a preview with the same embedded
+            // annotations. During a mask change, drop all old tiles before
+            // displaying the replacement preview and its vector overlays.
+            if view.needs_tiles(size_pt)
+                && self
+                    .cache
+                    .get(&i)
+                    .is_some_and(|r| r.hidden_text_boxes == self.hidden_text_boxes(i))
+            {
                 let sheet = self.layout.sheets[i];
                 let origin = point(sheet.screen_left(self.viewport_width, pan), sheet.top - y);
                 visible_tiles(
@@ -148,11 +175,13 @@ impl Reader {
         else {
             return;
         };
+        let hidden = self.hidden_text_boxes(tile.page);
         let reply = self.worker.render_tile(
             self.document_id,
             tile.page,
             tile.area,
             self.prefs.enhance_text,
+            hidden.clone(),
         );
         let task = cx.spawn(async move |this, cx| {
             let result = reply
@@ -161,6 +190,14 @@ impl Reader {
                 .and_then(|bytes| Raster::make_image(tile.area.width, tile.area.height, bytes));
             let _ = this.update(cx, |r, cx| {
                 r.tiles.pending = None;
+                if r.hidden_text_boxes(tile.page) != hidden
+                    || r.cache
+                        .get(&tile.page)
+                        .is_none_or(|preview| preview.hidden_text_boxes != hidden)
+                {
+                    cx.notify();
+                    return;
+                }
                 match result {
                     Ok(img) => {
                         r.tiles.images.insert(tile, img);

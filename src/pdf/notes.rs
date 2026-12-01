@@ -3,7 +3,7 @@ use crate::i18n::tr;
 use std::{ffi::CStr, ptr};
 
 const TEXT_SUBTYPE: i32 = 1;
-const OWNER_KEY: &CStr = c"PaperRippleNoteVersion";
+const OWNER_KEY: &CStr = c"FolioFerryNoteVersion";
 pub(crate) const MAX_NOTE_UNITS: usize = 32_768;
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
@@ -76,7 +76,10 @@ fn write_contents(api: &Api, annot: Raw, text: &str) -> Result<(), String> {
 
 fn editable(api: &Api, annot: Raw, flags: i32) -> bool {
     // ReadOnly, Locked or LockedContents must each prevent editing.
-    flags & (64 | 128 | 512) == 0 && string_value(api, annot, OWNER_KEY, 1).as_deref() == Some("1")
+    flags & (64 | 128 | 512) == 0
+        && [OWNER_KEY, c"PaperRippleNoteVersion"]
+            .into_iter()
+            .any(|key| string_value(api, annot, key, 1).as_deref() == Some("1"))
 }
 
 impl PdfDocument {
@@ -235,6 +238,10 @@ pub(super) fn check_export(engine: &super::PdfEngine, doc: &PdfDocument, source:
         .iter()
         .find(|n| n.text == "Always upright")
         .unwrap();
+    assert!(
+        upright.editable,
+        "Notes created by the previous brand stay editable"
+    );
     let cx = ((upright.rect.left + upright.rect.right) * 0.5 * rotated.width as f32) as usize;
     let cy = ((upright.rect.top + upright.rect.bottom) * 0.5 * rotated.height as f32) as usize;
     assert_eq!(

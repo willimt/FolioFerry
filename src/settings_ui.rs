@@ -58,7 +58,7 @@ const CATEGORIES: [SettingsCategory; 6] = [
     SettingsCategory {
         label: "更新与关于",
         icon: "\u{e946}",
-        keywords: "paperripple 版本更新 github 仓库 打开仓库 版权 willimt 自动检查更新 更新清单地址 安装增量更新 第三方许可 查看许可 updates about software updates check for updates automatically manifest url install update github repository copyright project open repository third-party licenses view licenses",
+        keywords: "页渡 folioferry 版本更新 github 仓库 打开仓库 版权 willimt 自动检查更新 更新清单地址 安装增量更新 第三方许可 查看许可 updates about software updates check for updates automatically manifest url install update github repository copyright project open repository third-party licenses view licenses",
     },
 ];
 
@@ -995,12 +995,12 @@ impl Reader {
                             cx,
                             |r, cx| match crate::association::register() {
                                 Ok(()) => cx.open_url(
-                                    "ms-settings:defaultapps?registeredAppUser=PaperRipple",
+                                    "ms-settings:defaultapps?registeredAppUser=FolioFerry",
                                 ),
                                 Err(e) => {
                                     r.message = crate::tr_format!(
                                         "无法注册 PDF 打开方式：{e}",
-                                        "Could not register PaperRipple for PDFs: {e}"
+                                        "Could not register FolioFerry for PDFs: {e}"
                                     );
                                     cx.notify();
                                 }
@@ -1054,7 +1054,7 @@ impl Reader {
                                         div()
                                             .text_size(px(16.))
                                             .font_weight(FontWeight::SEMIBOLD)
-                                            .child("PaperRipple"),
+                                            .child(tr("页渡 · FolioFerry")),
                                     )
                                     .child(
                                         div()
@@ -1078,7 +1078,7 @@ impl Reader {
                     ))
                     .child(section_label("项目信息", colors))
                     .child(
-                        row(colors, "GitHub 仓库", "willimt / PaperRipple").child(button(
+                        row(colors, "GitHub 仓库", "页渡 · FolioFerry").child(button(
                             "打开仓库",
                             false,
                             colors,

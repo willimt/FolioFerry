@@ -125,7 +125,6 @@ pdf_symbols! {
     FORM_OnChar: fn(Raw,Raw,c_int,c_int) -> c_int,
     FORM_SetIndexSelected: fn(Raw,Raw,c_int,c_int) -> c_int,
     FPDFAnnot_GetFormFieldType: fn(Raw,Raw) -> c_int,
-    FPDFAnnot_GetFormFieldExportValue: fn(Raw,Raw,*mut u16,u32) -> u32,
     FPDFAnnot_GetFormFieldFlags: fn(Raw,Raw) -> c_int,
     FPDFAnnot_GetFormFieldName: fn(Raw,Raw,*mut u16,u32) -> u32,
     FPDFAnnot_GetFormFieldValue: fn(Raw,Raw,*mut u16,u32) -> u32,
@@ -135,15 +134,6 @@ pdf_symbols! {
     FPDFAnnot_IsChecked: fn(Raw,Raw) -> c_int,
     FPDF_FFLDraw: fn(Raw,Raw,Raw,c_int,c_int,c_int,c_int,c_int,c_int),
     FPDF_GetFormType: fn(Raw) -> c_int,
-    FPDFText_LoadFont: fn(Raw,*const u8,u32,c_int,c_int) -> Raw,
-    FPDFFont_Close: fn(Raw),
-    FPDFPageObj_CreateTextObj: fn(Raw,Raw,f32) -> Raw,
-    FPDFText_SetText: fn(Raw,*const u16) -> c_int,
-    FPDFTextObj_SetTextRenderMode: fn(Raw,c_int) -> c_int,
-    FPDFPageObj_GetBounds: fn(Raw,*mut f32,*mut f32,*mut f32,*mut f32) -> c_int,
-    FPDFPageObj_Transform: fn(Raw,f64,f64,f64,f64,f64,f64),
-    FPDFPage_InsertObject: fn(Raw,Raw) -> c_int,
-    FPDFPage_GenerateContent: fn(Raw) -> c_int,
     FPDFLink_Enumerate: fn(Raw, *mut c_int, *mut Raw) -> c_int,
     FPDFLink_GetAnnot: fn(Raw, Raw) -> Raw,
     FPDFPage_CloseAnnot: fn(Raw),
@@ -159,6 +149,7 @@ pdf_symbols! {
     FPDFAnnot_SetColor: fn(Raw, c_int, u32, u32, u32, u32) -> c_int,
     FPDFAnnot_AppendAttachmentPoints: fn(Raw, *const [f32; 8]) -> c_int,
     FPDFAnnot_SetAP: fn(Raw, c_int, *const u16) -> c_int,
+    FPDFAnnot_GetAP: fn(Raw, c_int, *mut u16, u32) -> u32,
     FPDFAnnot_AddInkStroke: fn(Raw, *const [f32; 2], usize) -> c_int,
     FPDFPageObj_NewImageObj: fn(Raw) -> Raw,
     FPDFImageObj_SetBitmap: fn(*mut Raw, c_int, Raw, Raw) -> c_int,
@@ -237,10 +228,12 @@ impl Drop for Runtime {
 pub struct PdfEngine(Rc<Runtime>);
 
 fn library_path() -> Result<PathBuf, String> {
-    if let Some(value) = std::env::var_os("PAPERRIPPLE_PDFIUM_DLL") {
+    if let Some(value) = std::env::var_os("FOLIOFERRY_PDFIUM_DLL")
+        .or_else(|| std::env::var_os("PAPERRIPPLE_PDFIUM_DLL"))
+    {
         let path = PathBuf::from(value);
         if !path.is_absolute() {
-            return Err(tr("PAPERRIPPLE_PDFIUM_DLL 必须是 DLL 的绝对路径").into());
+            return Err(tr("FOLIOFERRY_PDFIUM_DLL 必须是 DLL 的绝对路径").into());
         }
         return Ok(path);
     }
@@ -257,7 +250,7 @@ fn library_path() -> Result<PathBuf, String> {
             }
         }
     }
-    Err(tr("找不到 PDF 引擎，请将 x64 pdfium.dll 放在 PaperRipple.exe 旁边。").into())
+    Err(tr("找不到 PDF 引擎，请将 x64 pdfium.dll 放在 FolioFerry.exe 旁边。").into())
 }
 
 pub(crate) const PASSWORD_REQUIRED: &str = "请输入此 PDF 的打开密码";
@@ -329,6 +322,7 @@ impl PdfEngine {
         }
         Ok(PdfDocument {
             selection_pages: Default::default(),
+            text_box_indices: Default::default(),
             handle,
             path: path.to_owned(),
             password,
@@ -412,6 +406,8 @@ impl Drop for OwnedHandle {
 pub struct PdfDocument {
     // Release text pages first, then the document, its mapped bytes and its DLL.
     selection_pages: std::cell::RefCell<std::collections::VecDeque<Rc<selection::SelectionPage>>>,
+    // Only used for pages being edited. Entries identify editable annotations, independent of the render mask.
+    text_box_indices: std::cell::RefCell<std::collections::VecDeque<(usize, Rc<[usize]>)>>,
     handle: OwnedHandle,
     path: PathBuf,
     password: Option<CString>,
@@ -427,6 +423,7 @@ pub struct RenderedPage {
     pub bgra: Vec<u8>,
     pub links: Vec<links::PageLink>,
     pub notes: Vec<notes::EmbeddedNote>,
+    pub text_boxes: Vec<graphics::Graphic>,
 }
 
 /// Extent of the entire page on the output device and the subrectangle to paint.
@@ -511,6 +508,7 @@ impl PdfDocument {
         size.points()
     }
 
+    #[cfg(test)]
     pub fn render(&self, index: usize, width: u32) -> Result<RenderedPage, String> {
         self.render_with_flags(index, width, 1)
     }
@@ -520,9 +518,23 @@ impl PdfDocument {
         index: usize,
         size: (u32, u32),
         enhanced_text: bool,
+        hidden: &[usize],
     ) -> Result<RenderedPage, String> {
         let page = self.page(index)?;
-        self.render_page(index, page.raw, size, 1, enhanced_text)
+        let boxes = self.editable_text_boxes(page.raw, index);
+        let _hidden = self.hide_requested_text_boxes(page.raw, index, hidden, Some(&boxes))?;
+        let mut rendered = self.render_page(index, page.raw, size, 1, enhanced_text)?;
+        rendered.text_boxes = boxes;
+        Ok(rendered)
+    }
+
+    pub(crate) fn render_thumbnail(
+        &self,
+        index: usize,
+        size: (u32, u32),
+    ) -> Result<RenderedPage, String> {
+        let page = self.page(index)?;
+        self.render_page(index, page.raw, size, 1, false)
     }
 
     fn render_with_flags(
@@ -567,16 +579,14 @@ impl PdfDocument {
             width,
             height,
         };
-        let (bgra, widgets) = self.paint_region(page, index, area, flags, true, enhanced_text)?;
-        let mut links = self.page_links(page);
-        links.extend(widgets);
         Ok(RenderedPage {
             label: self.page_label(index),
             width,
             height,
-            bgra,
-            links,
+            bgra: self.paint_region(page, index, area, flags, enhanced_text)?,
+            links: self.page_links(page),
             notes: self.page_notes(page),
+            text_boxes: Vec::new(),
         })
     }
 
@@ -585,11 +595,11 @@ impl PdfDocument {
         index: usize,
         area: RasterRegion,
         enhanced_text: bool,
+        hidden: &[usize],
     ) -> Result<Vec<u8>, String> {
         let page = self.page(index)?;
-        Ok(self
-            .paint_region(page.raw, index, area, 1, false, enhanced_text)?
-            .0)
+        let _hidden = self.hide_requested_text_boxes(page.raw, index, hidden, None)?;
+        self.paint_region(page.raw, index, area, 1, enhanced_text)
     }
 
     fn paint_region(
@@ -598,9 +608,8 @@ impl PdfDocument {
         index: usize,
         area: RasterRegion,
         flags: i32,
-        collect_fields: bool,
         enhanced_text: bool,
-    ) -> Result<(Vec<u8>, Vec<links::PageLink>), String> {
+    ) -> Result<Vec<u8>, String> {
         let api = &self.runtime.api;
         let RasterRegion {
             page_width,
@@ -664,10 +673,9 @@ impl PdfDocument {
             let plane = unsafe { std::slice::from_raw_parts_mut(pixels, size) };
             text.enhance(api, page, area, plane, draw_content);
         }
-        let fields =
-            doc_tools::forms::draw(self, page, index, bitmap.raw, area, flags, collect_fields);
+        doc_tools::forms::draw(self, page, index, bitmap.raw, area, flags);
         drop(bitmap);
-        Ok((bgra, fields))
+        Ok(bgra)
     }
 
     fn text_page(&self, page: &OwnedHandle) -> Result<OwnedHandle, String> {
@@ -783,7 +791,7 @@ mod tests {
             "<< /Type /Annot /Subtype /Text /Rect [12 99 25 116] /Contents (Original comment) >>".into(),
             "<< /Type /Annot /Subtype /Text /Rect [12 70 25 86] /Contents (Hidden) /F 2 >>".into(),
             "<< /Type /Annot /Subtype /Text /Rect [12 22 25 38] /Contents (Locked) /PaperRippleNoteVersion (1) /F 512 >>".into(),
-            "<< /Type /Annot /Subtype /Text /Rect [59 69 79 78] /F 16 /Contents (Always upright) /AP << /N 23 0 R >> >>".into(),
+            "<< /Type /Annot /Subtype /Text /Rect [59 69 79 78] /F 16 /Contents (Always upright) /PaperRippleNoteVersion (1) /AP << /N 23 0 R >> >>".into(),
             "<< /Type /XObject /Subtype /Form /BBox [0 0 20 9] /Resources << >> /Length 23 >>\nstream\n1 0 1 rg 0 0 20 9 re f\nendstream".into(),
         ];
         let mut pdf = String::from("%PDF-1.4\n");
@@ -804,7 +812,7 @@ mod tests {
         )
         .unwrap();
         let name = format!(
-            "PaperRipple_泥沙_{}_{}.pdf",
+            "FolioFerry_泥沙_{}_{}.pdf",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -831,7 +839,9 @@ mod tests {
             } else {
                 (401, 801)
             };
-            let full = document.render_for_screen(page_index, size, false).unwrap();
+            let full = document
+                .render_for_screen(page_index, size, false, &[])
+                .unwrap();
             assert_eq!((full.width, full.height), size);
             let area = super::RasterRegion {
                 page_width: full.width,
@@ -841,7 +851,7 @@ mod tests {
                 width: full.width * 3 / 4,
                 height: full.height * 3 / 4,
             };
-            let tile = document.render_tile(page_index, area, false).unwrap();
+            let tile = document.render_tile(page_index, area, false, &[]).unwrap();
             let mut differing = 0;
             let mut ink = 0;
             for (row, actual) in tile.chunks_exact(area.width as usize * 4).enumerate() {

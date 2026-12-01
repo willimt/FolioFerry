@@ -102,7 +102,7 @@ impl SettingsWindow {
             ))),
             window_min_size: Some(size(px(520.).min(width), px(360.).min(height))),
             titlebar: Some(TitlebarOptions {
-                title: Some(tr("PaperRipple 设置").into()),
+                title: Some(tr("页渡 · FolioFerry 设置").into()),
                 appears_transparent: true,
                 ..Default::default()
             }),
@@ -263,7 +263,7 @@ impl Render for SettingsWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.title_language != language() {
             self.title_language = language();
-            window.set_window_title(tr("PaperRipple 设置"));
+            window.set_window_title(tr("页渡 · FolioFerry 设置"));
         }
         let windowed_border = self.corner_subscription.is_some() && !window.is_maximized();
         let (titlebar, body, border) = self.reader.update(cx, |r, cx| {

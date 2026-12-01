@@ -115,16 +115,6 @@ impl Reader {
         if self.opening || self.layout.sheets.is_empty() {
             return;
         }
-        if self.crop.active {
-            if let Some(p) = self.text_point(event.position, false) {
-                self.crop.start = Some(p);
-                self.crop.end = Some(p);
-            }
-            window.focus(&self.focus);
-            cx.stop_propagation();
-            cx.notify();
-            return;
-        }
         if self.markup_down(event, window, cx) {
             return;
         }
@@ -197,9 +187,6 @@ impl Reader {
                         self.follow_link(target, None, window, cx)
                     }
                     crate::pdf::links::LinkAction::Web(url) => cx.open_url(&url),
-                    crate::pdf::links::LinkAction::FormField(index) => {
-                        self.open_form_widget(end.page, index, window, cx);
-                    }
                 }
             }
         } else if event.click_count == 2 {
@@ -224,10 +211,6 @@ impl Reader {
                 return;
             }
             if event.pressed_button == Some(MouseButton::Left) {
-                if r.crop.active {
-                    r.move_crop(event.position, cx);
-                    return;
-                }
                 if r.markup_move(event.position, cx) {
                     return;
                 }
@@ -240,11 +223,6 @@ impl Reader {
         let on_up = cx.listener(|r, event: &MouseUpEvent, w, cx| {
             if event.button == MouseButton::Left && r.sidebar_drag.is_some() {
                 r.resize_sidebar(event.position.x, w, true, cx);
-                cx.stop_propagation();
-                return;
-            }
-            if event.button == MouseButton::Left && r.crop.active && r.crop.start.is_some() {
-                r.finish_crop(event.position, cx);
                 cx.stop_propagation();
                 return;
             }

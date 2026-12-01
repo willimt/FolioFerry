@@ -53,11 +53,11 @@ impl UpdateStatus {
             Self::Current => tr("当前已是最新版本。").into(),
             Self::Prepared(version, None) => crate::tr_format!(
                 "已准备 {version}，下次启动时生效。",
-                "Version {version} is ready. Restart PaperRipple to apply it."
+                "Version {version} is ready. Restart FolioFerry to apply it."
             ),
             Self::Prepared(version, Some(bytes)) => crate::tr_format!(
                 "已准备 {version}，实际下载 {:.2} MiB。下次启动时生效。",
-                "Version {version} is ready ({:.2} MiB downloaded). Restart PaperRipple to apply it.",
+                "Version {version} is ready ({:.2} MiB downloaded). Restart FolioFerry to apply it.",
                 *bytes as f64 / 1_048_576.
             ),
             Self::CheckFailed(error) => crate::tr_format!(

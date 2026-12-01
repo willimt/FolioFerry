@@ -110,13 +110,18 @@ pub struct OpenedDocument {
     pub can_annotate: bool,
 }
 
-mod ocr;
-pub(crate) use ocr::Tool;
 type Documents = HashMap<u64, (u64, PdfDocument)>;
 type Reply<T> = Sender<Result<T, String>>;
 
+enum RenderTarget {
+    Reader {
+        enhance_text: bool,
+        hidden: Vec<usize>,
+    },
+    Thumbnail,
+}
+
 enum Command {
-    OcrStep(ocr::Step),
     CommitOriginal(
         u64,
         u64,
@@ -128,7 +133,7 @@ enum Command {
         u64,
         Option<PathBuf>,
         crate::pdf::doc_tools::Job,
-        Reply<crate::pdf::doc_tools::Outcome>,
+        Reply<String>,
     ),
     Open(
         u64,
@@ -138,9 +143,16 @@ enum Command {
         Weak<()>,
         Reply<OpenedDocument>,
     ),
-    Render(u64, usize, Viewport, bool, Reply<Page>),
+    Render(u64, usize, Viewport, RenderTarget, Reply<Page>),
     Measure(u64, std::ops::Range<usize>, Reply<Vec<Option<(f64, f64)>>>),
-    RenderTile(u64, usize, crate::pdf::RasterRegion, bool, Reply<Vec<u8>>),
+    RenderTile(
+        u64,
+        usize,
+        crate::pdf::RasterRegion,
+        bool,
+        Vec<usize>,
+        Reply<Vec<u8>>,
+    ),
     SelectText(u64, SelectionQuery, Reply<TextSelection>),
     ExportAnnotations(
         u64,
@@ -169,7 +181,6 @@ impl PdfService {
         thread::spawn(move || {
             let mut engine = None;
             let mut documents = Documents::new();
-            let mut exports = ocr::Exports::new();
             for (tab, command) in rx {
                 let current = |id| {
                     documents
@@ -179,7 +190,6 @@ impl PdfService {
                         .ok_or_else(|| tr("文档已切换").to_owned())
                 };
                 match command {
-                    Command::OcrStep(step) => step(&documents, &mut exports),
                     Command::CommitOriginal(id, new_id, dir, reply) if !reply.is_canceled() => {
                         let staged = dir.path().join("new.pdf");
                         let result = current(id).and_then(|doc| {
@@ -264,20 +274,17 @@ impl PdfService {
                         });
                         let _ = reply.send(sizes);
                     }
-                    Command::Render(id, index, viewport, enhance_text, reply)
-                        if !reply.is_canceled() =>
-                    {
-                        let _ = reply.send(
-                            current(id).and_then(|doc| render(doc, index, viewport, enhance_text)),
-                        );
+                    Command::Render(id, index, viewport, target, reply) if !reply.is_canceled() => {
+                        let _ = reply
+                            .send(current(id).and_then(|doc| render(doc, index, viewport, target)));
                     }
-                    Command::RenderTile(id, index, region, enhance_text, reply)
+                    Command::RenderTile(id, index, region, enhance_text, hidden, reply)
                         if !reply.is_canceled() =>
                     {
-                        let _ = reply.send(
-                            current(id)
-                                .and_then(|doc| doc.render_tile(index, region, enhance_text)),
-                        );
+                        let _ =
+                            reply.send(current(id).and_then(|doc| {
+                                doc.render_tile(index, region, enhance_text, &hidden)
+                            }));
                     }
                     Command::SelectText(id, query, reply) if !reply.is_canceled() => {
                         let result = current(id)
@@ -376,14 +383,9 @@ impl PdfWorker {
         &self,
         id: u64,
         snapshot: Option<PathBuf>,
-        tool: impl Into<Tool>,
-    ) -> Receiver<Result<crate::pdf::doc_tools::Outcome, String>> {
-        match tool.into() {
-            Tool::Document(job) => {
-                self.request(move |reply| Command::DocumentTool(id, snapshot, job, reply))
-            }
-            ocr => ocr::start(self, id, snapshot, ocr),
-        }
+        job: crate::pdf::doc_tools::Job,
+    ) -> Receiver<Result<String, String>> {
+        self.request(move |reply| Command::DocumentTool(id, snapshot, job, reply))
     }
     fn request<T>(&self, make: impl FnOnce(Reply<T>) -> Command) -> Receiver<Result<T, String>> {
         let (tx, rx) = oneshot::channel();
@@ -429,8 +431,29 @@ impl PdfWorker {
         index: usize,
         view: Viewport,
         enhance_text: bool,
+        hidden: Vec<usize>,
     ) -> Receiver<Result<Page, String>> {
-        self.request(|reply| Command::Render(id, index, view, enhance_text, reply))
+        self.request(|reply| {
+            Command::Render(
+                id,
+                index,
+                view,
+                RenderTarget::Reader {
+                    enhance_text,
+                    hidden,
+                },
+                reply,
+            )
+        })
+    }
+
+    pub fn render_thumbnail(
+        &self,
+        id: u64,
+        index: usize,
+        view: Viewport,
+    ) -> Receiver<Result<Page, String>> {
+        self.request(|reply| Command::Render(id, index, view, RenderTarget::Thumbnail, reply))
     }
 
     pub fn render_tile(
@@ -439,8 +462,9 @@ impl PdfWorker {
         index: usize,
         region: crate::pdf::RasterRegion,
         enhance_text: bool,
+        hidden: Vec<usize>,
     ) -> Receiver<Result<Vec<u8>, String>> {
-        self.request(|reply| Command::RenderTile(id, index, region, enhance_text, reply))
+        self.request(|reply| Command::RenderTile(id, index, region, enhance_text, hidden, reply))
     }
 
     // A single page per request lets display and word lookup work arrive between search pages.
@@ -512,12 +536,22 @@ fn render(
     doc: &PdfDocument,
     index: usize,
     viewport: Viewport,
-    enhance_text: bool,
+    target: RenderTarget,
 ) -> Result<Page, String> {
     let size = viewport.raster_size(doc.page_size(index)?);
+    let (bitmap, enhanced_text) = match target {
+        RenderTarget::Reader {
+            enhance_text,
+            hidden,
+        } => (
+            doc.render_for_screen(index, size, enhance_text, &hidden)?,
+            enhance_text,
+        ),
+        RenderTarget::Thumbnail => (doc.render_thumbnail(index, size)?, false),
+    };
     Ok(Page {
-        bitmap: doc.render_for_screen(index, size, enhance_text)?,
-        enhanced_text: enhance_text,
+        bitmap,
+        enhanced_text,
     })
 }
 
@@ -599,34 +633,6 @@ pub(crate) mod tests {
                 .is_empty()
         );
 
-        let sample = tempfile::tempdir().unwrap();
-        let scanned = sample.path().join("scan.pdf");
-        std::fs::write(&scanned, include_bytes!("pdf/fixtures/document-tools.pdf")).unwrap();
-        let owner = service.new_tab();
-        receive(owner.open(1, scanned.clone())).unwrap();
-        super::ocr::check_interleaving(
-            &owner,
-            &second,
-            scanned.clone(),
-            sample.path().join("canceled.pdf"),
-        );
-        if std::env::var_os("PAPERRIPPLE_TEST_OCR").is_some() {
-            let output = sample.path().join("finished.pdf");
-            let job = owner.document_tool(1, Some(scanned), Tool::Searchable(output.clone()));
-            assert!(matches!(
-                receive(job),
-                Ok(crate::pdf::doc_tools::Outcome::Done(_))
-            ));
-            let review = service.new_tab();
-            receive(review.open(1, output)).unwrap();
-            assert!(
-                !receive(review.search_page(1, 1, "River".into(), 8))
-                    .unwrap()
-                    .hits
-                    .is_empty()
-            );
-        }
-        drop(owner);
         drop(first);
         assert_eq!(
             receive(second.search_page(1, 0, "currents".into(), 4))

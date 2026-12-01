@@ -76,7 +76,9 @@ impl Reader {
             prompt.focus(window, cx);
             return;
         }
-        if let Some(NoteCard::Draft(draft)) = &self.notes.card {
+        if let Some(focus) = self.text_box_focus(cx) {
+            window.focus(&focus);
+        } else if let Some(NoteCard::Draft(draft)) = &self.notes.card {
             window.focus(&draft.input.focus_handle(cx));
         } else {
             window.focus(&self.focus);
@@ -121,7 +123,11 @@ impl Reader {
     }
 
     pub(super) fn toggle_note_tool(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.count == 0 || self.saving_annotations() || self.keep_draft(w, cx) {
+        if self.count == 0
+            || self.saving_annotations()
+            || self.keep_draft(w, cx)
+            || !self.commit_text_box(cx)
+        {
             return;
         }
         if !self.can_annotate {
@@ -163,7 +169,7 @@ impl Reader {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.saving_annotations() || self.keep_draft(w, cx) {
+        if self.saving_annotations() || self.keep_draft(w, cx) || !self.commit_text_box(cx) {
             return;
         }
         self.cancel_page_interaction();
@@ -205,7 +211,7 @@ impl Reader {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.keep_draft(w, cx) {
+        if self.keep_draft(w, cx) || !self.commit_text_box(cx) {
             return;
         }
         if note.editable {
@@ -235,6 +241,10 @@ impl Reader {
             w.focus(&self.focus);
             cx.notify();
         }
+    }
+
+    pub(super) fn apply_annotation_drafts(&mut self, cx: &mut Context<Self>) -> bool {
+        self.commit_text_box(cx) && self.apply_note_draft(cx)
     }
 
     pub(super) fn apply_note_draft(&mut self, cx: &mut Context<Self>) -> bool {
@@ -358,7 +368,7 @@ impl Reader {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let slot = self.layout.sheets[page];
-        let interactive = self.markup_hint().is_none() && !self.crop.active && !self.notes.placing;
+        let interactive = self.markup_hint().is_none() && !self.notes.placing;
         let area = |r: SearchRect| {
             div()
                 .absolute()

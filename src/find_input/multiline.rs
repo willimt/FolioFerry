@@ -1,13 +1,12 @@
 use super::*;
 use crate::i18n::tr;
 
-pub(super) fn line_height() -> Pixels {
-    px(21.)
-}
-
 #[derive(Default)]
 pub(super) struct Multiline {
     lines: Vec<WrappedLine>,
+    pub(super) line_height: Pixels,
+    pub(super) scale_line_height: bool,
+    pub(super) initial_click: Option<Point<Pixels>>,
     pub(super) origin: Point<Pixels>,
     pub(super) width: Pixels,
     scroll: Pixels,
@@ -23,11 +22,11 @@ impl Multiline {
             if byte <= start + line.len() {
                 return origin
                     + line
-                        .position_for_index(byte - start, line_height())
+                        .position_for_index(byte - start, self.line_height)
                         .unwrap_or_default();
             }
             start += line.len() + 1;
-            origin.y += line.size(line_height()).height;
+            origin.y += line.size(self.line_height).height;
         }
         origin
     }
@@ -39,10 +38,10 @@ impl Multiline {
         }
         let mut start: usize = 0;
         for line in &self.lines {
-            let h = line.size(line_height()).height;
+            let h = line.size(self.line_height).height;
             if pos.y < origin.y + h {
                 let byte = line
-                    .closest_index_for_position(pos - origin, line_height())
+                    .closest_index_for_position(pos - origin, self.line_height)
                     .unwrap_or_else(|i| i);
                 return start + byte;
             }
@@ -52,9 +51,14 @@ impl Multiline {
         start.saturating_sub(1)
     }
 
-    pub(super) fn pan(&mut self, delta: Pixels) {
-        self.scroll = (self.scroll - delta).clamp(px(0.), self.max_scroll);
+    pub(super) fn pan(&mut self, delta: Pixels) -> bool {
+        let next = (self.scroll - delta).clamp(px(0.), self.max_scroll);
+        if next == self.scroll {
+            return false;
+        }
+        self.scroll = next;
         self.follow_caret = false;
+        true
     }
 }
 
@@ -100,8 +104,19 @@ impl FindInput {
             })
             .collect();
         let layout = self.multiline.as_mut().unwrap();
-        layout.width = (bounds.size.width - px(2.)).max(px(1.));
+        layout.width = (bounds.size.width
+            - if layout.scale_line_height {
+                px(0.)
+            } else {
+                px(2.)
+            })
+        .max(px(1.));
         let font_size = style.font_size.to_pixels(w.rem_size());
+        layout.line_height = if layout.scale_line_height {
+            font_size * 1.4
+        } else {
+            px(21.)
+        };
         let Ok(lines) =
             w.text_system()
                 .shape_text(label, font_size, &runs, Some(layout.width), None)
@@ -110,37 +125,47 @@ impl FindInput {
         };
         layout.lines = lines.into_vec();
         let content_h: Pixels = layout.lines.iter().fold(px(0.), |height, line| {
-            height + line.size(line_height()).height
+            height + line.size(layout.line_height).height
         });
         layout.max_scroll = (content_h - bounds.size.height).max(px(0.));
         layout.origin = bounds.origin;
+        if let Some(click) = layout.initial_click.take() {
+            self.caret = self
+                .text
+                .floor_char_boundary(layout.hit(click).min(self.text.len()));
+            self.anchor = self.caret;
+        }
         let caret = layout.position(self.caret);
         if layout.follow_caret {
             let y = caret.y - bounds.top();
             layout.scroll = layout
                 .scroll
                 .min(y)
-                .max(y + line_height() - bounds.size.height);
+                .max(y + layout.line_height - bounds.size.height);
             layout.follow_caret = false;
         }
         layout.scroll = layout.scroll.clamp(px(0.), layout.max_scroll);
         layout.origin.y -= layout.scroll;
         let mut origin = layout.origin;
         for line in &layout.lines {
-            let h = line.size(line_height()).height;
+            let h = line.size(layout.line_height).height;
             if origin.y >= bounds.bottom() {
                 break;
             }
             if origin.y + h > bounds.top() {
-                let _ = line.paint_background(origin, line_height(), TextAlign::Left, None, w, cx);
-                let _ = line.paint(origin, line_height(), TextAlign::Left, None, w, cx);
+                let _ =
+                    line.paint_background(origin, layout.line_height, TextAlign::Left, None, w, cx);
+                let _ = line.paint(origin, layout.line_height, TextAlign::Left, None, w, cx);
             }
             origin.y += h;
         }
         if focused && selection.is_empty() {
             let origin = point(caret.x, caret.y - layout.scroll + px(3.));
             w.paint_quad(fill(
-                Bounds::new(origin, size(px(1.), line_height() - px(6.))),
+                Bounds::new(
+                    origin,
+                    size(px(1.), (layout.line_height - px(6.)).max(px(1.))),
+                ),
                 style.color,
             ));
         }

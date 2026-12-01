@@ -89,7 +89,7 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             language: crate::i18n::Language::default(),
-            update_feed: crate::update::DEFAULT_FEED.into(),
+            update_feed: crate::update::default_feed().into(),
             auto_check_updates: true,
             palette: Palette::Zed,
             custom_theme: CustomTheme::default(),
@@ -132,6 +132,7 @@ pub(crate) const SIGNATURE_FILES: [&str; 3] = [
     "handwritten-signature-2.json",
     "handwritten-signature-3.json",
 ];
+// These migration markers are persisted across releases and are shared with older clients.
 const FALLBACK_MARKER: &str = ".paperripple-fallback";
 const PROFILE_VERSION: &[u8] = b"2";
 
@@ -153,10 +154,29 @@ fn shell_folder(
 
 #[cfg(windows)]
 fn portable_directory(exe_dir: &Path) -> Option<PathBuf> {
-    if !exe_dir.join("PaperRipple.portable").is_file() {
-        return None;
+    crate::update::launcher_at(exe_dir)?;
+    let sid = current_user_sid()?;
+    Some(existing_profile(
+        exe_dir.join("FolioFerryData").join(&sid),
+        exe_dir.join("PaperRippleData").join(&sid),
+    ))
+}
+
+fn existing_profile(current: PathBuf, legacy: PathBuf) -> PathBuf {
+    // Reuse a previous profile in place, including downloaded dictionaries and pending drafts.
+    if !has_data(&current) && legacy.is_dir() {
+        legacy
+    } else {
+        current
     }
-    Some(exe_dir.join("PaperRippleData").join(current_user_sid()?))
+}
+
+fn profile_directory(root: PathBuf) -> PathBuf {
+    existing_profile(root.join("FolioFerry"), root.join("PaperRipple"))
+}
+
+pub(crate) fn data_dir_override() -> Option<std::ffi::OsString> {
+    env::var_os("FOLIOFERRY_DATA_DIR").or_else(|| env::var_os("PAPERRIPPLE_DATA_DIR"))
 }
 
 #[cfg(windows)]
@@ -208,12 +228,12 @@ fn same_profile(actual: Option<&Path>, inherited: Option<&Path>) -> bool {
 }
 
 fn resolve_data_dir() -> Result<PathBuf, String> {
-    if let Some(path) = env::var_os("PAPERRIPPLE_DATA_DIR") {
+    if let Some(path) = data_dir_override() {
         let path = PathBuf::from(path);
         return path
             .is_absolute()
             .then_some(path)
-            .ok_or_else(|| tr("PAPERRIPPLE_DATA_DIR 必须为绝对路径。").to_string());
+            .ok_or_else(|| tr("FOLIOFERRY_DATA_DIR 必须为绝对路径。").to_string());
     }
     let mut directories = Vec::new();
     #[cfg(windows)]
@@ -230,14 +250,15 @@ fn resolve_data_dir() -> Result<PathBuf, String> {
         // Shell redirections can expand %USERPROFILE% from a different account's environment.
         if same_profile(profile.as_deref(), inherited_profile.as_deref()) {
             let known = shell_folder(&FOLDERID_LocalAppData, KF_FLAG_DONT_VERIFY);
-            if let Some(legacy) = env::var_os("LOCALAPPDATA").map(PathBuf::from) {
-                if profile.as_ref().is_some_and(|p| legacy.starts_with(p))
-                    && has_data(&legacy.join("PaperRipple"))
-                {
-                    directories.push(legacy.join("PaperRipple"));
-                }
+            if let Some(legacy) = env::var_os("LOCALAPPDATA")
+                .map(PathBuf::from)
+                .filter(|path| profile.as_ref().is_some_and(|p| path.starts_with(p)))
+                .map(profile_directory)
+                .filter(|dir| has_data(dir))
+            {
+                directories.push(legacy);
             }
-            directories.extend(known.map(|root| root.join("PaperRipple")));
+            directories.extend(known.map(profile_directory));
         }
         directories.extend(
             shell_folder(
@@ -245,7 +266,7 @@ fn resolve_data_dir() -> Result<PathBuf, String> {
                 KF_FLAG_DONT_VERIFY | KF_FLAG_DEFAULT_PATH,
             )
             .or_else(|| profile.as_ref().map(|p| p.join("AppData").join("Local")))
-            .map(|p| p.join("PaperRipple")),
+            .map(profile_directory),
         );
         // Windows labels LocalLow for programs launched at low integrity. Use the
         // token's default path here to avoid expanding a different user's environment.
@@ -254,11 +275,15 @@ fn resolve_data_dir() -> Result<PathBuf, String> {
                 &FOLDERID_LocalAppDataLow,
                 KF_FLAG_DONT_VERIFY | KF_FLAG_DEFAULT_PATH,
             )
-            .map(|p| p.join("PaperRipple")),
+            .map(profile_directory),
         );
     }
     #[cfg(not(windows))]
-    directories.extend(env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("PaperRipple")));
+    directories.extend(
+        env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .map(profile_directory),
+    );
     directories.dedup();
     #[cfg(windows)]
     let portable = env::current_exe()
@@ -504,6 +529,9 @@ impl Preferences {
                 ));
             }
         };
+        if crate::update::is_official_feed(&prefs.update_feed) {
+            prefs.update_feed = crate::update::default_feed().into();
+        }
         prefs.default_zoom = prefs.default_zoom.clamp(50, 200);
         prefs.pen_color = prefs.pen_color.min(3);
         prefs.signature_slot = prefs.signature_slot.min(2);
@@ -542,9 +570,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn old_repository_feeds_follow_the_installed_edition_and_custom_feeds_stay_selected() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("preferences.json");
+        let default_feed = crate::update::default_feed();
+        let custom_feed = "https://example.org/updates/manifest.json";
+        for (configured, expected) in [
+            (
+                "https://raw.githubusercontent.com/willimt/PaperRipple/updates/manifest.json",
+                default_feed,
+            ),
+            (
+                "https://raw.githubusercontent.com/willimt/PaperRipple/updates/folioferry.json",
+                default_feed,
+            ),
+            (custom_feed, custom_feed),
+        ] {
+            let prefs = serde_json::json!({ "update_feed": configured });
+            fs::write(&path, serde_json::to_vec(&prefs).unwrap()).unwrap();
+            assert_eq!(
+                Preferences::load_at(&path, false).unwrap().update_feed,
+                expected
+            );
+        }
+    }
+
+    #[test]
     fn windows_editing_different_preferences_keep_both_changes() {
-        let directory =
-            env::temp_dir().join(format!("paperripple-settings-{}", std::process::id()));
+        let directory = env::temp_dir().join(format!("folioferry-settings-{}", std::process::id()));
         Preferences::update_at(&directory, |p| *p = Preferences::default()).unwrap();
         let start = std::sync::Barrier::new(2);
         std::thread::scope(|threads| {
@@ -580,7 +633,7 @@ mod tests {
 
     #[test]
     fn read_only_records_follow_the_writable_fallback_without_overwriting_new_progress() {
-        let root = env::temp_dir().join(format!("paperripple-location-{}", std::process::id()));
+        let root = env::temp_dir().join(format!("folioferry-location-{}", std::process::id()));
         let profile = root.join("profile");
         let portable = root.join("portable");
         fs::create_dir_all(&profile).unwrap();
@@ -622,7 +675,7 @@ mod tests {
 
     #[test]
     fn low_integrity_uses_the_accounts_low_folder_before_the_portable_drive() {
-        let root = env::temp_dir().join(format!("paperripple-locallow-{}", std::process::id()));
+        let root = env::temp_dir().join(format!("folioferry-locallow-{}", std::process::id()));
         let profile = root.join("Local");
         let low = root.join("LocalLow");
         let portable = root.join("Portable");
@@ -718,5 +771,20 @@ mod tests {
         assert_eq!(old.default_zoom, 125);
         assert!(old.lookup_enabled);
         assert_eq!(old.highlight_color, HighlightColor::Yellow);
+    }
+
+    #[test]
+    fn clean_installs_use_the_new_profile_and_existing_installs_keep_their_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let new = root.join("FolioFerry");
+        let old = root.join("PaperRipple");
+        assert_eq!(profile_directory(root.to_path_buf()), new);
+        fs::create_dir_all(&old).unwrap();
+        fs::write(old.join("session.json"), b"old tabs").unwrap();
+        assert_eq!(profile_directory(root.to_path_buf()), old);
+        fs::create_dir_all(&new).unwrap();
+        fs::write(new.join("session.json"), b"current tabs").unwrap();
+        assert_eq!(profile_directory(root.to_path_buf()), new);
     }
 }

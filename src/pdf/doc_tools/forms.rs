@@ -2,14 +2,9 @@ use crate::i18n::tr;
 pub(crate) mod edits;
 use super::*;
 #[derive(Clone, Debug)]
-pub(crate) struct Field {
-    pub index: i32,
+pub(super) struct Field {
     pub name: String,
-    pub caption: String,
-    pub option: String,
-    pub radio_unison: bool,
     pub kind: i32,
-    pub multiline: bool,
     pub value: String,
     pub choices: Vec<String>,
     pub selected_choice: Option<usize>,
@@ -130,14 +125,13 @@ pub(in crate::pdf) fn draw(
     bmp: Raw,
     area: RasterRegion,
     flags: i32,
-    collect_fields: bool,
-) -> Vec<links::PageLink> {
+) {
     let api = &doc.runtime.api;
     if unsafe { (api.FPDF_GetFormType)(doc.handle.raw) } != 1 {
-        return vec![];
+        return;
     }
     let Some(env) = FormPage::open(doc, page, index as i32) else {
-        return vec![];
+        return;
     };
     unsafe {
         (api.FPDF_FFLDraw)(
@@ -152,39 +146,6 @@ pub(in crate::pdf) fn draw(
             flags,
         );
     }
-    if !collect_fields {
-        return vec![];
-    }
-    (0..unsafe { (api.FPDFPage_GetAnnotCount)(page) })
-        .filter_map(|i| {
-            let raw = unsafe { (api.FPDFPage_GetAnnot)(page, i) };
-            if raw.is_null() {
-                return None;
-            }
-            let a = OwnedHandle {
-                raw,
-                close: api.FPDFPage_CloseAnnot,
-            };
-            let mut rect = [0.; 4];
-            unsafe {
-                if (api.FPDFAnnot_GetSubtype)(a.raw) != 20
-                    || (api.FPDFAnnot_GetFlags)(a.raw) & (1 | 2 | 32) != 0
-                    || !(2..=6).contains(&(api.FPDFAnnot_GetFormFieldType)(env.raw, a.raw))
-                    || (api.FPDFAnnot_GetRect)(a.raw, &mut rect) == 0
-                {
-                    return None;
-                }
-            }
-            let [l, t, r, b] = rect;
-            let [x0, y0] = links::project(api, page, l, t)?;
-            let [x1, y1] = links::project(api, page, r, b)?;
-            let region = links::LinkRegion::from_points([[x0, y0], [x1, y0], [x1, y1], [x0, y1]])?;
-            Some(links::PageLink {
-                regions: vec![region],
-                target: links::LinkAction::FormField(i),
-            })
-        })
-        .collect()
 }
 fn read_string(f: impl Fn(*mut u16, u32) -> u32) -> String {
     let bytes = f(ptr::null_mut(), 0);
@@ -200,7 +161,7 @@ fn read_string(f: impl Fn(*mut u16, u32) -> u32) -> String {
     }
     String::from_utf16_lossy(&buf)
 }
-fn get_field(env: &FormPage<'_>, ann: Raw, index: i32) -> Option<Field> {
+fn get_field(env: &FormPage<'_>, ann: Raw) -> Option<Field> {
     let api = env.api;
     let kind = unsafe { (api.FPDFAnnot_GetFormFieldType)(env.raw, ann) };
     if !(2..=6).contains(&kind) {
@@ -231,38 +192,23 @@ fn get_field(env: &FormPage<'_>, ann: Raw, index: i32) -> Option<Field> {
         _ if flags & (1 << 13) != 0 => "••••".into(),
         _ => read_string(|p, n| unsafe { (api.FPDFAnnot_GetFormFieldValue)(env.raw, ann, p, n) }),
     };
-    let option = if matches!(kind, 2 | 3) {
-        read_string(|p, n| unsafe { (api.FPDFAnnot_GetFormFieldExportValue)(env.raw, ann, p, n) })
-    } else {
-        String::new()
-    };
-    let caption = if kind != 3 || option.is_empty() {
-        name.clone()
-    } else {
-        format!("{name} · {option}")
-    };
     Some(Field {
-        index,
         name,
-        caption,
-        option,
-        radio_unison: flags & (1 << 25) != 0,
         kind,
-        multiline: kind == 6 && flags & (1 << 12) != 0,
         value,
         choices,
         selected_choice,
         readonly,
     })
 }
-pub(super) fn fields(doc: &PdfDocument, index: usize) -> Result<Vec<Field>, String> {
+#[cfg(test)]
+pub(super) fn fields(doc: &PdfDocument, index: usize) -> Result<Vec<(i32, Field)>, String> {
     let pg = doc.page(index)?;
     let api = &doc.runtime.api;
     if unsafe { (api.FPDF_GetFormType)(doc.handle.raw) } != 1 {
         return Ok(vec![]);
     }
     let env = FormPage::open(doc, pg.raw, index as i32).ok_or(tr("表单不可用"))?;
-    let may_fill = unsafe { (api.FPDF_GetDocPermissions)(doc.handle.raw) } & (256 | 32) != 0;
     let mut fields = Vec::new();
     for i in 0..unsafe { (api.FPDFPage_GetAnnotCount)(pg.raw) } {
         let raw = unsafe { (api.FPDFPage_GetAnnot)(pg.raw, i) };
@@ -274,10 +220,9 @@ pub(super) fn fields(doc: &PdfDocument, index: usize) -> Result<Vec<Field>, Stri
             close: api.FPDFPage_CloseAnnot,
         };
         if unsafe { (api.FPDFAnnot_GetSubtype)(a.raw) } == 20
-            && let Some(mut f) = get_field(&env, a.raw, i)
+            && let Some(f) = get_field(&env, a.raw)
         {
-            f.readonly |= !may_fill;
-            fields.push(f);
+            fields.push((i, f));
         }
     }
     Ok(fields)
@@ -299,7 +244,7 @@ pub(super) fn fill(
             raw,
             close: api.FPDFPage_CloseAnnot,
         };
-        let f = get_field(&env, a.raw, *i)
+        let f = get_field(&env, a.raw)
             .filter(|f| !f.readonly)
             .ok_or(tr("表单字段只读或类型不支持"))?;
         let text = value.text();
@@ -350,7 +295,7 @@ pub(super) fn fill(
             }
             (api.FORM_ForceToKillFocus)(env.raw);
         }
-        let after = get_field(&env, a.raw, *i).ok_or(tr("无法读取更新后的字段"))?;
+        let after = get_field(&env, a.raw).ok_or(tr("无法读取更新后的字段"))?;
         if choice.is_some() && after.selected_choice != choice
             || matches!(f.kind, 2 | 3 | 6)
                 && after.value.replace("\r\n", "\n").replace('\r', "\n")
@@ -375,24 +320,19 @@ pub(super) fn check_duplicate_choice_labels(engine: &PdfEngine) {
     let doc = engine.open(&source, None).unwrap();
     let original = fields(&doc, 0).unwrap();
     assert_eq!(original.len(), 2);
-    let mut edits = edits::FormEdits::default();
-    for field in &original {
+    let mut draft = Vec::new();
+    for (index, field) in &original {
         assert_eq!(field.choices, ["Other", "Other"]);
         assert_eq!(field.selected_choice, Some(0));
         assert_eq!(field.value, "A");
-        edits.change(
-            0,
-            field,
-            FieldValue::Choice {
-                index: 1,
-                label: "Other".into(),
-            },
-        );
-        assert_eq!(edits.selected_choice(0, field), Some(1));
+        assert_eq!(FieldValue::from("Other").choice_index(field), None);
+        draft.push(serde_json::json!({
+            "key": { "Name": field.name }, "page": 0, "index": index,
+            "value": { "index": 1, "label": "Other" }, "option": ""
+        }));
     }
-    let draft = serde_json::to_vec(&edits.logical.into_values().collect::<Vec<_>>()).unwrap();
     let restored =
-        edits::FormEdits::restore(1, Vec::new(), serde_json::from_slice(&draft).unwrap());
+        edits::FormEdits::restore(1, Vec::new(), serde_json::from_value(draft.into()).unwrap());
     doc.run_document_tool(
         Some(&source),
         Job::Fill {
@@ -404,7 +344,7 @@ pub(super) fn check_duplicate_choice_labels(engine: &PdfEngine) {
     )
     .unwrap();
     let filled = engine.open(&output, None).unwrap();
-    for field in fields(&filled, 0).unwrap() {
+    for (_, field) in fields(&filled, 0).unwrap() {
         assert_eq!(field.selected_choice, Some(1), "{}", field.name);
         assert_eq!(field.value, "B", "{}", field.name);
     }

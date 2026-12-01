@@ -1,12 +1,28 @@
 use crate::pdf::{
+    graphics::{Graphic, Kind},
     highlights::Highlight,
     notes::{Note, NoteTextEdit},
 };
 use std::collections::{BTreeMap, HashMap};
 
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
+pub(in crate::ui) enum TextBoxId {
+    Embedded { page: usize, index: usize },
+    Local(usize),
+}
+
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(super) enum Edit {
-    Graphic(crate::pdf::graphics::Graphic),
+    Graphic(Graphic),
+    ReplaceTextBox {
+        id: TextBoxId,
+        graphic: Graphic,
+        // Rebuilt from the active history when replaying a recovery file.
+        #[serde(skip)]
+        previous: Option<usize>,
+    },
     Highlight(Highlight),
     Note {
         id: u64,
@@ -31,7 +47,8 @@ pub(in crate::ui) struct AnnotationEditor {
     saved_cursor: Option<usize>,
     saved_empty: bool,
     by_page: HashMap<usize, Vec<PageMark>>,
-    graphics_by_page: HashMap<usize, Vec<usize>>,
+    // Points to the current version while retaining the original stacking order.
+    graphics_by_page: BTreeMap<(usize, TextBoxId), usize>,
     highlight_count: usize,
     notes: BTreeMap<(usize, u64), Note>,
     embedded_text: BTreeMap<(usize, usize), String>,
@@ -48,7 +65,7 @@ impl Default for AnnotationEditor {
             saved_cursor: Some(0),
             saved_empty: true,
             by_page: HashMap::new(),
-            graphics_by_page: HashMap::new(),
+            graphics_by_page: BTreeMap::new(),
             highlight_count: 0,
             notes: BTreeMap::new(),
             embedded_text: BTreeMap::new(),
@@ -60,23 +77,93 @@ impl Default for AnnotationEditor {
 }
 
 impl AnnotationEditor {
-    pub(in crate::ui) fn graphics_on_page(
+    fn page_graphics(&self, page: usize) -> impl DoubleEndedIterator<Item = (TextBoxId, &Graphic)> {
+        let first = (page, TextBoxId::Embedded { page, index: 0 });
+        let last = (page, TextBoxId::Local(usize::MAX));
+        self.graphics_by_page
+            .range(first..=last)
+            .map(|(&(_, id), &i)| (id, self.graphic_at(i)))
+    }
+
+    fn graphic_at(&self, i: usize) -> &Graphic {
+        match &self.history[i] {
+            Edit::Graphic(g) | Edit::ReplaceTextBox { graphic: g, .. } => g,
+            _ => unreachable!("graphic page index"),
+        }
+    }
+
+    pub(in crate::ui) fn graphics_on_page(&self, page: usize) -> impl Iterator<Item = &Graphic> {
+        self.page_graphics(page).map(|(_, g)| g)
+    }
+
+    pub(in crate::ui) fn text_boxes_on_page(
         &self,
         page: usize,
-    ) -> impl Iterator<Item = &crate::pdf::graphics::Graphic> {
-        let indices = self
-            .graphics_by_page
-            .get(&page)
-            .map_or(&[][..], Vec::as_slice);
-        indices[..indices.partition_point(|&i| i < self.cursor)]
-            .iter()
-            .map(|&i| match &self.history[i] {
-                Edit::Graphic(g) => g,
-                _ => unreachable!("graphic page index"),
+    ) -> impl DoubleEndedIterator<Item = (TextBoxId, &Graphic)> {
+        self.page_graphics(page)
+            .filter(|(_, g)| g.kind == Kind::Text)
+    }
+
+    pub(in crate::ui) fn edited_pdf_text_box_indices(
+        &self,
+        page: usize,
+    ) -> impl Iterator<Item = usize> {
+        let embedded = |index| (page, TextBoxId::Embedded { page, index });
+        self.graphics_by_page
+            .range(embedded(0)..=embedded(usize::MAX))
+            .filter_map(|((_, id), _)| match id {
+                TextBoxId::Embedded { index, .. } => Some(*index),
+                TextBoxId::Local(_) => None,
             })
     }
-    pub(super) fn recovery_edits(&self) -> Vec<Edit> {
-        self.history[..self.cursor].to_vec()
+
+    pub(in crate::ui) fn text_box(&self, id: TextBoxId) -> Option<&Graphic> {
+        let page = match id {
+            TextBoxId::Embedded { page, .. } => page,
+            TextBoxId::Local(i) => match self.history.get(i)? {
+                Edit::Graphic(g) if g.kind == Kind::Text => g.page,
+                _ => return None,
+            },
+        };
+        self.graphics_by_page
+            .get(&(page, id))
+            .map(|&i| self.graphic_at(i))
+    }
+
+    fn text_box_edit(id: Option<TextBoxId>, mut graphic: Graphic) -> Edit {
+        graphic.source_index = match id {
+            Some(TextBoxId::Embedded { index, .. }) => Some(index),
+            _ => None,
+        };
+        match id {
+            None => Edit::Graphic(graphic),
+            Some(id) => Edit::ReplaceTextBox {
+                id,
+                graphic,
+                previous: None,
+            },
+        }
+    }
+
+    pub(in crate::ui) fn set_text_box(
+        &mut self,
+        id: Option<TextBoxId>,
+        graphic: Graphic,
+    ) -> TextBoxId {
+        let key = id.unwrap_or(TextBoxId::Local(self.cursor));
+        self.push(Self::text_box_edit(id, graphic));
+        key
+    }
+
+    pub(super) fn recovery_edits(
+        &self,
+        pending: Option<(Option<TextBoxId>, Graphic)>,
+    ) -> Vec<Edit> {
+        let mut edits = self.history[..self.cursor].to_vec();
+        if let Some((id, graphic)) = pending {
+            edits.push(Self::text_box_edit(id, graphic));
+        }
+        edits
     }
     pub(super) fn restore_edits(&mut self, history: Vec<Edit>) {
         for edit in history {
@@ -89,20 +176,17 @@ impl AnnotationEditor {
         self.saved_cursor = Some(0);
         self.saved_empty = true;
     }
-    pub(in crate::ui) fn graphics(&self) -> impl Iterator<Item = &crate::pdf::graphics::Graphic> {
-        self.history[..self.cursor].iter().filter_map(|e| {
-            if let Edit::Graphic(g) = e {
-                Some(g)
-            } else {
-                None
-            }
-        })
+    pub(in crate::ui) fn graphics(&self) -> impl Iterator<Item = &Graphic> {
+        self.graphics_by_page.values().map(|&i| self.graphic_at(i))
     }
     pub(in crate::ui) fn add_graphic(&mut self, g: crate::pdf::graphics::Graphic) {
         self.push(Edit::Graphic(g));
     }
     pub(in crate::ui) fn has_annotations(&self) -> bool {
-        self.highlight_count > 0 || !self.notes.is_empty() || !self.embedded_text.is_empty()
+        self.highlight_count > 0
+            || !self.notes.is_empty()
+            || !self.embedded_text.is_empty()
+            || !self.graphics_by_page.is_empty()
     }
 
     pub(super) fn dirty(&self) -> bool {
@@ -220,16 +304,20 @@ impl AnnotationEditor {
         }
     }
 
-    fn push(&mut self, edit: Edit) {
+    fn push(&mut self, mut edit: Edit) {
+        if let Edit::ReplaceTextBox {
+            id,
+            graphic,
+            previous,
+        } = &mut edit
+        {
+            *previous = self.graphics_by_page.get(&(graphic.page, *id)).copied();
+        }
         if self.can_redo() {
             if self.saved_cursor.is_some_and(|saved| saved > self.cursor) {
                 self.saved_cursor = None;
             }
             self.history.truncate(self.cursor);
-            self.graphics_by_page.retain(|_, entries| {
-                entries.truncate(entries.partition_point(|i| *i < self.cursor));
-                !entries.is_empty()
-            });
             self.by_page.retain(|_, entries| {
                 entries.truncate(entries.partition_point(|entry| entry.edit < self.cursor));
                 !entries.is_empty()
@@ -242,12 +330,6 @@ impl AnnotationEditor {
                     page_in_edit: index,
                 });
             }
-        }
-        if let Edit::Graphic(g) = &edit {
-            self.graphics_by_page
-                .entry(g.page)
-                .or_default()
-                .push(self.cursor);
         }
         self.history.push(edit);
         self.step(true);
@@ -268,7 +350,27 @@ impl AnnotationEditor {
             self.cursor
         };
         match &self.history[index] {
-            Edit::Highlight(_) | Edit::Graphic(_) => {
+            Edit::Graphic(g) => {
+                let key = (g.page, TextBoxId::Local(index));
+                if redo {
+                    self.graphics_by_page.insert(key, index);
+                } else {
+                    self.graphics_by_page.remove(&key);
+                }
+            }
+            Edit::ReplaceTextBox {
+                id,
+                graphic,
+                previous,
+            } => {
+                let key = (graphic.page, *id);
+                if let Some(version) = if redo { Some(index) } else { *previous } {
+                    self.graphics_by_page.insert(key, version);
+                } else {
+                    self.graphics_by_page.remove(&key);
+                }
+            }
+            Edit::Highlight(_) => {
                 if redo {
                     self.highlight_count += 1;
                 } else {
@@ -319,6 +421,80 @@ mod tests {
             y: 0.4,
             text: text.into(),
         }
+    }
+
+    fn text_box(text: &str, x: f32) -> Graphic {
+        Graphic {
+            kind: Kind::Text,
+            page: 0,
+            color: [0; 3],
+            weight: 1.,
+            caption: Some(text.into()),
+            paths: vec![vec![[x, 0.2], [x + 0.1, 0.3]]],
+            image: None,
+            source_index: None,
+            text_layout: Some(crate::pdf::graphics::TextLayout {
+                bounds: [x, 0.2, x + 0.1, 0.3],
+                font_size: 12.,
+            }),
+        }
+    }
+
+    #[test]
+    fn editing_and_moving_boxes_preserves_z_order_and_pdf_identity_through_recovery() {
+        let mut editor = AnnotationEditor::default();
+        let local = editor.set_text_box(None, text_box("first", 0.1));
+        let other = editor.set_text_box(None, text_box("second", 0.4));
+        let embedded = TextBoxId::Embedded { page: 0, index: 2 };
+        editor.set_text_box(Some(embedded), text_box("updated original", 0.3));
+        assert_eq!(
+            editor.edited_pdf_text_box_indices(0).collect::<Vec<_>>(),
+            [2]
+        );
+        assert_eq!(editor.edited_pdf_text_box_indices(1).count(), 0);
+        editor.mark_saved();
+        editor.set_text_box(Some(local), text_box("moved", 0.6));
+        assert_eq!(
+            editor
+                .text_boxes_on_page(0)
+                .map(|(id, _)| id)
+                .collect::<Vec<_>>(),
+            [embedded, local, other]
+        );
+        assert!(editor.step(false));
+        assert!(!editor.dirty());
+        assert_eq!(
+            editor.text_box(local).unwrap().text_layout.unwrap().bounds[0],
+            0.1
+        );
+        assert!(editor.step(true));
+        assert_eq!(
+            editor.text_box(local).unwrap().text_layout.unwrap().bounds[0],
+            0.6
+        );
+
+        let pending = text_box("uncommitted\n修改", 0.7);
+        let draft =
+            serde_json::to_vec(&editor.recovery_edits(Some((Some(embedded), pending)))).unwrap();
+        let mut recovered = AnnotationEditor::default();
+        recovered.restore_edits(serde_json::from_slice(&draft).unwrap());
+        assert_eq!(recovered.graphics().count(), 3);
+        let restored = recovered.text_box(embedded).unwrap();
+        assert_eq!(restored.caption.as_deref(), Some("uncommitted\n修改"));
+        assert_eq!(restored.source_index, Some(2));
+        assert_eq!(restored.text_layout.unwrap().bounds[0], 0.7);
+        assert!(recovered.step(false));
+        assert_eq!(
+            recovered.text_box(embedded).unwrap().caption.as_deref(),
+            Some("updated original")
+        );
+        assert!(recovered.step(false));
+        assert!(recovered.step(false));
+        assert!(recovered.text_box(embedded).is_none());
+        assert_eq!(recovered.edited_pdf_text_box_indices(0).count(), 0);
+        recovered.set_text_box(Some(other), text_box("branch", 0.4));
+        assert!(!recovered.can_redo());
+        assert_eq!(recovered.graphics().count(), 2);
     }
 
     #[test]

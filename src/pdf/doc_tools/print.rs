@@ -198,7 +198,7 @@ pub(super) fn check_virtual(doc: &PdfDocument, file: &std::path::Path) {
     let path = HSTRING::from(file.as_os_str());
     let info = DOCINFOW {
         cbSize: std::mem::size_of::<DOCINFOW>() as i32,
-        lpszDocName: w!("PaperRipple QA"),
+        lpszDocName: w!("FolioFerry QA"),
         lpszOutput: PCWSTR(path.as_ptr()),
         ..Default::default()
     };

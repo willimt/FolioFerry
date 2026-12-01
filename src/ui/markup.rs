@@ -7,6 +7,9 @@ use crate::pdf::{
 };
 mod lettering;
 mod panel;
+mod text_box;
+use super::highlights::TextBoxId;
+use text_box::PageTextEditor;
 mod tools;
 
 #[derive(Default)]
@@ -25,8 +28,7 @@ pub(in crate::ui) struct MarkupTool {
     sample: Vec<Vec<Vertex>>,
     template: Option<Template>,
     images: HashMap<usize, Arc<gpui::Image>>,
-    text_input: Option<Entity<FindInput>>,
-    editing_text: bool,
+    text_editor: Option<PageTextEditor>,
     summary: bool,
     original_rows: Vec<crate::pdf::graphics::Listing>,
     scanned: usize,
@@ -45,7 +47,6 @@ struct TemplateData {
 struct Template {
     data: TemplateData,
     picture: Option<Arc<Picture>>,
-    caption: Option<String>,
 }
 pub(crate) const INKS: [[u8; 3]; 4] = [[35, 49, 67], [191, 61, 65], [43, 108, 170], [46, 130, 87]];
 impl Reader {
@@ -59,7 +60,6 @@ impl MarkupTool {
         self.summary = false;
         self.pad = false;
         self.drawing_pad = false;
-        self.editing_text = false;
     }
     pub(in crate::ui) fn cache_image(&mut self, pic: &Arc<Picture>) {
         self.images
@@ -72,7 +72,7 @@ impl MarkupTool {
 
 impl Reader {
     pub(super) fn markup_active(&self) -> bool {
-        self.markup.panel || self.markup.mode.is_some()
+        self.markup.panel || self.markup.mode.is_some() || self.text_box_open()
     }
     pub(super) fn stop_drawing(&mut self) {
         if self.markup_hint().is_some_and(|hint| hint == self.message) {
@@ -102,7 +102,8 @@ impl Reader {
     pub(super) fn markup_hint(&self) -> Option<&'static str> {
         self.markup.mode.map(|k| match k {
             Kind::Ink => tr("画笔 · 按住拖动，Esc 结束"),
-            Kind::Signature | Kind::Stamp | Kind::Text => tr("单击放置，或拖动调整大小 · Esc 取消"),
+            Kind::Text => tr("单击页面输入文字 · Esc 取消"),
+            Kind::Signature | Kind::Stamp => tr("单击放置，或拖动调整大小 · Esc 取消"),
             _ => tr("拖动绘制图形 · Esc 结束"),
         })
     }
@@ -112,20 +113,8 @@ impl Reader {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let editing_text = self.markup.editing_text
-            && self
-                .markup
-                .text_input
-                .as_ref()
-                .is_some_and(|i| i.focus_handle(cx).is_focused(w));
-        if editing_text
-            && self
-                .markup
-                .text_input
-                .as_ref()
-                .is_some_and(|i| i.read(cx).is_composing())
-        {
-            return true;
+        if self.text_box_open() {
+            return self.text_box_key(event, w, cx);
         }
         if event.keystroke.key == "escape" && self.markup_active() {
             self.markup.close_panel();
@@ -135,14 +124,7 @@ impl Reader {
             cx.notify();
             return true;
         }
-        if editing_text && event.keystroke.modifiers.control && event.keystroke.key == "enter" {
-            if !event.is_held {
-                self.prepare_text(w, cx);
-            }
-            cx.stop_propagation();
-            return true;
-        }
-        editing_text && event.keystroke.key != "tab"
+        false
     }
     fn select_draw(&mut self, kind: Kind, w: &mut Window, cx: &mut Context<Self>) {
         if self.saving_annotations() || !self.can_annotate {
@@ -155,13 +137,12 @@ impl Reader {
             cx.notify();
             return;
         }
-        if !self.apply_note_draft(cx) {
+        if !self.prepare_tool_panel(cx) {
             return;
         }
-        self.cancel_page_interaction();
+        self.dismiss_doc_tools();
         self.selection = Default::default();
         self.markup.mode = Some(kind);
-        self.markup.close_panel();
         self.message = self.markup_hint().unwrap_or_default().to_owned();
         w.focus(&self.focus);
         cx.notify();
@@ -172,6 +153,13 @@ impl Reader {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.text_box_down(e, w, cx) {
+            return true;
+        }
+        if self.markup.mode == Some(Kind::Text) {
+            cx.stop_propagation();
+            return true;
+        }
         if self.markup.mode.is_none() || self.saving_annotations() {
             return false;
         }
@@ -193,6 +181,7 @@ impl Reader {
         ]
     }
     pub(super) fn cancel_interrupted_stroke(&mut self, cx: &mut Context<Self>) {
+        self.end_text_box_drag(cx);
         if self.markup.drawing_pad || !self.markup.stroke.is_empty() {
             self.markup.drawing_pad = false;
             self.markup.stroke.clear();
@@ -200,7 +189,21 @@ impl Reader {
             cx.notify();
         }
     }
+    fn clamped_page_point(&self, page: usize, pos: Point<Pixels>) -> Option<[f32; 2]> {
+        let sheet = self.layout.sheets.get(page)?;
+        let cursor = pos - self.scroll.bounds().origin;
+        let pan = self.scroll.offset();
+        let left = sheet.screen_left(self.viewport_width, -f32::from(pan.x));
+        Some([
+            ((f32::from(cursor.x) - left) / sheet.width).clamp(0., 1.),
+            ((f32::from(cursor.y - pan.y) - sheet.top) / sheet.height).clamp(0., 1.),
+        ])
+    }
+
     pub(super) fn markup_move(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) -> bool {
+        if self.drag_text_box(pos, cx) {
+            return true;
+        }
         if self.markup.drawing_pad {
             let pt = self.pad_vertex(pos);
             if let Some(path) = self.markup.sample.last_mut() {
@@ -229,6 +232,10 @@ impl Reader {
         true
     }
     pub(super) fn markup_up(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) -> bool {
+        if self.drag_text_box(pos, cx) {
+            self.end_text_box_drag(cx);
+            return true;
+        }
         if !self.markup_move(pos, cx) {
             return false;
         }
@@ -245,15 +252,14 @@ impl Reader {
                 paths: vec![std::mem::take(&mut self.markup.stroke)],
                 image: None,
                 caption: None,
+                source_index: None,
+                text_layout: None,
             })
         } else {
             self.markup.preview.take()
         };
         if let Some(graphic) = graphic {
-            if graphic.kind == Kind::Text {
-                self.markup.text_input = None;
-            }
-            if matches!(graphic.kind, Kind::Signature | Kind::Stamp | Kind::Text) {
+            if matches!(graphic.kind, Kind::Signature | Kind::Stamp) {
                 self.stop_drawing();
             }
             self.annotations.add_graphic(graphic);
@@ -277,9 +283,8 @@ impl Reader {
         }
         let color = self.ink_color();
         let mut image = None;
-        let mut caption = None;
         let paths = match mode {
-            Kind::Ink => return None,
+            Kind::Ink | Kind::Text => return None,
             Kind::Rectangle => vec![vec![[ax, ay], [bx, ay], [bx, by], [ax, by], [ax, ay]]],
             Kind::Ellipse => {
                 let mut path = Vec::new();
@@ -310,7 +315,7 @@ impl Reader {
                 };
                 vec![vec![[ax, ay], end], vec![side(1.), end, side(-1.)]]
             }
-            Kind::Signature | Kind::Stamp | Kind::Text => {
+            Kind::Signature | Kind::Stamp => {
                 let template = self.markup.template.as_ref()?;
                 let asp = template.data.aspect;
                 let extent = if ((bx - ax) * pw).abs().max(((by - ay) * ph).abs()) < 4. {
@@ -325,7 +330,6 @@ impl Reader {
                 let x = ax.min(bx).min(1. - w);
                 let y = ay.min(by).min(1. - h);
                 image = template.picture.clone();
-                caption = template.caption.clone();
                 template
                     .data
                     .paths
@@ -345,13 +349,16 @@ impl Reader {
             weight: if self.prefs.thick_pen { 2.8 } else { 1.4 },
             paths,
             image,
-            caption,
+            source_index: None,
+            text_layout: None,
+            caption: None,
         })
     }
     pub(super) fn markup_sheet(
         &self,
         mut sheet: Stateful<Div>,
         page: usize,
+        c: Colors,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         if self.markup.mode.is_some() {
@@ -390,12 +397,49 @@ impl Reader {
         if batch_start < count || drawing_ink {
             sheet = sheet.child(self.vector_layer(page, batch_start..count, drawing_ink, cx));
         }
-        sheet
+        sheet.children(self.page_text_editor(page, c, cx))
+    }
+
+    pub(super) fn hidden_text_boxes(&self, page: usize) -> Vec<usize> {
+        let mut indices: Vec<_> = self.annotations.edited_pdf_text_box_indices(page).collect();
+        if let Some(TextBoxId::Embedded {
+            page: active_page,
+            index,
+        }) = self.markup.text_editor.as_ref().and_then(|e| e.id)
+            && active_page == page
+            && let Err(pos) = indices.binary_search(&index)
+        {
+            indices.insert(pos, index);
+        }
+        indices
     }
 
     fn sheet_graphics(&self, page: usize) -> impl Iterator<Item = &Graphic> {
-        self.annotations
-            .graphics_on_page(page)
+        let editing = self
+            .markup
+            .text_editor
+            .as_ref()
+            .and_then(|editor| editor.id);
+        let raster = self.cache.get(&page);
+        let existing = raster.into_iter().flat_map(move |r| {
+            r.text_boxes.iter().filter(move |g| {
+                let Some(index) = g.source_index else {
+                    return false;
+                };
+                let id = TextBoxId::Embedded { page, index };
+                r.hidden_text_boxes.binary_search(&index).is_ok()
+                    && editing != Some(id)
+                    && self.annotations.text_box(id).is_none()
+            })
+        });
+        let hidden = editing.and_then(|id| self.annotations.text_box(id));
+        existing
+            .chain(self.annotations.graphics_on_page(page).filter(move |g| {
+                !hidden.is_some_and(|edited| std::ptr::eq(*g, edited))
+                    && g.source_index.is_none_or(|index| {
+                        raster.is_some_and(|r| r.hidden_text_boxes.binary_search(&index).is_ok())
+                    })
+            }))
             .chain(self.markup.preview.as_ref().filter(|g| g.page == page))
     }
 
