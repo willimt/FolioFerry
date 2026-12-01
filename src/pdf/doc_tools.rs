@@ -1,4 +1,5 @@
 use super::*;
+use crate::i18n::tr;
 use same_file::Handle;
 use std::io;
 use tempfile::NamedTempFile;
@@ -54,21 +55,26 @@ pub(crate) enum Outcome {
 
 pub(crate) fn page_range(text: &str, count: usize) -> Result<Vec<usize>, String> {
     if count == 0 {
-        return Err("文档没有页面".into());
+        return Err(tr("文档没有页面").into());
     }
     let parse = |s: &str| {
         s.trim()
             .parse::<usize>()
             .ok()
             .filter(|n| (1..=count).contains(n))
-            .ok_or_else(|| format!("页码应介于 1 和 {count} 之间"))
+            .ok_or_else(|| {
+                crate::tr_format!(
+                    "页码应介于 1 和 {count} 之间",
+                    "Enter a page number between 1 and {count}"
+                )
+            })
     };
     let mut result = Vec::new();
     for item in text.split([',', '，']) {
         if let Some((a, b)) = item.split_once('-') {
             let (a, b) = (parse(a)?, parse(b)?);
             if result.len() + a.abs_diff(b) + 1 > 100_000 {
-                return Err("页码范围过大".into());
+                return Err(tr("页码范围过大").into());
             }
             if a <= b {
                 result.extend((a..=b).map(|p| p - 1));
@@ -79,7 +85,7 @@ pub(crate) fn page_range(text: &str, count: usize) -> Result<Vec<usize>, String>
             result.push(parse(item)? - 1);
         }
         if result.len() > 100_000 {
-            return Err("页码范围过大".into());
+            return Err(tr("页码范围过大").into());
         }
     }
     Ok(result)
@@ -124,7 +130,7 @@ impl OutputTarget {
     fn check_open(&self, protected: &[(PathBuf, Handle)]) -> Result<(), String> {
         for (p, handle) in protected {
             if crate::session::same_path(p, &self.path) || self.old.as_ref() == Some(handle) {
-                return Err("输出文件与打开的文档或合并源文件相同，请选择新名称。".into());
+                return Err(tr("输出文件与打开的文档或合并源文件相同，请选择新名称。").into());
             }
         }
         Ok(())
@@ -136,15 +142,15 @@ impl OutputTarget {
     ) -> Result<Outcome, String> {
         let path = self.path.as_path();
         let old = self.old;
-        let mut temp = NamedTempFile::new_in(path.parent().ok_or("输出路径无效")?)
+        let mut temp = NamedTempFile::new_in(path.parent().ok_or(tr("输出路径无效"))?)
             .map_err(|e| e.to_string())?;
         write(temp.as_file_mut())?;
         temp.as_file_mut().sync_all().map_err(|e| e.to_string())?;
         if canceled() {
-            return Err("操作已取消".into());
+            return Err(tr("操作已取消").into());
         }
         if existing(path)? != old {
-            return Err("输出目标已变化，请重新选择文件".into());
+            return Err(tr("输出目标已变化，请重新选择文件").into());
         }
         let replace = old.is_some();
         drop(old);
@@ -153,8 +159,12 @@ impl OutputTarget {
         } else {
             temp.persist_noclobber(path)
         }
-        .map_err(|e| format!("保存失败：{}", e.error))?;
-        Ok(Outcome::Done(format!("已保存：{}", path.display())))
+        .map_err(|e| crate::tr_format!("保存失败：{}", "Could not save: {}", e.error))?;
+        Ok(Outcome::Done(crate::tr_format!(
+            "已保存：{}",
+            "Saved to {}",
+            path.display()
+        )))
     }
 }
 
@@ -197,28 +207,28 @@ impl PdfDocument {
         };
         match job {
             Job::Split { pages, folder } => {
-                doc.permission(8 | 1024, "文档权限禁止拆分页面")?;
+                doc.permission(8 | 1024, tr("文档权限禁止拆分页面"))?;
                 if unsafe { (api.FPDF_GetSecurityHandlerRevision)(doc.handle.raw) } >= 0
                     || unsafe { (api.FPDF_GetFormType)(doc.handle.raw) } != 0
                 {
-                    return Err("此文档包含加密或交互表单，逐页拆分会破坏相关数据。".into());
+                    return Err(tr("此文档包含加密或交互表单，逐页拆分会破坏相关数据。").into());
                 }
                 if pages.is_empty() || pages.iter().any(|&p| p >= doc.count) {
-                    return Err("拆分页码无效".into());
+                    return Err(tr("拆分页码无效").into());
                 }
                 if folder.try_exists().map_err(|e| e.to_string())? {
-                    return Err("输出目录已存在，请选择其他目录。".into());
+                    return Err(tr("输出目录已存在，请选择其他目录。").into());
                 }
-                let dir = tempfile::tempdir_in(folder.parent().ok_or("输出目录无效")?)
+                let dir = tempfile::tempdir_in(folder.parent().ok_or(tr("输出目录无效"))?)
                     .map_err(|e| e.to_string())?;
                 let source_outline = SourceOutline::read(doc);
                 for (order, &page) in pages.iter().enumerate() {
                     if canceled() {
-                        return Err("已取消拆分".into());
+                        return Err(tr("已取消拆分").into());
                     }
                     let raw = unsafe { (api.FPDF_CreateNewDocument)() };
                     if raw.is_null() {
-                        return Err("无法创建拆分副本".into());
+                        return Err(tr("无法创建拆分副本").into());
                     }
                     let out = OwnedHandle {
                         raw,
@@ -228,9 +238,14 @@ impl PdfDocument {
                         (api.FPDF_ImportPagesByIndex)(out.raw, doc.handle.raw, &(page as i32), 1, 0)
                     } == 0
                     {
-                        return Err("无法提取页面".into());
+                        return Err(tr("无法提取页面").into());
                     }
-                    let name = format!("{:04}-第{}页.pdf", order + 1, page + 1);
+                    let name = crate::tr_format!(
+                        "{:04}-第{}页.pdf",
+                        "{:04}-page-{}.pdf",
+                        order + 1,
+                        page + 1
+                    );
                     let mut file = File::options()
                         .create_new(true)
                         .read(true)
@@ -243,8 +258,9 @@ impl PdfDocument {
                     file.sync_all().map_err(|e| e.to_string())?;
                 }
                 std::fs::rename(dir.path(), &folder).map_err(|e| e.to_string())?;
-                Ok(Outcome::Done(format!(
+                Ok(Outcome::Done(crate::tr_format!(
                     "已拆分 {} 页至 {}",
+                    "Pages extracted: {}. Destination: {}",
                     pages.len(),
                     folder.display()
                 )))
@@ -255,12 +271,12 @@ impl PdfDocument {
                 title,
                 owner,
             } => {
-                doc.permission(4, "文档权限不允许打印")?;
+                doc.permission(4, tr("文档权限不允许打印"))?;
                 print::print(doc, &title, actual_size, annotations, owner, &canceled)
                     .map(Outcome::Done)
             }
             Job::Region { page, bounds } => {
-                doc.permission(16, "文档权限不允许复制页面图片")?;
+                doc.permission(16, tr("文档权限不允许复制页面图片"))?;
                 let image = doc.render(page, doc.safe_bitmap_width(page, 3200)?)?;
                 let [x0, y0, x1, y1] = bounds;
                 if !bounds
@@ -269,7 +285,7 @@ impl PdfDocument {
                     || x0 >= x1
                     || y0 >= y1
                 {
-                    return Err("请在同一页拖出截图区域".into());
+                    return Err(tr("请在同一页拖出截图区域").into());
                 }
                 let left = (x0 * f64::from(image.width)).floor() as u32;
                 let right = (x1 * f64::from(image.width)).ceil() as u32;
@@ -296,7 +312,7 @@ impl PdfDocument {
                 Ok(Outcome::Clipboard(bytes))
             }
             Job::Image { page, path } => {
-                doc.permission(16, "文档权限不允许导出页面图片")?;
+                doc.permission(16, tr("文档权限不允许导出页面图片"))?;
                 output(&path, &mut |file| {
                     let image = doc.render(page, doc.safe_bitmap_width(page, 3200)?)?;
                     let mut rgba = image.bgra;
@@ -320,14 +336,14 @@ impl PdfDocument {
                 append,
                 path,
             } => {
-                doc.permission(8 | 1024, "文档权限不允许整理页面")?;
+                doc.permission(8 | 1024, tr("文档权限不允许整理页面"))?;
                 if pages.is_empty() || pages.iter().any(|&p| p >= doc.count) {
-                    return Err("页码范围无效".into());
+                    return Err(tr("页码范围无效").into());
                 }
                 let rotate = |raw: Raw, index: usize| {
                     let pg = unsafe { (api.FPDF_LoadPage)(raw, index as i32) };
                     if pg.is_null() {
-                        return Err("无法旋转页面".to_string());
+                        return Err(tr("无法旋转页面").to_string());
                     }
                     let pg = OwnedHandle {
                         raw: pg,
@@ -356,7 +372,7 @@ impl PdfDocument {
                     }
                     let raw = unsafe { (api.FPDF_CreateNewDocument)() };
                     if raw.is_null() {
-                        return Err("无法创建目标文档".into());
+                        return Err(tr("无法创建目标文档").into());
                     }
                     let dest = OwnedHandle {
                         raw,
@@ -366,12 +382,14 @@ impl PdfDocument {
                                   indices: Option<&[i32]>,
                                   pos: usize|
                      -> Result<(), String> {
-                        src.permission(8 | 1024, "源文件权限禁止整理页面")?;
+                        src.permission(8 | 1024, tr("源文件权限禁止整理页面"))?;
                         if unsafe { (api.FPDF_GetSecurityHandlerRevision)(src.handle.raw) } >= 0 {
-                            return Err("此操作将重建文档，不能保留源文件的加密设置。".into());
+                            return Err(tr("此操作将重建文档，不能保留源文件的加密设置。").into());
                         }
                         if unsafe { (api.FPDF_GetFormType)(src.handle.raw) } != 0 {
-                            return Err("此文档带交互表单，页面重排或合并可能破坏字段关系。".into());
+                            return Err(
+                                tr("此文档带交互表单，页面重排或合并可能破坏字段关系。").into()
+                            );
                         }
                         let (ids, n) = indices
                             .map(|x| (x.as_ptr(), x.len()))
@@ -386,7 +404,7 @@ impl PdfDocument {
                             )
                         } == 0
                         {
-                            return Err("无法导入 PDF 页面".into());
+                            return Err(tr("无法导入 PDF 页面").into());
                         }
                         Ok(())
                     };
@@ -402,7 +420,7 @@ impl PdfDocument {
                     let mut count = pages.len();
                     for path in &append {
                         if canceled() {
-                            return Err("已取消".into());
+                            return Err(tr("已取消").into());
                         }
                         let other = engine.open(path, None)?;
                         import(&other, None, count)?;
@@ -427,9 +445,9 @@ impl PdfDocument {
             }
             Job::Fill { updates, path } => {
                 if source.is_none() {
-                    return Err("缺少独立工作副本".into());
+                    return Err(tr("缺少独立工作副本").into());
                 }
-                doc.permission(256 | 32, "文档权限不允许填写表单")?;
+                doc.permission(256 | 32, tr("文档权限不允许填写表单"))?;
                 output(&path, &mut |file| {
                     for (&page, values) in &updates {
                         forms::fill(doc, page, values)?;

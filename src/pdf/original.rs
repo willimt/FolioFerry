@@ -1,4 +1,5 @@
 use super::{PdfDocument, PdfEngine};
+use crate::i18n::tr;
 use same_file::Handle;
 use std::{fs, io, os::windows::ffi::OsStrExt, path::Path};
 use windows::{
@@ -56,11 +57,11 @@ impl PdfDocument {
             .permissions()
             .readonly()
         {
-            return Err("原文件为只读，请另存副本。".into());
+            return Err(tr("原文件为只读，请另存副本。").into());
         }
         for other in others {
             if !std::ptr::eq(self, other) && identity(other).map_err(|e| e.to_string())? == id {
-                return Err("原文件也在其他标签中打开，请关闭重复标签或另存副本。".into());
+                return Err(tr("原文件也在其他标签中打开，请关闭重复标签或另存副本。").into());
             }
         }
         let engine = PdfEngine(self.runtime.clone());
@@ -70,11 +71,15 @@ impl PdfDocument {
             if test.count != self.count
                 || test.properties().encrypted != self.properties().encrypted
             {
-                return Err("工作副本校验失败，原文件保留。".into());
+                return Err(tr("工作副本校验失败，原文件保留。").into());
             }
             for i in 0..self.count {
                 if test.page_size(i)? != self.page_size(i)? {
-                    return Err(format!("工作副本的第 {} 页尺寸发生变化。", i + 1));
+                    return Err(crate::tr_format!(
+                        "工作副本的第 {} 页尺寸发生变化。",
+                        "The dimensions of page {} changed in the working copy.",
+                        i + 1
+                    ));
                 }
             }
         }
@@ -83,16 +88,16 @@ impl PdfDocument {
             .map_err(|e| e.to_string())?;
         // Windows denies writes to the mapped original. A pathname can still have been replaced.
         if Handle::from_path(&self.path).map_err(|e| e.to_string())? != id {
-            return Err("原文件已被其他程序替换，请将修改另存为副本。".into());
+            return Err(tr("原文件已被其他程序替换，请将修改另存为副本。").into());
         }
         let backup = stage.with_file_name("previous.pdf");
         let output = replace(&self.path, stage, &backup).and_then(|()| {
             if Handle::from_path(&backup).map_err(|e| e.to_string())? != id {
-                return Err("保存期间原文件已被其他程序替换。".into());
+                return Err(tr("保存期间原文件已被其他程序替换。").into());
             }
             let reopened = open(&self.path)?;
             if file_id(&reopened._memory._file).map_err(|e| e.to_string())? != staged {
-                return Err("保存期间目标文件发生变化。".into());
+                return Err(tr("保存期间目标文件发生变化。").into());
             }
             Ok(reopened)
         });
@@ -117,9 +122,16 @@ impl PdfDocument {
                     _ => false,
                 };
                 if restored {
-                    Err(format!("{error} 已恢复保存前的文件。"))
+                    Err(crate::tr_format!(
+                        "{error} 已恢复保存前的文件。",
+                        "{error} The previous file was restored."
+                    ))
                 } else {
-                    Err(format!("{error} 保存前的文件保存在 {}。", backup.display()))
+                    Err(crate::tr_format!(
+                        "{error} 保存前的文件保存在 {}。",
+                        "{error} The previous file is available at {}.",
+                        backup.display()
+                    ))
                 }
             }
             Err(e) => Err(e),

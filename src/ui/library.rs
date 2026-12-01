@@ -1,13 +1,29 @@
 use super::*;
+use crate::i18n::tr;
 use crate::preferences::{data_dir, lock_data_file, write_atomic};
 use serde::{Deserialize, Serialize};
 
 #[derive(Default)]
 pub(super) struct Library {
     marks: Vec<ReadingPosition>,
-    thumbnails: HashMap<usize, Arc<RenderImage>>,
-    failed: HashSet<usize>,
+    thumbnails: HashMap<usize, Thumbnail>,
+    failed: HashMap<usize, (u32, u32)>,
     request: Option<(usize, Task<()>)>,
+}
+
+struct Thumbnail {
+    requested_size: (u32, u32),
+    image: Arc<RenderImage>,
+}
+
+fn thumbnail_view((width, height): (f64, f64), scale: f32) -> Viewport {
+    Viewport {
+        zoom: Zoom::FitWidth {
+            previous_percent: 100,
+        },
+        available_width: 98.0_f64.min(110. * width / height) as f32,
+        scale,
+    }
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -18,7 +34,8 @@ struct Entry {
 
 fn records(path: &std::path::Path) -> Result<Vec<Entry>, String> {
     match std::fs::read(path) {
-        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| format!("无法读取书签：{e}")),
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map_err(|e| crate::tr_format!("无法读取书签：{e}", "Could not read bookmarks: {e}")),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(vec![]),
         Err(e) => Err(e.to_string()),
     }
@@ -35,7 +52,8 @@ impl Reader {
                     .into_iter()
                     .find(|v| crate::session::same_path(&v.path, path))
                     .map(|v| v.marks)
-                    .unwrap_or_default()
+                    .unwrap_or_default();
+                self.library.marks.retain(|mark| mark.page < self.count);
             }
             Err(e) => {
                 self.message = e;
@@ -79,9 +97,9 @@ impl Reader {
             let bytes = serde_json::to_vec(&entries).map_err(|e| e.to_string())?;
             write_atomic(&file, &bytes).map_err(|e| e.to_string())?;
             Ok::<_, String>(if removed.is_some() {
-                "已移除本页书签"
+                tr("已移除本页书签")
             } else {
-                "已收藏当前阅读位置"
+                tr("已收藏当前阅读位置")
             })
         })();
         self.message = outcome.map(str::to_owned).unwrap_or_else(|e| e);
@@ -94,7 +112,7 @@ impl Reader {
                 .p_2()
                 .text_sm()
                 .text_color(c.muted)
-                .child("按 Ctrl+D 收藏当前阅读位置")
+                .child(tr("按 Ctrl+D 收藏当前阅读位置"))
                 .into_any_element();
         }
         uniform_list(
@@ -107,20 +125,23 @@ impl Reader {
                         div()
                             .id(("bookmark", i))
                             .flex()
-                            .h(px(31.))
+                            .h(px(29.))
                             .gap_2()
                             .items_center()
                             .px_2()
                             .rounded_sm()
                             .cursor_pointer()
-                            .hover(move |s| s.bg(c.canvas))
+                            .tab_index(0)
+                            .when(p.page == r.page, |s| s.bg(c.selection_background(0.14)))
+                            .hover(move |s| s.bg(c.muted.opacity(0.10)))
+                            .focus(move |s| s.bg(c.selection_background(0.15)))
                             .child(
                                 div()
                                     .font_family("Segoe MDL2 Assets")
                                     .text_color(c.accent)
                                     .child("\u{e8a4}"),
                             )
-                            .child(format!("第 {} 页", p.page + 1))
+                            .child(crate::tr_format!("第 {} 页", "Page {}", p.page + 1))
                             .on_click(cx.listener(move |r, _, w, cx| {
                                 r.go_to(p.page, cx);
                                 r.view_mode = p.view_mode.unwrap_or(r.view_mode);
@@ -129,6 +150,7 @@ impl Reader {
                                 r.pending_position = Some(p);
                                 if w.viewport_size().width < px(820.) {
                                     r.pages_open = false;
+                                    w.focus(&r.focus);
                                 }
                                 cx.notify();
                             }))
@@ -156,15 +178,14 @@ impl Reader {
                             .justify_center()
                             .w(px(103.))
                             .h(px(116.));
-                        if let Some(img_ref) = r.library.thumbnails.get(&i) {
-                            let (pw, ph) = r.sizes[i];
-                            let scale = (98. / pw).min(110. / ph);
-                            tile = tile.child(
-                                img(img_ref.clone())
-                                    .w(px((pw * scale) as f32))
-                                    .h(px((ph * scale) as f32))
-                                    .shadow_sm(),
-                            );
+                        if let Some(thumbnail) = r.library.thumbnails.get(&i) {
+                            let page_size = r.sizes[i];
+                            let (width, height) =
+                                thumbnail_view(page_size, w.scale_factor()).display_size(page_size);
+                            tile =
+                                tile.child(div().w(px(width)).h(px(height)).shadow_sm().child(
+                                    raster_layer(thumbnail.image.clone(), size(width, height)),
+                                ));
                         } else {
                             tile = tile.child(
                                 div()
@@ -177,6 +198,7 @@ impl Reader {
                         }
                         div()
                             .id(("page-tile", i))
+                            .tab_index(0)
                             .h(px(148.))
                             .w_full()
                             .flex()
@@ -185,19 +207,21 @@ impl Reader {
                             .justify_center()
                             .gap(px(3.))
                             .rounded_md()
-                            .when(active, |s| s.bg(c.accent.opacity(0.12)))
+                            .when(active, |s| s.bg(c.selection_background(0.12)))
                             .cursor_pointer()
-                            .hover(move |s| s.bg(c.accent.opacity(0.09)))
+                            .hover(move |s| s.bg(c.selection_background(0.09)))
+                            .focus(move |s| s.bg(c.selection_background(0.15)))
                             .child(tile)
                             .child(
                                 div()
                                     .text_size(px(11.))
                                     .text_color(if active { c.accent } else { c.muted })
-                                    .child(format!("第 {} 页", i + 1)),
+                                    .child(crate::tr_format!("第 {} 页", "Page {}", i + 1)),
                             )
                             .on_click(cx.listener(move |r, _, w, cx| {
                                 if w.viewport_size().width < px(820.) {
                                     r.pages_open = false;
+                                    w.focus(&r.focus);
                                 }
                                 r.go_to(i, cx);
                             }))
@@ -213,8 +237,9 @@ impl Reader {
 
     pub(super) fn release_thumbnails(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.library.request = None;
-        for (_, image) in self.library.thumbnails.drain() {
-            cx.drop_image(image, Some(w));
+        self.library.failed.clear();
+        for (_, thumbnail) in self.library.thumbnails.drain() {
+            cx.drop_image(thumbnail.image, Some(w));
         }
     }
 
@@ -222,11 +247,11 @@ impl Reader {
         let keep = range.start.saturating_sub(8)..range.end.saturating_add(8);
         // GPUI also requests item zero to measure every list, regardless of scroll position.
         if range != (0..1) {
-            self.library.thumbnails.retain(|i, image| {
+            self.library.thumbnails.retain(|i, thumbnail| {
                 if *i == 0 || keep.contains(i) {
                     true
                 } else {
-                    cx.drop_image(image.clone(), None);
+                    cx.drop_image(thumbnail.image.clone(), None);
                     false
                 }
             });
@@ -234,22 +259,18 @@ impl Reader {
         if self.library.request.is_some() {
             return;
         }
-        let Some(i) = range
-            .into_iter()
-            .find(|i| !self.library.thumbnails.contains_key(i) && !self.library.failed.contains(i))
-        else {
+        let Some((i, view, requested_size)) = range.into_iter().find_map(|i| {
+            let page_size = self.sizes[i];
+            let view = thumbnail_view(page_size, window.scale_factor());
+            let target = view.raster_size(page_size);
+            let cached = self.library.thumbnails.get(&i).map(|t| &t.requested_size);
+            (cached != Some(&target) && self.library.failed.get(&i) != Some(&target))
+                .then_some((i, view, target))
+        }) else {
             return;
         };
-        let (w, h) = self.sizes[i];
-        let view = Viewport {
-            zoom: Zoom::FitWidth {
-                previous_percent: 100,
-            },
-            available_width: (98.0f64.min(110. * w / h)) as f32,
-            scale: window.scale_factor(),
-        };
         let doc = self.document_id;
-        let answer = self.worker.render(doc, i, view);
+        let answer = self.worker.render(doc, i, view, false);
         self.library.request = Some((
             i,
             cx.spawn(async move |reader, cx| {
@@ -264,9 +285,16 @@ impl Reader {
                     }
                     r.library.request = None;
                     if let Some(raster) = value {
-                        r.library.thumbnails.insert(i, raster.image);
+                        r.library.failed.remove(&i);
+                        let thumbnail = Thumbnail {
+                            requested_size,
+                            image: raster.image,
+                        };
+                        if let Some(old) = r.library.thumbnails.insert(i, thumbnail) {
+                            cx.drop_image(old.image, None);
+                        }
                     } else {
-                        r.library.failed.insert(i);
+                        r.library.failed.insert(i, requested_size);
                     }
                     cx.notify();
                 });

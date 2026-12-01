@@ -1,3 +1,4 @@
+use crate::i18n::tr;
 pub(crate) mod edits;
 use super::*;
 #[derive(Clone, Debug)]
@@ -8,6 +9,7 @@ pub(crate) struct Field {
     pub option: String,
     pub radio_unison: bool,
     pub kind: i32,
+    pub multiline: bool,
     pub value: String,
     pub choices: Vec<String>,
     pub selected_choice: Option<usize>,
@@ -246,6 +248,7 @@ fn get_field(env: &FormPage<'_>, ann: Raw, index: i32) -> Option<Field> {
         option,
         radio_unison: flags & (1 << 25) != 0,
         kind,
+        multiline: kind == 6 && flags & (1 << 12) != 0,
         value,
         choices,
         selected_choice,
@@ -258,7 +261,7 @@ pub(super) fn fields(doc: &PdfDocument, index: usize) -> Result<Vec<Field>, Stri
     if unsafe { (api.FPDF_GetFormType)(doc.handle.raw) } != 1 {
         return Ok(vec![]);
     }
-    let env = FormPage::open(doc, pg.raw, index as i32).ok_or("表单不可用")?;
+    let env = FormPage::open(doc, pg.raw, index as i32).ok_or(tr("表单不可用"))?;
     let may_fill = unsafe { (api.FPDF_GetDocPermissions)(doc.handle.raw) } & (256 | 32) != 0;
     let mut fields = Vec::new();
     for i in 0..unsafe { (api.FPDFPage_GetAnnotCount)(pg.raw) } {
@@ -286,11 +289,11 @@ pub(super) fn fill(
 ) -> Result<(), String> {
     let pg = doc.page(index)?;
     let api = &doc.runtime.api;
-    let env = FormPage::open(doc, pg.raw, index as i32).ok_or("表单不可用")?;
+    let env = FormPage::open(doc, pg.raw, index as i32).ok_or(tr("表单不可用"))?;
     for (i, value) in updates {
         let raw = unsafe { (api.FPDFPage_GetAnnot)(pg.raw, *i) };
         if raw.is_null() {
-            return Err("表单字段不存在".into());
+            return Err(tr("表单字段不存在").into());
         }
         let a = OwnedHandle {
             raw,
@@ -298,19 +301,21 @@ pub(super) fn fill(
         };
         let f = get_field(&env, a.raw, *i)
             .filter(|f| !f.readonly)
-            .ok_or("表单字段只读或类型不支持")?;
+            .ok_or(tr("表单字段只读或类型不支持"))?;
         let text = value.text();
         let choice = if matches!(f.kind, 4 | 5) {
-            Some(
-                value
-                    .choice_index(&f)
-                    .ok_or_else(|| format!("请重新选择字段 {} 的选项", f.name))?,
-            )
+            Some(value.choice_index(&f).ok_or_else(|| {
+                crate::tr_format!(
+                    "请重新选择字段 {} 的选项",
+                    "Select an option again for field {}",
+                    f.name
+                )
+            })?)
         } else {
             None
         };
         if text.encode_utf16().count() > 65535 || text.contains('\0') {
-            return Err("字段值无效或过长".into());
+            return Err(tr("字段值无效或过长").into());
         }
         if choice.is_some() && choice == f.selected_choice
             || choice.is_none() && (f.value == text || (f.kind == 3 && text.is_empty()))
@@ -319,17 +324,21 @@ pub(super) fn fill(
         }
         unsafe {
             if (api.FORM_SetFocusedAnnot)(env.raw, a.raw) == 0 {
-                return Err(format!("无法激活字段 {}", f.name));
+                return Err(crate::tr_format!(
+                    "无法激活字段 {}",
+                    "Could not activate field {}",
+                    f.name
+                ));
             }
             match f.kind {
                 2 | 3 => {
                     if (api.FORM_OnChar)(env.raw, pg.raw, 32, 0) == 0 {
-                        return Err("无法设置选项".into());
+                        return Err(tr("无法设置选项").into());
                     }
                 }
                 4 | 5 if let Some(choice) = choice => {
                     if (api.FORM_SetIndexSelected)(env.raw, pg.raw, choice as i32, 1) == 0 {
-                        return Err("无法设置表单选项".into());
+                        return Err(tr("无法设置表单选项").into());
                     }
                 }
                 6 => {
@@ -337,17 +346,21 @@ pub(super) fn fill(
                     let wide: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
                     (api.FORM_ReplaceSelection)(env.raw, pg.raw, wide.as_ptr());
                 }
-                _ => return Err("请选择列表中的选项".into()),
+                _ => return Err(tr("请选择列表中的选项").into()),
             }
             (api.FORM_ForceToKillFocus)(env.raw);
         }
-        let after = get_field(&env, a.raw, *i).ok_or("无法读取更新后的字段")?;
+        let after = get_field(&env, a.raw, *i).ok_or(tr("无法读取更新后的字段"))?;
         if choice.is_some() && after.selected_choice != choice
             || matches!(f.kind, 2 | 3 | 6)
                 && after.value.replace("\r\n", "\n").replace('\r', "\n")
                     != text.replace("\r\n", "\n").replace('\r', "\n")
         {
-            return Err(format!("字段 {} 未接受新值", f.name));
+            return Err(crate::tr_format!(
+                "字段 {} 未接受新值",
+                "Field {} did not accept the new value",
+                f.name
+            ));
         }
     }
     Ok(())

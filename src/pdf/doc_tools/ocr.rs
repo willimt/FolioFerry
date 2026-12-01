@@ -1,4 +1,5 @@
 use super::*;
+use crate::i18n::tr;
 use windows::{
     Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap},
     Media::Ocr::OcrEngine,
@@ -28,7 +29,7 @@ impl Recognizer {
         unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.map_err(|e| e.to_string())?;
         let apartment = Apartment;
         let engine = OcrEngine::TryCreateFromUserProfileLanguages()
-            .map_err(|e| format!("Windows OCR 不可用，请在系统语言设置中安装识别语言：{e}"))?;
+            .map_err(|e| crate::tr_format!("Windows OCR 不可用，请在系统语言设置中安装识别语言：{e}", "Windows OCR is unavailable. Install an OCR language in Windows language settings: {e}"))?;
         let limit = OcrEngine::MaxImageDimension()
             .map_err(|e| e.to_string())?
             .min(3200);
@@ -76,23 +77,29 @@ impl Recognizer {
                 words,
             })
         };
-        recognize().map_err(|e| format!("系统 OCR 识别失败：{e}"))
+        recognize()
+            .map_err(|e| crate::tr_format!("系统 OCR 识别失败：{e}", "Windows OCR failed: {e}"))
     }
 }
 fn load_font(doc: &PdfDocument, cjk: bool) -> Result<OwnedHandle, String> {
     let fonts = std::env::var_os("SystemRoot")
         .map(PathBuf::from)
-        .ok_or("找不到 Windows 字体目录")?
+        .ok_or(tr("找不到 Windows 字体目录"))?
         .join("Fonts");
     let path = fonts.join(if cjk { "Deng.ttf" } else { "arial.ttf" });
-    let bytes = std::fs::read(&path)
-        .map_err(|e| format!("需要可嵌入的 Windows 字体 {}：{e}", path.display()))?;
+    let bytes = std::fs::read(&path).map_err(|e| {
+        crate::tr_format!(
+            "需要可嵌入的 Windows 字体 {}：{e}",
+            "An embeddable Windows font is required ({}): {e}",
+            path.display()
+        )
+    })?;
     let api = &doc.runtime.api;
     let raw = unsafe {
         (api.FPDFText_LoadFont)(doc.handle.raw, bytes.as_ptr(), bytes.len() as u32, 2, 1)
     };
     if raw.is_null() {
-        return Err("无法嵌入 OCR 文字层字体".into());
+        return Err(tr("无法嵌入 OCR 文字层字体").into());
     }
     Ok(OwnedHandle {
         raw,
@@ -112,7 +119,7 @@ pub(crate) fn page_bitmap(
         })
         .transpose()?;
     let doc = copy.as_ref().unwrap_or(doc);
-    doc.permission(16, "文档权限不允许 OCR 文字提取")?;
+    doc.permission(16, tr("文档权限不允许 OCR 文字提取"))?;
     doc.render(page, doc.safe_bitmap_width(page, limit)?)
 }
 
@@ -156,8 +163,8 @@ impl Export {
             snapshot,
             source.password.as_ref().and_then(|p| p.to_str().ok()),
         )?;
-        doc.permission(8, "文档权限不允许添加文字层")?;
-        doc.permission(16, "文档权限不允许 OCR 文字提取")?;
+        doc.permission(8, tr("文档权限不允许添加文字层"))?;
+        doc.permission(16, tr("文档权限不允许 OCR 文字提取"))?;
         let target = OutputTarget::new(path, &open_handles(open)?)?;
         Ok(Self {
             fonts: [None, None],
@@ -177,7 +184,7 @@ impl Export {
         let text = doc.text_page(&pg)?;
         let count = unsafe { (api.FPDFText_CountChars)(text.raw) };
         if count < 0 {
-            return Err("无法读取已有文字层".into());
+            return Err(tr("无法读取已有文字层").into());
         }
         if count > 0 && !has_image(api, pg.raw, 0) {
             return Ok(None);
@@ -255,7 +262,7 @@ impl Export {
             let font = self.fonts[slot].as_ref().unwrap();
             let raw = unsafe { (api.FPDFPageObj_CreateTextObj)(doc.handle.raw, font.raw, 10.) };
             if raw.is_null() {
-                return Err("无法创建文字对象".into());
+                return Err(tr("无法创建文字对象").into());
             }
             let object = OwnedHandle {
                 raw,
@@ -268,7 +275,7 @@ impl Export {
                     || (api.FPDFTextObj_SetTextRenderMode)(raw, 3) == 0
                     || (api.FPDFPageObj_GetBounds)(raw, &mut x1, &mut y1, &mut x2, &mut y2) == 0
                 {
-                    return Err("无法添加可搜索文字".into());
+                    return Err(tr("无法添加可搜索文字").into());
                 }
             }
             if x2 <= x1 || y2 <= y1 {
@@ -296,12 +303,12 @@ impl Export {
             }
             std::mem::forget(object);
             if unsafe { (api.FPDFPage_InsertObject)(pg.raw, raw) } == 0 {
-                return Err("无法添加 OCR 文字层".into());
+                return Err(tr("无法添加 OCR 文字层").into());
             }
             self.added += 1;
         }
         if before != self.added && unsafe { (api.FPDFPage_GenerateContent)(pg.raw) } == 0 {
-            return Err("无法生成 PDF 内容".into());
+            return Err(tr("无法生成 PDF 内容").into());
         }
         Ok(())
     }
@@ -311,7 +318,7 @@ impl Export {
         canceled: impl Fn() -> bool,
     ) -> Result<Outcome, String> {
         if self.added == 0 {
-            return Err("没有需要添加或能够识别的扫描文字。".into());
+            return Err(tr("没有需要添加或能够识别的扫描文字。").into());
         }
         self.target.check_open(&open_handles(open)?)?;
         self.target.write(&canceled, &mut |file| {

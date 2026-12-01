@@ -1,4 +1,5 @@
 use super::*;
+use crate::i18n::tr;
 pub(super) use crate::pdf::doc_tools::forms::edits::FormEdit;
 use crate::pdf::doc_tools::forms::{
     FieldValue,
@@ -10,6 +11,8 @@ use crate::{
     pdf::doc_tools::{Job, Outcome, forms::Field, page_range},
 };
 use std::path::Path;
+
+mod panel;
 
 #[derive(Default)]
 pub(super) struct DocumentTools {
@@ -27,6 +30,7 @@ pub(super) struct DocumentTools {
     saved: FormEdits,
     fields: Vec<FieldRow>,
     field_page: usize,
+    loading_fields: bool,
     active_field: Option<(i32, AnyWindowHandle)>,
     text: String,
     status: String,
@@ -39,6 +43,8 @@ struct FieldRow {
 enum Panel {
     #[default]
     Actions,
+    Properties,
+    Print,
     Organize,
     Forms,
     Ocr,
@@ -61,7 +67,12 @@ fn working_directory() -> Result<tempfile::TempDir, String> {
             .map_err(|e| e.to_string())
     });
     profile.or_else(|profile_error| {
-        tempfile::tempdir().map_err(|e| format!("无法创建工作副本目录：{profile_error}；{e}"))
+        tempfile::tempdir().map_err(|e| {
+            crate::tr_format!(
+                "无法创建工作副本目录：{profile_error}；{e}",
+                "Could not create a working folder: {profile_error}; {e}"
+            )
+        })
     })
 }
 #[link(name = "user32")]
@@ -74,7 +85,8 @@ impl Reader {
         self.tools.task = None;
         self.tools.export = None;
         self.tools.busy = false;
-        self.tools.status = "已取消操作".into();
+        self.tools.loading_fields = false;
+        self.tools.status = tr("已取消操作").into();
         self.message = self.tools.status.clone();
         cx.notify();
     }
@@ -108,7 +120,13 @@ impl Reader {
         let page = self.tools.field_page;
         let index = field.index;
         let text = self.tools.edits.value(page, field).to_owned();
-        let input = cx.new(|cx| FindInput::note(text, cx));
+        let input = cx.new(|cx| {
+            if field.multiline {
+                FindInput::multiline(text, "", cx)
+            } else {
+                FindInput::field(text, "", false, cx)
+            }
+        });
         cx.subscribe(
             &input,
             move |r, input, _: &crate::find_input::QueryChanged, cx| {
@@ -187,7 +205,7 @@ impl Reader {
         cx.spawn(async move |this, cx| {
             let _tmp = tmp;
             let result = async {
-                pending.await.map_err(|_| "文档已关闭".to_owned())??;
+                pending.await.map_err(|_| tr("文档已关闭").to_owned())??;
                 let task = this
                     .update(cx, |r, _| {
                         r.worker.document_tool(
@@ -197,7 +215,7 @@ impl Reader {
                         )
                     })
                     .map_err(|e| e.to_string())?;
-                task.await.map_err(|_| "文档工具已停止".to_owned())??;
+                task.await.map_err(|_| tr("文档工具已停止").to_owned())??;
                 Ok(())
             }
             .await;
@@ -206,18 +224,60 @@ impl Reader {
         .detach();
         rx
     }
+    pub(super) fn prepare_tool_panel(&mut self, cx: &mut Context<Self>) -> bool {
+        if (self.saving_annotations() && self.note_draft_dirty()) || !self.apply_note_draft(cx) {
+            return false;
+        }
+        self.notes = Default::default();
+        self.recent_open = false;
+        self.markup.close_panel();
+        self.stop_drawing();
+        self.cancel_page_interaction();
+        true
+    }
     pub(super) fn open_doc_tools(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.count == 0 || self.saving_annotations() {
+        if self.count == 0 || !self.prepare_tool_panel(cx) {
             return;
         }
+        if !self.tools.busy {
+            self.tools.panel = Panel::Actions;
+            self.tools.status.clear();
+        }
         self.tools.visible = true;
-        self.tools.panel = Panel::Actions;
-        self.tools.status.clear();
         w.focus(&self.focus);
         cx.notify();
     }
-    fn close_doc_tools(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn doc_tools_visible(&self) -> bool {
+        self.tools.visible
+    }
+    pub(super) fn toggle_doc_tools(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.tools.visible {
+            self.close_doc_tools(w, cx);
+        } else {
+            self.open_doc_tools(w, cx);
+        }
+    }
+    pub(super) fn dismiss_doc_tools(&mut self) {
         self.tools.visible = false;
+        self.tools.active_field = None;
+        if self.tools.loading_fields {
+            self.tools.task = None;
+            self.tools.loading_fields = false;
+            self.tools.busy = false;
+            if self.message == self.tools.status {
+                self.message.clear();
+            }
+            self.tools.status.clear();
+        }
+    }
+    pub(super) fn show_properties(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.path.is_some() && !self.tools.busy {
+            self.open_doc_tools(w, cx);
+            self.tools.panel = Panel::Properties;
+        }
+    }
+    fn close_doc_tools(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.dismiss_doc_tools();
         w.focus(&self.focus);
         cx.notify();
     }
@@ -232,7 +292,38 @@ impl Reader {
             return false;
         }
         if k.key == "escape" && !k.modifiers.control {
+            if self
+                .tools
+                .range
+                .as_ref()
+                .is_some_and(|i| i.focus_handle(cx).is_focused(w) && i.read(cx).is_composing())
+                || self.tools.fields.iter().any(|row| {
+                    row.input.focus_handle(cx).is_focused(w) && row.input.read(cx).is_composing()
+                })
+            {
+                return true;
+            }
             self.close_doc_tools(w, cx);
+            cx.stop_propagation();
+            return true;
+        }
+        if k.key == "tab" && !k.modifiers.control {
+            if k.modifiers.shift {
+                w.focus_prev();
+            } else {
+                w.focus_next();
+            }
+            w.prevent_default();
+            cx.stop_propagation();
+            return true;
+        }
+        if k.modifiers.control && k.modifiers.shift && k.key == "p" {
+            self.open_palette(w, cx);
+            cx.stop_propagation();
+            return true;
+        }
+        if k.modifiers.control && !k.modifiers.shift && k.key == "f" {
+            self.show_search(w, cx);
             cx.stop_propagation();
             return true;
         }
@@ -244,7 +335,7 @@ impl Reader {
         self.tool_save_picker(Save::Image, window, cx)
     }
     pub(super) fn ocr_page(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        if self.count == 0 || self.tools.busy {
+        if !self.can_start_document_tool(cx) || !self.prepare_tool_panel(cx) {
             return;
         }
         self.tools.visible = true;
@@ -253,7 +344,7 @@ impl Reader {
         self.run_tool(Tool::Recognize(self.page), false, cx);
     }
     pub(super) fn print_document(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        if self.count == 0 || self.tools.busy {
+        if !self.can_start_document_tool(cx) {
             return;
         }
         let title = self
@@ -273,12 +364,17 @@ impl Reader {
             cx,
         );
     }
-    fn organize(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+    fn organize(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.tools.visible = true;
         self.tools.panel = Panel::Organize;
         self.tools.status.clear();
         if self.tools.range.is_none() {
-            self.tools.range = Some(cx.new(|cx| FindInput::note(format!("1-{}", self.count), cx)));
+            self.tools.range = Some(cx.new(|cx| {
+                FindInput::field(format!("1-{}", self.count), "例如 3,1-2,6-4", false, cx)
+            }));
+        }
+        if let Some(input) = &self.tools.range {
+            w.focus(&input.focus_handle(cx));
         }
         cx.notify();
     }
@@ -301,12 +397,25 @@ impl Reader {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.tools.busy || self.saving_annotations() {
+        if (self.tools.busy && !self.tools.loading_fields)
+            || self.saving_annotations()
+            || !self.prepare_tool_panel(cx)
+        {
             return;
         }
+        w.focus(&self.focus);
         self.tools.active_field = index.map(|i| (i, w.window_handle()));
         self.tools.panel = Panel::Forms;
         self.tools.visible = true;
+        if self.tools.loading_fields {
+            if self.tools.field_page == page {
+                cx.notify();
+                return;
+            }
+            self.tools.task = None;
+            self.tools.busy = false;
+        }
+        self.tools.status.clear();
         if self.tools.fields.is_empty() || self.tools.field_page != page {
             self.tools.field_page = page;
             self.tools.fields.clear();
@@ -335,15 +444,18 @@ impl Reader {
             files: true,
             directories: false,
             multiple: true,
-            prompt: Some("追加 PDF".into()),
+            prompt: Some(tr("追加 PDF").into()),
         });
         cx.spawn(async move |this, cx| {
             let result = picker.await;
             let _ = this.update(cx, |r, cx| {
                 match result {
-                    Ok(Ok(Some(files))) => r.tools.append.extend(files),
+                    Ok(Ok(Some(files))) => {
+                        r.tools.append.extend(files);
+                        r.tools.status.clear();
+                    }
                     Ok(Ok(None)) => {}
-                    _ => r.tools.status = "未能打开文件选择器".into(),
+                    _ => r.tool_error(tr("无法打开追加文件对话框").into(), cx),
                 }
                 cx.notify();
             });
@@ -358,12 +470,14 @@ impl Reader {
             Ok(p) => p,
             Err(e) => {
                 self.tools.status = e;
+                window.focus(&range.focus_handle(cx));
                 cx.notify();
                 return;
             }
         };
-        let name = format!(
+        let name = crate::tr_format!(
             "{}-拆分",
+            "{}-split",
             self.path
                 .as_ref()
                 .and_then(|p| p.file_stem())
@@ -375,37 +489,59 @@ impl Reader {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some("选择新建拆分子目录的位置".into()),
+            prompt: Some(tr("选择新建拆分子目录的位置").into()),
         });
         cx.spawn(async move |this, cx| {
-            if let Ok(Ok(Some(folders))) = picker.await
-                && let Some(parent) = folders.first()
-            {
-                let _ = this.update(cx, |r, cx| {
-                    r.run_tool(
-                        Job::Split {
-                            pages,
-                            folder: parent.join(name),
-                        },
-                        true,
-                        cx,
-                    )
-                });
-            }
+            let result = picker.await;
+            let _ = this.update(cx, |r, cx| match result {
+                Ok(Ok(Some(folders))) => {
+                    if let Some(parent) = folders.first() {
+                        r.run_tool(
+                            Job::Split {
+                                pages,
+                                folder: parent.join(name),
+                            },
+                            true,
+                            cx,
+                        );
+                    }
+                }
+                Ok(Ok(None)) => {}
+                _ => r.tool_error(tr("无法打开拆分目录选择对话框").into(), cx),
+            });
         })
         .detach();
     }
     fn tool_save_picker(&mut self, kind: Save, window: &mut Window, cx: &mut Context<Self>) {
-        if self.tools.busy || self.count == 0 {
+        if !self.can_start_document_tool(cx) {
             return;
         }
         let Some(src) = self.path.as_ref() else {
             return;
         };
+        let page = self.page;
+        let mut pages = Vec::new();
+        let mut append = Vec::new();
+        let rotation = self.tools.rotation;
+        if matches!(kind, Save::Organize) {
+            let Some(range) = &self.tools.range else {
+                return;
+            };
+            pages = match page_range(range.read(cx).value(), self.count) {
+                Ok(pages) => pages,
+                Err(error) => {
+                    self.tools.status = error;
+                    window.focus(&range.focus_handle(cx));
+                    cx.notify();
+                    return;
+                }
+            };
+            append.clone_from(&self.tools.append);
+        }
         let suffix = match kind {
-            Save::Image => format!("-第{}页.png", self.page + 1),
-            Save::Organize => "-整理.pdf".into(),
-            Save::Searchable => "-可搜索.pdf".into(),
+            Save::Image => crate::tr_format!("-第{}页.png", "-page-{}.png", page + 1),
+            Save::Organize => tr("-整理.pdf").into(),
+            Save::Searchable => tr("-可搜索.pdf").into(),
         };
         let name = format!(
             "{}{suffix}",
@@ -432,8 +568,7 @@ impl Reader {
                         return;
                     }
                     _ => {
-                        r.tools.status = "无法打开保存对话框".into();
-                        cx.notify();
+                        r.tool_error(tr("无法打开保存对话框").into(), cx);
                         return;
                     }
                 };
@@ -442,45 +577,59 @@ impl Reader {
                     if path.extension().is_none() {
                         path.set_extension(ext);
                         if path.exists() {
-                            return Err("补全扩展名后目标文件已存在，请在对话框中选择完整文件名。"
-                                .to_owned());
+                            return Err(tr(
+                                "补全扩展名后目标文件已存在，请在对话框中选择完整文件名。",
+                            )
+                            .to_owned());
                         }
                     }
                     if !path
                         .extension()
                         .is_some_and(|s| s.eq_ignore_ascii_case(ext))
                     {
-                        return Err(format!("请选择 .{ext} 文件名"));
+                        return Err(crate::tr_format!(
+                            "请选择 .{ext} 文件名",
+                            "Use a file name ending in .{ext}"
+                        ));
                     }
                     Ok(match kind {
-                        Save::Image => Tool::Document(Job::Image { page: r.page, path }),
+                        Save::Image => Tool::Document(Job::Image { page, path }),
                         Save::Searchable => Tool::Searchable(path),
                         Save::Organize => Tool::Document(Job::Assemble {
-                            pages: page_range(
-                                r.tools.range.as_ref().ok_or("缺少页码")?.read(cx).value(),
-                                r.count,
-                            )?,
-                            rotation: r.tools.rotation,
-                            append: r.tools.append.clone(),
+                            pages,
+                            rotation,
+                            append,
                             path,
                         }),
                     })
                 })();
                 match job {
                     Ok(j) => r.run_tool(j, true, cx),
-                    Err(e) => {
-                        r.tools.status = e.clone();
-                        r.message = e;
-                        cx.notify();
-                    }
+                    Err(e) => r.tool_error(e, cx),
                 }
             });
         })
         .detach();
     }
+    fn tool_error(&mut self, message: String, cx: &mut Context<Self>) {
+        self.tools.status.clone_from(&message);
+        self.message = message;
+        cx.notify();
+    }
+    pub(super) fn can_start_document_tool(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.saving_annotations() {
+            self.message = tr("正在保存文档，请稍后再试。").into();
+        } else if self.tools.busy {
+            self.message = tr("请等待当前文档操作完成。").into();
+        } else {
+            return self.count > 0;
+        }
+        cx.notify();
+        false
+    }
     pub(super) fn run_tool(&mut self, job: impl Into<Tool>, copy: bool, cx: &mut Context<Self>) {
         let job = job.into();
-        if self.tools.busy || self.saving_annotations() {
+        if !self.can_start_document_tool(cx) {
             return;
         }
         let needs_snapshot = copy
@@ -494,8 +643,7 @@ impl Reader {
             match working_directory() {
                 Ok(d) => Some(d),
                 Err(e) => {
-                    self.message = e.to_string();
-                    cx.notify();
+                    self.tool_error(e, cx);
                     return;
                 }
             }
@@ -512,24 +660,26 @@ impl Reader {
                 )
         )
         .then(|| Rc::new(()));
+        self.tools.loading_fields = matches!(job, Tool::Document(Job::Fields { .. }));
         self.tools.busy = true;
-        self.tools.status = "正在处理…".into();
+        self.tools.status = tr("正在处理…").into();
         self.message = self.tools.status.clone();
         cx.notify();
         self.tools.task = Some(cx.spawn(async move |this, cx| {
             let _dir = dir;
             let outcome = async {
                 if let Some(snapshot) = snapshot {
-                    snapshot.await.map_err(|_| "文档已关闭".to_owned())??;
+                    snapshot.await.map_err(|_| tr("文档已关闭").to_owned())??;
                 }
                 let task = this
                     .update(cx, |r, _| r.worker.document_tool(r.document_id, path, job))
                     .map_err(|e| e.to_string())?;
-                task.await.map_err(|_| "文档工具已停止".to_owned())?
+                task.await.map_err(|_| tr("文档工具已停止").to_owned())?
             }
             .await;
             let _ = this.update(cx, |r, cx| {
                 r.tools.busy = false;
+                r.tools.loading_fields = false;
                 r.tools.task = None;
                 r.tools.export = None;
                 match outcome {
@@ -543,7 +693,7 @@ impl Reader {
                         r.tools.edits.migrate(&legacy);
                         r.tools.saved.migrate(&legacy);
                         r.tools.status = if fields.is_empty() {
-                            "本页没有可填写的标准表单字段。".into()
+                            tr("本页没有可填写的标准表单字段。").into()
                         } else {
                             String::new()
                         };
@@ -572,11 +722,11 @@ impl Reader {
                             ImageFormat::Png,
                             bytes,
                         )));
-                        r.tools.status = "区域截图已复制。".into();
+                        r.tools.status = tr("区域截图已复制。").into();
                     }
                     Ok(Outcome::Text(s)) => {
                         r.tools.status = if s.is_empty() {
-                            "本页未识别到文字。".into()
+                            tr("本页未识别到文字。").into()
                         } else {
                             String::new()
                         };
@@ -590,333 +740,5 @@ impl Reader {
                 cx.notify();
             });
         }));
-    }
-
-    pub(super) fn doc_tools_panel(
-        &self,
-        c: Colors,
-        window: &Window,
-        cx: &Context<Self>,
-    ) -> Option<Div> {
-        if !self.tools.visible {
-            return None;
-        }
-        let max_width = if self.tools.panel == Panel::Actions {
-            308.
-        } else {
-            452.
-        };
-        let width = (f32::from(window.viewport_size().width) - 30.).clamp(220., max_width);
-        let button = |id, label, f: fn(&mut Self, &mut Window, &mut Context<Self>)| {
-            self.button(id, label, c, false, f, cx).justify_start()
-        };
-        let mut body = div()
-            .id("tools-scroll")
-            .overflow_y_scroll()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .py_2()
-            .max_h(px(
-                (f32::from(window.viewport_size().height) - 195.).max(140.)
-            ));
-        let back = button("tools-back", "返回工具", Self::open_doc_tools);
-        if self.tools.busy || self.saving_annotations() {
-            body = body.child("正在处理…");
-            if self.tools.task.is_some() {
-                body = body.child(button(
-                    "cancel-document-tool",
-                    "取消操作",
-                    |r, _, cx| r.cancel_document_tool(cx),
-                ));
-            }
-        } else {
-            match self.tools.panel {
-                Panel::Actions => {
-                    body = body
-                        .gap(px(2.))
-                        .child(button("tool-properties", "文档属性", |r, w, cx| {
-                            r.close_doc_tools(w, cx);
-                            r.show_properties(w, cx);
-                        }))
-                        .child(button("tool-print", "打印…", Self::print_document))
-                        .child(
-                            div()
-                                .flex()
-                                .gap_1()
-                                .child(self.button(
-                                    "print-scale",
-                                    if self.tools.actual {
-                                        "原始尺寸  ⌄"
-                                    } else {
-                                        "适合纸张  ⌄"
-                                    },
-                                    c,
-                                    false,
-                                    |r, _, cx| {
-                                        r.tools.actual = !r.tools.actual;
-                                        cx.notify();
-                                    },
-                                    cx,
-                                ))
-                                .child(self.button(
-                                    "print-annots",
-                                    if self.tools.hide_annots {
-                                        "□  打印批注"
-                                    } else {
-                                        "✓  打印批注"
-                                    },
-                                    c,
-                                    !self.tools.hide_annots,
-                                    |r, _, cx| {
-                                        r.tools.hide_annots = !r.tools.hide_annots;
-                                        cx.notify();
-                                    },
-                                    cx,
-                                )),
-                        )
-                        .child(button(
-                            "tool-image",
-                            "当前页导出为 PNG…",
-                            Self::export_page_image,
-                        ))
-                        .child(button(
-                            "tool-organize",
-                            "提取、重排、旋转与合并…",
-                            Self::organize,
-                        ))
-                        .child(button("tool-form", "填写本页表单…", Self::forms))
-                        .child(button("tool-ocr", "识别本页文字", Self::ocr_page))
-                        .child(button(
-                            "tool-searchable",
-                            "扫描文档另存为可搜索 PDF…",
-                            |r, w, cx| r.tool_save_picker(Save::Searchable, w, cx),
-                        ));
-                }
-                Panel::Organize => {
-                    body = body.child("输出页序").child(
-                        div()
-                            .text_xs()
-                            .text_color(c.muted)
-                            .child("用逗号分隔页码或范围，如 3,1-2,6-4。省略的页将从副本中移除。"),
-                    );
-                    if let Some(input) = &self.tools.range {
-                        body = body.child(
-                            div()
-                                .h(px(45.))
-                                .border_1()
-                                .border_color(c.line)
-                                .child(input.clone()),
-                        );
-                    }
-                    body = body.child(self.button(
-                        "page-rotate",
-                        ["保持方向", "顺时针 90°", "旋转 180°", "逆时针 90°"]
-                            [self.tools.rotation as usize],
-                        c,
-                        false,
-                        |r, _, cx| {
-                            r.tools.rotation = (r.tools.rotation + 1) % 4;
-                            cx.notify();
-                        },
-                        cx,
-                    ));
-                    body = body.child(button("page-append", "追加其他 PDF…", Self::pick_append));
-                    for p in &self.tools.append {
-                        body = body.child(
-                            div().text_xs().child(
-                                p.file_name()
-                                    .unwrap_or_default()
-                                    .to_string_lossy()
-                                    .into_owned(),
-                            ),
-                        );
-                    }
-                    if !self.tools.append.is_empty() {
-                        body =
-                            body.child(button("clear-append", "清空追加列表", |r, _, cx| {
-                                r.tools.append.clear();
-                                cx.notify();
-                            }));
-                    }
-                    body = body
-                        .child(div().text_xs().text_color(c.muted).child(
-                            "提取与重排生成按页复制的新 PDF；文档级目录、附件等不随页面复制。",
-                        ))
-                        .child(button(
-                            "save-organize",
-                            "保存整理副本…",
-                            |r, w, cx| r.tool_save_picker(Save::Organize, w, cx),
-                        ))
-                        .child(button(
-                            "split-per-page",
-                            "逐页拆分到目录…",
-                            Self::split_pages,
-                        ))
-                        .child(back);
-                }
-                Panel::Ocr => {
-                    body = body.child(div().text_sm().child(self.tools.text.clone()));
-                    if !self.tools.text.is_empty() {
-                        body = body.child(button("copy-ocr", "复制识别文字", |r, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(r.tools.text.clone()));
-                        }));
-                    }
-                    body = body.child(back);
-                }
-                Panel::Forms => {
-                    body = body.child(format!("第 {} 页表单", self.tools.field_page + 1));
-                    for (idx, row) in self.tools.fields.iter().enumerate() {
-                        let f = &row.field;
-                        if self.tools.active_field.is_some_and(|(i, _)| i != f.index) {
-                            continue;
-                        }
-                        let name = if f.caption.is_empty() {
-                            format!("字段 {}", idx + 1)
-                        } else {
-                            f.caption.clone()
-                        };
-                        body = body.child(div().text_xs().text_color(c.muted).child(name));
-                        if f.readonly {
-                            body = body.child(row.input.read(cx).value().to_owned());
-                            continue;
-                        }
-                        let index = idx;
-                        if matches!(f.kind, 2 | 3 | 4 | 5) {
-                            let value = row.input.read(cx).value();
-                            let choices = if f.kind == 3 {
-                                vec!["✓".into()]
-                            } else if f.kind == 2 {
-                                vec!["✓".into(), String::new()]
-                            } else {
-                                f.choices.clone()
-                            };
-                            let mut opts = div().flex().flex_wrap().gap_1();
-                            let indexed = matches!(f.kind, 4 | 5);
-                            let selected_choice =
-                                self.tools.edits.selected_choice(self.tools.field_page, f);
-                            for (j, choice) in choices.into_iter().enumerate() {
-                                let selected = if indexed {
-                                    selected_choice == Some(j)
-                                } else {
-                                    value == choice
-                                };
-                                let label = if choice.is_empty() {
-                                    "未选".to_owned()
-                                } else {
-                                    choice.clone()
-                                };
-                                opts = opts.child(
-                                    div()
-                                        .id(("form-option", (idx as u64) << 32 | j as u64))
-                                        .px_2()
-                                        .py_1()
-                                        .rounded_sm()
-                                        .border_1()
-                                        .border_color(if selected { c.accent } else { c.line })
-                                        .cursor_pointer()
-                                        .child(label)
-                                        .on_click(cx.listener(move |r, _, _, cx| {
-                                            let value = if indexed {
-                                                FieldValue::Choice {
-                                                    index: j,
-                                                    label: choice.clone(),
-                                                }
-                                            } else {
-                                                FieldValue::Text(choice.clone())
-                                            };
-                                            r.edit_field(index, value, cx);
-                                        })),
-                                );
-                            }
-                            body = body.child(opts);
-                        } else {
-                            body = body.child(
-                                div()
-                                    .h(px(50.))
-                                    .border_1()
-                                    .border_color(c.line)
-                                    .p_1()
-                                    .child(row.input.clone()),
-                            );
-                        }
-                    }
-                    if !self.tools.fields.is_empty() {
-                        body = body
-                            .child(button("save-form", "保存填写副本…", |r, w, cx| {
-                                r.save_annotations(w, cx);
-                            }))
-                            .child(button(
-                                "discard-form",
-                                if self.tools.active_field.is_some() {
-                                    "还原此字段"
-                                } else {
-                                    "还原本页字段"
-                                },
-                                |r, w, cx| {
-                                    if r.saving_annotations() {
-                                        return;
-                                    }
-                                    let page = r.tools.field_page;
-                                    let field = r.tools.active_field.map(|(i, _)| i);
-                                    for row in &r.tools.fields {
-                                        if field.is_none_or(|id| id == row.field.index) {
-                                            r.tools
-                                                .edits
-                                                .logical
-                                                .remove(&FieldKey::new(page, &row.field));
-                                        }
-                                    }
-                                    r.tools.fields.clear();
-                                    cx.emit(TabRequest::AnnotationsChanged(r.annotations_dirty()));
-                                    r.queue_draft(cx);
-                                    r.show_form_fields(page, field, w, cx);
-                                },
-                            ));
-                    }
-                    if self.tools.active_field.is_some() {
-                        body = body.child(button(
-                            "all-form-fields",
-                            "查看本页所有字段",
-                            |r, _, cx| {
-                                r.tools.active_field = None;
-                                cx.notify();
-                            },
-                        ));
-                    }
-                    body = body.child(back);
-                }
-            }
-        }
-        let status = if self.tools.busy {
-            ""
-        } else {
-            &self.tools.status
-        };
-        Some(
-            div()
-                .absolute()
-                .top(px(76.))
-                .right(px(10.))
-                .w(px(width))
-                .p_3()
-                .bg(c.panel)
-                .border_1()
-                .border_color(c.line)
-                .rounded_md()
-                .shadow_lg()
-                .occlude()
-                .flex()
-                .flex_col()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .child(div().flex_1().child("文档工具"))
-                        .child(button("close-doc-tools", "关闭", Self::close_doc_tools)),
-                )
-                .child(body)
-                .child(div().text_xs().text_color(c.muted).child(status.to_owned())),
-        )
     }
 }

@@ -1,4 +1,5 @@
 use super::*;
+use crate::i18n::tr;
 use crate::pdf::selection::{SelectionQuery, TextPoint, TextSelection};
 
 #[derive(Clone, Copy)]
@@ -17,7 +18,7 @@ pub(super) struct Selection {
     pub(super) error: Option<String>,
     task: Option<Task<()>>,
     copy_requested: bool,
-    pub(super) mark_requested: bool,
+    mark_requested: Option<crate::pdf::highlights::TextStyle>,
     pub(super) lookup_at: Option<Point<Pixels>>,
 }
 
@@ -26,17 +27,25 @@ impl Selection {
         self.press = None;
         self.lookup_at = None;
         self.copy_requested = false;
-        self.mark_requested = false;
+        self.mark_requested = None;
     }
 }
 
 impl Reader {
     pub(super) fn mark_selection(&mut self, cx: &mut Context<Self>) {
+        self.mark_selection_with(crate::pdf::highlights::TextStyle::Highlight, cx);
+    }
+
+    pub(super) fn mark_selection_with(
+        &mut self,
+        style: crate::pdf::highlights::TextStyle,
+        cx: &mut Context<Self>,
+    ) {
         if self.saving_annotations() {
             return;
         }
         if self.selection.task.is_some() {
-            self.selection.mark_requested = true;
+            self.selection.mark_requested = Some(style);
             return;
         }
         let Some(selected) = self.selection.result.as_ref() else {
@@ -46,14 +55,14 @@ impl Reader {
             return;
         }
         if !selected.can_annotate {
-            self.selection.error = Some("此 PDF 的权限限制了添加批注。".to_owned());
+            self.selection.error = Some(tr("此 PDF 的权限限制了添加批注。").to_owned());
             cx.notify();
             return;
         }
         let selected = self.selection.result.take().unwrap();
         self.selection = Selection::default();
         self.definition = None;
-        self.add_highlight(selected.pages, cx);
+        self.add_highlight(selected.pages, style, cx);
     }
 
     pub(super) fn has_selection(&self) -> bool {
@@ -69,7 +78,7 @@ impl Reader {
             self.selection.copy_requested = true;
         } else if let Some(value) = &self.selection.result {
             if !value.can_copy && !value.text.is_empty() {
-                self.selection.error = Some("此 PDF 的权限限制了文字复制。".into());
+                self.selection.error = Some(tr("此 PDF 的权限限制了文字复制。").into());
                 cx.notify();
             } else if !value.text.is_empty() {
                 cx.write_to_clipboard(ClipboardItem::new_string(value.text.clone()));
@@ -225,6 +234,7 @@ impl Reader {
                 r.drag_to(event.position, cx);
             } else {
                 r.selection.press = None;
+                r.cancel_interrupted_stroke(cx);
             }
         });
         let on_up = cx.listener(|r, event: &MouseUpEvent, w, cx| {
@@ -302,7 +312,7 @@ impl Reader {
         self.selection.task = Some(cx.spawn(async move |this, cx| {
             let result = answer
                 .await
-                .unwrap_or_else(|_| Err("文字选区工作线程已停止。".into()));
+                .unwrap_or_else(|_| Err(tr("文字选区工作线程已停止。").into()));
             let _ = this.update(cx, |r, cx| {
                 r.selection.task = None;
                 let Some(desired) = r.selection.desired else {
@@ -332,14 +342,14 @@ impl Reader {
                             if std::mem::take(&mut r.selection.copy_requested) {
                                 r.copy_selection(cx);
                             }
-                            if std::mem::take(&mut r.selection.mark_requested) {
-                                r.mark_selection(cx);
+                            if let Some(style) = r.selection.mark_requested.take() {
+                                r.mark_selection_with(style, cx);
                             }
                         }
                         Err(error) => {
                             r.selection.result = None;
                             r.selection.copy_requested = false;
-                            r.selection.mark_requested = false;
+                            r.selection.mark_requested = None;
                             r.selection.lookup_at = None;
                             r.selection.error = Some(error);
                         }
@@ -386,7 +396,7 @@ impl Reader {
             {
                 self.define_word(&word, self.scroll.bounds().center(), cx);
             } else {
-                self.message = "请选中一个英文单词。".into();
+                self.message = tr("请选中一个英文单词。").into();
             }
             cx.notify();
         }

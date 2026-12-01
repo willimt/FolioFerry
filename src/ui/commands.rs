@@ -1,5 +1,6 @@
 use super::*;
 use crate::find_input::{FindInput, QueryChanged};
+use crate::i18n::tr;
 use viewport::ViewMode;
 
 #[derive(Clone, Copy)]
@@ -72,7 +73,12 @@ impl Reader {
             && n >= 1
             && n <= self.count
         {
-            rows.push(Item(Jump(n - 1), "导航", format!("跳到第 {n} 页"), "Enter"));
+            rows.push(Item(
+                Jump(n - 1),
+                tr("导航"),
+                crate::tr_format!("跳到第 {n} 页", "Go to page {n}"),
+                "Enter",
+            ));
         }
         let entries = [
             (Open, "文件", "打开 PDF…", "Ctrl+O"),
@@ -109,10 +115,10 @@ impl Reader {
             if matches!(cmd, Define) && (!self.prefs.lookup_enabled || !self.has_selection()) {
                 continue;
             }
-            if self.count == 0 && !matches!(cmd, Open | Recent | Settings | Updates) {
+            if self.count == 0 && !matches!(cmd, Open | Recent | Settings | Updates | Focus) {
                 continue;
             }
-            if !self.can_annotate && matches!(cmd, Note | Markup) {
+            if !self.can_annotate && matches!(cmd, Note) {
                 continue;
             }
             if matches!(cmd, Recent) && self.session.recent.is_empty() {
@@ -121,17 +127,33 @@ impl Reader {
             if matches!(cmd, SaveOriginal) && !self.has_edits_to_save() {
                 continue;
             }
-            let haystack = format!("{group} {label} {key}").to_lowercase();
+            if matches!(cmd, Undo | Redo) && !self.can_step_annotation_history(matches!(cmd, Redo))
+            {
+                continue;
+            }
+            let (category, title) = (tr(group), tr(label));
+            let haystack = format!("{group} {label} {category} {title} {key}").to_lowercase();
             if query.split_whitespace().all(|q| haystack.contains(q)) {
-                rows.push(Item(cmd, group, label.into(), key));
+                rows.push(Item(cmd, category, title.into(), key));
             }
         }
         rows
     }
 
     pub(super) fn open_palette(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        self.recent_open = false;
+        if self.palette.open {
+            self.palette.open = false;
+            w.focus(&self.focus);
+            cx.notify();
+            return;
+        }
+        if !self.prepare_tool_panel(cx) {
+            return;
+        }
+        self.dismiss_doc_tools();
         self.palette.open = true;
+        self.palette.selected = 0;
+        self.palette.scroll.scroll_to_item(0, ScrollStrategy::Top);
         self.palette.input.update(cx, |s, cx| s.clear(cx));
         w.focus(&self.palette.input.focus_handle(cx));
         cx.notify();
@@ -143,10 +165,7 @@ impl Reader {
         cx.notify();
         match cmd {
             Open => self.pick(w, cx),
-            Recent => {
-                self.recent_open = true;
-                self.refresh_shared_data(cx);
-            }
+            Recent => self.toggle_recent(w, cx),
             Settings => self.open_settings(None, cx),
             Updates => self.open_settings(Some(5), cx),
             Find => self.show_search(w, cx),
@@ -164,24 +183,13 @@ impl Reader {
                 self.navigation_target = Some(self.page);
             }
             Actual => self.reset_zoom(cx),
-            FitWidth => {
-                self.fit_page = false;
-                self.set_zoom(
-                    Zoom::FitWidth {
-                        previous_percent: self.zoom.manual_percent(),
-                    },
-                    cx,
-                );
-            }
-            FitPage => {
-                self.fit_page = true;
-                self.set_zoom(
-                    Zoom::FitWidth {
-                        previous_percent: self.zoom.manual_percent(),
-                    },
-                    cx,
-                );
-            }
+            FitWidth | FitPage => self.set_zoom(
+                Zoom::FitWidth {
+                    previous_percent: self.zoom.manual_percent(),
+                },
+                matches!(cmd, FitPage),
+                cx,
+            ),
             Bookmark => self.toggle_bookmark(cx),
             Bookmarks => self.show_bookmarks(cx),
             Note => self.toggle_note_tool(w, cx),
@@ -204,16 +212,9 @@ impl Reader {
     }
 
     pub(super) fn toggle_focus(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.count == 0 {
-            return;
-        }
         self.pending_position = self.current_position();
-        self.focus_mode = !self.focus_mode;
-        if self.focus_mode != w.is_fullscreen() {
-            w.toggle_fullscreen();
-        }
         w.focus(&self.focus);
-        cx.notify();
+        cx.emit(TabRequest::ToggleFullscreen);
     }
 
     pub(super) fn palette_key(
@@ -225,6 +226,12 @@ impl Reader {
         let k = &e.keystroke;
         if self.palette.open {
             if self.palette.input.read(cx).is_composing() {
+                return true;
+            }
+            if k.modifiers.control && k.modifiers.shift && k.key == "p" && !e.is_held {
+                self.open_palette(w, cx);
+                w.prevent_default();
+                cx.stop_propagation();
                 return true;
             }
             let rows = self.commands(cx);
@@ -247,7 +254,9 @@ impl Reader {
                 .scroll
                 .scroll_to_item(self.palette.selected, ScrollStrategy::Center);
         } else if k.modifiers.control && k.modifiers.shift && k.key == "p" {
-            self.open_palette(w, cx);
+            if !e.is_held {
+                self.open_palette(w, cx);
+            }
         } else if !self.note_draft_dirty() && !k.modifiers.alt && !k.modifiers.platform {
             match (k.modifiers.control, k.key.as_str()) {
                 (false, "f11") if !e.is_held => self.toggle_focus(w, cx),
@@ -275,7 +284,9 @@ impl Reader {
     pub(super) fn palette_panel(&self, c: Colors, w: &Window, cx: &Context<Self>) -> Div {
         let rows = self.commands(cx);
         let count = rows.len();
-        let top = if self.focus_mode { 30. } else { 46. };
+        let viewport = w.viewport_size();
+        let width = (f32::from(viewport.width) - 24.).clamp(1., 580.);
+        let top = (f32::from(viewport.height) * 0.10).clamp(40., 84.);
         let height = (f32::from(w.viewport_size().height) - top - 80.).clamp(55., 350.);
         let list = uniform_list(
             "command-rows",
@@ -294,12 +305,43 @@ impl Reader {
                             .flex()
                             .gap_2()
                             .items_center()
-                            .when(selected, |s| s.bg(c.accent.opacity(0.15)))
-                            .hover(move |s| s.bg(c.accent.opacity(0.1)))
+                            .when(selected, |s| s.bg(c.selection_background(0.15)))
+                            .hover(move |s| s.bg(c.selection_background(0.1)))
                             .cursor_pointer()
-                            .child(div().text_size(px(12.)).text_color(c.muted).child(group))
-                            .child(div().flex_1().text_size(px(13.)).child(label))
-                            .child(div().text_size(px(11.)).text_color(c.muted).child(key))
+                            .child(
+                                div()
+                                    .w(px(if crate::i18n::language().is_english() {
+                                        72.
+                                    } else {
+                                        42.
+                                    }))
+                                    .flex_none()
+                                    .text_size(px(11.))
+                                    .text_color(c.muted)
+                                    .child(group),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(13.))
+                                    .child(label),
+                            )
+                            .when(!key.is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .flex_none()
+                                        .px(px(5.))
+                                        .rounded_sm()
+                                        .bg(c.panel)
+                                        .border_1()
+                                        .border_color(c.line)
+                                        .text_size(px(11.))
+                                        .text_color(c.muted)
+                                        .child(key),
+                                )
+                            })
                             .on_click(cx.listener(move |r, _, w, cx| r.run_command(cmd, w, cx)))
                     })
                     .collect()
@@ -308,63 +350,57 @@ impl Reader {
         .w_full()
         .track_scroll(self.palette.scroll.clone())
         .h(px((count as f32 * 31.).min(height)));
-        div()
+        c.popup()
             .absolute()
-            .inset_0()
-            .flex()
-            .justify_center()
-            .items_start()
-            .pt(px(top))
+            .left((viewport.width - px(width)) * 0.5)
+            .top(px(top))
+            .w(px(width))
             .occlude()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|r, _, w, cx| {
+            .flex()
+            .flex_col()
+            .shadow_lg()
+            .on_mouse_down_out(cx.listener(|r, e: &MouseDownEvent, w, cx| {
+                if r.focus_mode || !r.palette_anchor.get().contains(&e.position) {
                     r.palette.open = false;
                     w.focus(&r.focus);
                     cx.notify();
-                }),
-            )
+                }
+            }))
             .child(
                 div()
-                    .id("command-palette")
-                    .occlude()
-                    .w(px((f32::from(w.viewport_size().width) - 40.).min(560.)))
                     .flex()
-                    .flex_col()
-                    .border_1()
+                    .items_center()
+                    .gap_2()
+                    .px_3()
+                    .py_2()
+                    .border_b_1()
                     .border_color(c.line)
-                    .bg(c.paper)
-                    .rounded_md()
-                    .shadow_lg()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
                         div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .px_3()
-                            .py_2()
-                            .border_b_1()
-                            .border_color(c.line)
-                            .child(
-                                div()
-                                    .font_family("Segoe MDL2 Assets")
-                                    .text_color(c.muted)
-                                    .child("\u{e721}"),
-                            )
-                            .child(div().flex_1().child(self.palette.input.clone())),
+                            .font_family("Segoe MDL2 Assets")
+                            .text_color(c.muted)
+                            .child("\u{e721}"),
                     )
-                    .child(div().p_1().child(list))
-                    .when(count == 0, |d| {
-                        d.child(
-                            div()
-                                .px_3()
-                                .py_2()
-                                .text_sm()
-                                .text_color(c.muted)
-                                .child("没有匹配的命令"),
-                        )
-                    }),
+                    .child(div().min_w_0().flex_1().child(self.palette.input.clone()))
+                    .child(self.header_button(
+                        ("close-command-palette", "\u{e711}", tr("关闭（Esc）")),
+                        None,
+                        false,
+                        c,
+                        Self::open_palette,
+                        cx,
+                    )),
             )
+            .child(div().p_1().child(list))
+            .when(count == 0, |d| {
+                d.child(
+                    div()
+                        .px_3()
+                        .py_2()
+                        .text_sm()
+                        .text_color(c.muted)
+                        .child(tr("没有匹配的命令")),
+                )
+            })
     }
 }

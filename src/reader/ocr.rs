@@ -1,4 +1,5 @@
 use super::*;
+use crate::i18n::tr;
 use crate::pdf::doc_tools::{
     Job, Outcome,
     ocr::{self, Export, Recognizer},
@@ -35,7 +36,7 @@ impl Client {
     ) -> Result<(), String> {
         self.tx
             .send((self.tab, Command::OcrStep(Box::new(step))))
-            .map_err(|_| "PDF 工作线程已停止".to_owned())
+            .map_err(|_| tr("PDF 工作线程已停止").to_owned())
     }
 
     fn call<T: Send + 'static>(
@@ -48,7 +49,7 @@ impl Client {
             let result = current(docs, tab, id).and_then(|doc| f(doc, docs, exports));
             let _ = tx.send(result);
         })?;
-        rx.recv().map_err(|_| "PDF 工作线程已停止".to_owned())?
+        rx.recv().map_err(|_| tr("PDF 工作线程已停止").to_owned())?
     }
 
     fn export_step<T: Send + 'static>(
@@ -56,7 +57,7 @@ impl Client {
         f: impl FnOnce(&mut Export) -> Result<T, String> + Send + 'static,
     ) -> Result<T, String> {
         let key = self.key;
-        self.call(move |_, _, exports| f(exports.get_mut(&key).ok_or("OCR 任务已关闭")?))
+        self.call(move |_, _, exports| f(exports.get_mut(&key).ok_or(tr("OCR 任务已关闭"))?))
     }
 
     fn prepare(
@@ -71,7 +72,7 @@ impl Client {
         let count = self.call(move |doc, docs, exports| {
             let export = Export::begin(
                 doc,
-                snapshot.as_deref().ok_or("缺少独立工作副本")?,
+                snapshot.as_deref().ok_or(tr("缺少独立工作副本"))?,
                 &output,
                 docs.values().map(|(_, d)| d),
             )?;
@@ -81,15 +82,15 @@ impl Client {
         })?;
         for page in 0..count {
             if reply.is_canceled() {
-                return Err("已取消 OCR".into());
+                return Err(tr("已取消 OCR").into());
             }
             if let Some(bitmap) = self.export_step(move |s| s.bitmap(page, limit))? {
                 if reply.is_canceled() {
-                    return Err("已取消 OCR".into());
+                    return Err(tr("已取消 OCR").into());
                 }
                 let result = recognize(bitmap)?;
                 if reply.is_canceled() {
-                    return Err("已取消 OCR".into());
+                    return Err(tr("已取消 OCR").into());
                 }
                 self.export_step(move |s| s.apply(page, result))?;
             }
@@ -106,7 +107,7 @@ impl Client {
             let result = current(docs, tab, id).and_then(|_| {
                 exports
                     .remove(&key)
-                    .ok_or("OCR 任务已关闭")?
+                    .ok_or(tr("OCR 任务已关闭"))?
                     .finish(docs.values().map(|(_, d)| d), || reply.is_canceled())
             });
             let _ = reply.send(result);
@@ -126,7 +127,7 @@ fn current(docs: &Documents, tab: u64, id: u64) -> Result<&PdfDocument, String> 
     docs.get(&tab)
         .filter(|(opened, _)| *opened == id)
         .map(|(_, doc)| doc)
-        .ok_or_else(|| "文档已切换".into())
+        .ok_or_else(|| tr("文档已切换").into())
 }
 
 pub(super) fn start(
@@ -157,7 +158,7 @@ pub(super) fn start(
                             ocr::page_bitmap(doc, snapshot.as_deref(), page, limit)
                         })?;
                         if reply.is_canceled() {
-                            return Err("已取消 OCR".into());
+                            return Err(tr("已取消 OCR").into());
                         }
                         engine
                             .recognize(bitmap)
@@ -231,6 +232,7 @@ pub(super) fn check_interleaving(
             available_width: 640.,
             scale: 1.,
         },
+        true,
     ))
     .unwrap();
     assert!(render.bitmap.width > 0);

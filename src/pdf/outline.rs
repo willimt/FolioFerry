@@ -1,4 +1,5 @@
 use super::{Api, PdfDocument, Raw, links::LinkTarget};
+use crate::i18n::tr;
 use std::{collections::HashSet, ptr};
 
 pub(crate) struct OutlineEntry {
@@ -86,5 +87,5 @@ fn bookmark_title(api: &Api, node: Raw) -> String {
             }
         }
     }
-    "无标题".into()
+    tr("无标题").into()
 }

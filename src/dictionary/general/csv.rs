@@ -1,4 +1,5 @@
 use super::{TSV_SIZE, check_cancel};
+use crate::i18n::tr;
 use std::{borrow::Cow, io::BufRead, sync::atomic::AtomicBool};
 
 /// Decode one field of the pinned ECDICT CSV, including quoted commas and doubled quotes.
@@ -17,7 +18,7 @@ fn field<'a>(row: &mut &'a str) -> Result<Cow<'a, str>, String> {
             *row = rest
                 .strip_prefix(',')
                 .or_else(|| rest.is_empty().then_some(""))
-                .ok_or("词库 CSV 引号无效")?;
+                .ok_or(tr("词库 CSV 引号无效"))?;
             let value = &quoted[..end];
             return Ok(if index == 0 {
                 Cow::Borrowed(value)
@@ -25,7 +26,7 @@ fn field<'a>(row: &mut &'a str) -> Result<Cow<'a, str>, String> {
                 Cow::Owned(value.replace("\"\"", "\""))
             });
         }
-        return Err("词库 CSV 字段未结束".into());
+        return Err(tr("词库 CSV 字段未结束").into());
     }
     let (value, rest) = record.split_once(',').unwrap_or((record, ""));
     *row = rest;
@@ -49,7 +50,7 @@ pub(super) fn convert(mut input: impl BufRead, cancel: &AtomicBool) -> Result<Ve
     let mut row = String::new();
     input.read_line(&mut row).map_err(|e| e.to_string())?;
     if !row.starts_with("word,phonetic,definition,translation,") {
-        return Err("无法识别词库 CSV 表头".into());
+        return Err(tr("无法识别词库 CSV 表头").into());
     }
     let mut entries = String::with_capacity(TSV_SIZE);
     let mut offsets = Vec::new();
@@ -69,7 +70,7 @@ pub(super) fn convert(mut input: impl BufRead, cancel: &AtomicBool) -> Result<Ve
                 let from = row.len();
                 check_cancel(cancel)?;
                 if input.read_line(&mut row).map_err(|e| e.to_string())? == 0 {
-                    return Err("词库 CSV 行未结束".into());
+                    return Err(tr("词库 CSV 行未结束").into());
                 }
                 if row[from..].bytes().filter(|&b| b == b'"').count() % 2 == 1 {
                     break;

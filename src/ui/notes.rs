@@ -1,4 +1,5 @@
 use super::*;
+use crate::i18n::tr;
 use crate::{
     find_input::{FindInput, QueryChanged},
     pdf::{
@@ -86,7 +87,7 @@ impl Reader {
         if let Some(NoteCard::Draft(d)) = &mut self.notes.card
             && d.dirty
         {
-            d.error = Some("请先应用或取消当前便签。".into());
+            d.error = Some(tr("请先应用或取消当前便签。").into());
             cx.notify();
             return false;
         }
@@ -111,7 +112,7 @@ impl Reader {
         if let Some(NoteCard::Draft(d)) = &mut self.notes.card
             && d.dirty
         {
-            d.error = Some("请先应用或取消当前便签。".into());
+            d.error = Some(tr("请先应用或取消当前便签。").into());
             w.focus(&d.input.focus_handle(cx));
             cx.notify();
             return true;
@@ -124,12 +125,13 @@ impl Reader {
             return;
         }
         if !self.can_annotate {
-            self.message = "此 PDF 的权限限制了添加便签。".into();
+            self.message = tr("此 PDF 的权限限制了添加便签。").into();
             cx.notify();
             return;
         }
         self.stop_drawing();
         self.markup.close_panel();
+        self.dismiss_doc_tools();
         self.cancel_page_interaction();
         self.selection = Default::default();
         self.notes.card = None;
@@ -166,7 +168,10 @@ impl Reader {
         }
         self.cancel_page_interaction();
         self.notes.placing = false;
-        let input = cx.new(|cx| FindInput::note(initial.clone(), cx));
+        self.stop_drawing();
+        self.markup.close_panel();
+        self.dismiss_doc_tools();
+        let input = cx.new(|cx| FindInput::multiline(initial.clone(), "写下便签内容…", cx));
         let subscription = cx.subscribe(&input, |r, input, _: &QueryChanged, cx| {
             if let Some(NoteCard::Draft(draft)) = &mut r.notes.card {
                 let changed = input.read(cx).value() != draft.initial;
@@ -233,19 +238,25 @@ impl Reader {
     }
 
     pub(super) fn apply_note_draft(&mut self, cx: &mut Context<Self>) -> bool {
+        let saving = self.saving_annotations();
         let Some(NoteCard::Draft(d)) = &mut self.notes.card else {
             return true;
         };
         let text = d.input.read(cx).value();
+        if saving && text != d.initial {
+            d.error = Some(tr("正在保存 PDF，请稍候再应用便签。").into());
+            cx.notify();
+            return false;
+        }
         // Empty new cards can be ignored when saving unrelated annotations.
         if text == d.initial {
             self.discard_note_card(cx);
             return true;
         }
         d.error = if text.trim().is_empty() {
-            Some("请输入便签内容。".into())
+            Some(tr("请输入便签内容。").into())
         } else if text.contains('\0') || text.encode_utf16().count() > MAX_NOTE_UNITS {
-            Some("便签包含无效字符或超过长度上限，请缩短内容。".into())
+            Some(tr("便签包含无效字符或超过长度上限，请缩短内容。").into())
         } else {
             None
         };
@@ -279,7 +290,7 @@ impl Reader {
         if let Some(NoteCard::Draft(d)) = &mut self.notes.card
             && d.input.read(cx).value().trim().is_empty()
         {
-            d.error = Some("请输入便签内容。".into());
+            d.error = Some(tr("请输入便签内容。").into());
             cx.notify();
             return;
         }
@@ -347,6 +358,7 @@ impl Reader {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let slot = self.layout.sheets[page];
+        let interactive = self.markup_hint().is_none() && !self.crop.active && !self.notes.placing;
         let area = |r: SearchRect| {
             div()
                 .absolute()
@@ -354,7 +366,7 @@ impl Reader {
                 .top(px(r.top * slot.height))
                 .w(px((r.right - r.left) * slot.width))
                 .h(px((r.bottom - r.top) * slot.height))
-                .cursor_pointer()
+                .when(interactive, |d| d.cursor_pointer())
         };
         for item in &raster.notes {
             // The file's appearance is already painted on the page. Only add a hit target.
@@ -365,6 +377,9 @@ impl Reader {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |r, _, w, cx| {
+                            if !interactive {
+                                return;
+                            }
                             cx.stop_propagation();
                             if let Some(note) = r
                                 .cache
@@ -397,6 +412,9 @@ impl Reader {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |r, _, w, cx| {
+                            if !interactive {
+                                return;
+                            }
                             cx.stop_propagation();
                             let note = r
                                 .annotations
@@ -501,7 +519,8 @@ impl Reader {
                 0.
             }
             + 12.;
-        let mut container = div()
+        let mut container = c
+            .popup()
             .absolute()
             .right(px(14.))
             .top(px(top))
@@ -510,12 +529,20 @@ impl Reader {
             .gap_2()
             .flex()
             .flex_col()
-            .rounded_md()
-            .border_1()
-            .border_color(c.line)
             .shadow_md()
-            .bg(c.paper)
-            .occlude();
+            .occlude()
+            .on_mouse_down_out(cx.listener(|r, _, w, cx| {
+                if r.apply_note_draft(cx) {
+                    r.notes.card = None;
+                    w.focus(&r.focus);
+                    cx.notify();
+                } else {
+                    if let Some(NoteCard::Draft(d)) = &r.notes.card {
+                        w.focus(&d.input.focus_handle(cx));
+                    }
+                    cx.stop_propagation();
+                }
+            }));
         let page = match card {
             NoteCard::Draft(d) => d.page,
             NoteCard::Embedded { page, .. } => *page,
@@ -525,17 +552,34 @@ impl Reader {
                 .flex()
                 .items_center()
                 .gap_2()
-                .child(div().size(px(8.)).rounded_sm().bg(rgb(0xe3b643)))
-                .child(div().flex_1().text_sm().child(match card {
-                    NoteCard::Embedded { .. } => "便签 · 只读",
-                    NoteCard::Draft(_) => "便签",
-                }))
                 .child(
                     div()
-                        .text_xs()
-                        .text_color(c.muted)
-                        .child(format!("第 {} 页", page + 1)),
-                ),
+                        .size(px(23.))
+                        .rounded_sm()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .bg(c.selection_background(0.12))
+                        .text_color(c.accent)
+                        .font_family("Segoe MDL2 Assets")
+                        .text_size(px(12.))
+                        .child("\u{e70b}"),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .text_size(px(13.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(match card {
+                            NoteCard::Embedded { .. } => tr("便签 · 只读"),
+                            NoteCard::Draft(_) => tr("便签"),
+                        }),
+                )
+                .child(div().text_xs().text_color(c.muted).child(crate::tr_format!(
+                    "第 {} 页",
+                    "Page {}",
+                    page + 1
+                ))),
         );
         let field_h = (f32::from(window.viewport_size().height) - top - 154.).clamp(54., 120.);
         match card {
@@ -551,7 +595,7 @@ impl Reader {
                     )
                     .child(div().flex().justify_end().child(self.button(
                         "close-note",
-                        "关闭",
+                        tr("关闭"),
                         c,
                         false,
                         Self::cancel_note,
@@ -565,7 +609,11 @@ impl Reader {
                         .p_2()
                         .bg(c.panel)
                         .border_1()
-                        .border_color(c.line)
+                        .border_color(if d.input.focus_handle(cx).is_focused(window) {
+                            c.accent
+                        } else {
+                            c.line
+                        })
                         .rounded_sm()
                         .child(d.input.clone()),
                 );
@@ -582,7 +630,7 @@ impl Reader {
                             |s| {
                                 s.child(self.button(
                                     "delete-note",
-                                    "删除",
+                                    tr("删除"),
                                     c,
                                     false,
                                     Self::delete_note,
@@ -591,8 +639,22 @@ impl Reader {
                             },
                         )
                         .child(div().flex_1())
-                        .child(self.button("cancel-note", "取消", c, false, Self::cancel_note, cx))
-                        .child(self.button("apply-note", "应用", c, true, Self::accept_note, cx)),
+                        .child(self.button(
+                            "cancel-note",
+                            tr("取消"),
+                            c,
+                            false,
+                            Self::cancel_note,
+                            cx,
+                        ))
+                        .child(self.header_button(
+                            ("apply-note", "\u{e73e}", tr("应用便签（Ctrl+Enter）")),
+                            Some(tr("应用便签")),
+                            true,
+                            c,
+                            Self::accept_note,
+                            cx,
+                        )),
                 );
             }
         }

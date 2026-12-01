@@ -1,4 +1,5 @@
 use super::{Api, OwnedHandle, Raw, page_point};
+use crate::i18n::tr;
 use std::{fmt::Write as _, sync::Arc};
 
 pub type Vertex = [f32; 2];
@@ -144,9 +145,12 @@ impl Picture {
         limits.max_image_width = Some(2048);
         limits.max_image_height = Some(2048);
         reader.limits(limits);
-        let decoded = reader
-            .decode()
-            .map_err(|e| format!("无法读取草稿图片：{e}"))?;
+        let decoded = reader.decode().map_err(|e| {
+            crate::tr_format!(
+                "无法读取草稿图片：{e}",
+                "Could not read the draft image: {e}"
+            )
+        })?;
         Ok(Self::from_image(decoded, png))
     }
 }
@@ -168,12 +172,12 @@ pub(super) fn write(api: &Api, doc: Raw, page: Raw, g: &Graphic) -> Result<(), S
     let mut bounds = [f32::MAX, f32::MIN, f32::MIN, f32::MAX];
     for stroke in &g.paths {
         if stroke.len() < 2 {
-            return Err("批注笔迹为空".into());
+            return Err(tr("批注笔迹为空").into());
         }
         let mut path = Vec::with_capacity(stroke.len());
         for &[x, y] in stroke {
             if !(0.0..=1.).contains(&x) || !(0.0..=1.).contains(&y) {
-                return Err("批注坐标超出页面".into());
+                return Err(tr("批注坐标超出页面").into());
             }
             let (x, y) = page_point(api, page, x.into(), y.into())?;
             let v = [x as f32, y as f32];
@@ -188,7 +192,7 @@ pub(super) fn write(api: &Api, doc: Raw, page: Raw, g: &Graphic) -> Result<(), S
         paths.push(path);
     }
     if paths.is_empty() {
-        return Err("没有可写入的批注".into());
+        return Err(tr("没有可写入的批注").into());
     }
     let subtype = match g.kind {
         Kind::Rectangle => 5,
@@ -199,7 +203,7 @@ pub(super) fn write(api: &Api, doc: Raw, page: Raw, g: &Graphic) -> Result<(), S
     };
     let raw = unsafe { (api.FPDFPage_CreateAnnot)(page, subtype) };
     if raw.is_null() {
-        return Err("PDF 引擎未能创建批注".into());
+        return Err(tr("PDF 引擎未能创建批注").into());
     }
     let a = OwnedHandle {
         raw,
@@ -220,17 +224,17 @@ pub(super) fn write(api: &Api, doc: Raw, page: Raw, g: &Graphic) -> Result<(), S
             || (api.FPDFAnnot_SetRect)(a.raw, &bounds) == 0
             || (api.FPDFAnnot_SetColor)(a.raw, 0, r, bg, b, 255) == 0
     } {
-        return Err("无法设置批注属性".into());
+        return Err(tr("无法设置批注属性").into());
     }
     let title: Vec<u16> = g
         .caption
         .as_deref()
-        .unwrap_or(g.kind.label())
+        .unwrap_or_else(|| tr(g.kind.label()))
         .encode_utf16()
         .chain(Some(0))
         .collect();
     if unsafe { (api.FPDFAnnot_SetStringValue)(a.raw, c"Contents".as_ptr(), title.as_ptr()) } == 0 {
-        return Err("无法写入批注说明".into());
+        return Err(tr("无法写入批注说明").into());
     }
     if let Some(picture) = &g.image {
         let stroke = &g.paths[0];
@@ -250,12 +254,12 @@ pub(super) fn write(api: &Api, doc: Raw, page: Raw, g: &Graphic) -> Result<(), S
         let w = picture.width as i32;
         let h = picture.height as i32;
         if w <= 0 || h <= 0 || picture.bgra.len() != w as usize * h as usize * 4 {
-            return Err("签名图像无效".into());
+            return Err(tr("签名图像无效").into());
         }
         let raw =
             unsafe { (api.FPDFBitmap_CreateEx)(w, h, 4, picture.bgra.as_ptr() as Raw, w * 4) };
         if raw.is_null() {
-            return Err("无法创建签名位图".into());
+            return Err(tr("无法创建签名位图").into());
         }
         let bitmap = OwnedHandle {
             raw,
@@ -263,7 +267,7 @@ pub(super) fn write(api: &Api, doc: Raw, page: Raw, g: &Graphic) -> Result<(), S
         };
         let raw = unsafe { (api.FPDFPageObj_NewImageObj)(doc) };
         if raw.is_null() {
-            return Err("无法创建签名图像".into());
+            return Err(tr("无法创建签名图像").into());
         }
         let obj = OwnedHandle {
             raw,
@@ -275,7 +279,7 @@ pub(super) fn write(api: &Api, doc: Raw, page: Raw, g: &Graphic) -> Result<(), S
                 && (api.FPDFAnnot_AppendObject)(a.raw, obj.raw) != 0
         };
         if !inserted {
-            return Err("无法嵌入签名图像".into());
+            return Err(tr("无法嵌入签名图像").into());
         }
         std::mem::forget(obj); // Annotation owns the image after AppendObject.
         return Ok(());
@@ -289,7 +293,7 @@ pub(super) fn write(api: &Api, doc: Raw, page: Raw, g: &Graphic) -> Result<(), S
         if subtype == 15
             && unsafe { (api.FPDFAnnot_AddInkStroke)(a.raw, path.as_ptr(), path.len()) } < 0
         {
-            return Err("无法保存笔迹坐标".into());
+            return Err(tr("无法保存笔迹坐标").into());
         }
         for (i, [x, y]) in path.iter().enumerate() {
             writeln!(
@@ -307,7 +311,7 @@ pub(super) fn write(api: &Api, doc: Raw, page: Raw, g: &Graphic) -> Result<(), S
     appearance.push('Q');
     let wide: Vec<u16> = appearance.encode_utf16().chain(Some(0)).collect();
     if unsafe { (api.FPDFAnnot_SetAP)(a.raw, 0, wide.as_ptr()) } == 0 {
-        return Err("无法写入批注外观".into());
+        return Err(tr("无法写入批注外观").into());
     }
     Ok(())
 }

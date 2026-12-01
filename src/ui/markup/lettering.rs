@@ -1,4 +1,5 @@
 use super::{TemplateData, Vertex, tools::normalize};
+use crate::i18n::tr;
 use std::{path::PathBuf, sync::OnceLock};
 use ttf_parser::{Face, OutlineBuilder};
 
@@ -59,7 +60,7 @@ impl OutlineBuilder for Glyphs {
 }
 pub(super) fn outline(text: &str) -> Result<TemplateData, String> {
     if text.is_empty() || text.chars().count() > 256 {
-        return Err("文本框请输入 1 到 256 个字符。".into());
+        return Err(tr("文本框请输入 1 到 256 个字符。").into());
     }
     static FONTS: OnceLock<Vec<Vec<u8>>> = OnceLock::new();
     let fonts = FONTS.get_or_init(|| {
@@ -91,7 +92,10 @@ pub(super) fn outline(text: &str) -> Result<TemplateData, String> {
             .iter()
             .find_map(|face| face.glyph_index(c).map(|id| (face, id)))
         else {
-            return Err(format!("系统字体缺少字符“{c}”的字形。"));
+            return Err(crate::tr_format!(
+                "系统字体缺少字符“{c}”的字形。",
+                "The system font has no glyph for “{c}”."
+            ));
         };
         g.scale = 20. / f32::from(face.units_per_em());
         let advance =
@@ -104,5 +108,5 @@ pub(super) fn outline(text: &str) -> Result<TemplateData, String> {
         g.x += advance;
     }
     g.paths.retain(|p| p.len() > 1);
-    normalize(g.paths).ok_or_else(|| "没有可显示的文字。".into())
+    normalize(g.paths).ok_or_else(|| tr("没有可显示的文字。").into())
 }

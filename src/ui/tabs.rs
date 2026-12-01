@@ -1,8 +1,10 @@
 use super::{Colors, Reader};
+use crate::i18n::tr;
 use crate::{
     reader::PdfService,
     session::{TabSession, same_path},
     settings_ui::{lookup::LookupState, window::SettingsWindow},
+    window_state::WindowState,
 };
 use gpui::{prelude::*, *};
 use std::{
@@ -60,6 +62,7 @@ pub(super) enum TabRequest {
     PreferencesChanged,
     ContinueOpening,
     ClearHistory,
+    ToggleFullscreen,
     Cycle(bool),
     Close,
     Opened,
@@ -96,6 +99,9 @@ struct DocumentTab {
 }
 
 pub(crate) struct Workspace {
+    window_state: Option<WindowState>,
+    placement_changed: bool,
+    placement_save: Option<Task<()>>,
     service: PdfService,
     dictionary: Entity<LookupState>,
     sidebar_width: Rc<Cell<Option<u16>>>,
@@ -110,7 +116,12 @@ pub(crate) struct Workspace {
 }
 
 impl Workspace {
-    pub fn new(paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        paths: Vec<PathBuf>,
+        initial: Option<WindowState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let service = PdfService::start();
         let mut error = None;
         let dictionary = cx.new(|_| LookupState::default());
@@ -126,6 +137,9 @@ impl Workspace {
         let lookup_enabled = welcome.read(cx).prefs.lookup_enabled;
         dictionary.update(cx, |state, cx| state.set_enabled(lookup_enabled, cx));
         let mut this = Self {
+            window_state: initial,
+            placement_changed: false,
+            placement_save: None,
             service,
             dictionary,
             sidebar_width,
@@ -139,6 +153,19 @@ impl Workspace {
             tab_menu: None,
         };
         window.focus(&this.welcome.read(cx).focus);
+        cx.observe_window_appearance(window, |_, window, _| window.refresh())
+            .detach();
+        cx.observe_window_bounds(window, |ws, window, cx| {
+            if ws.capture_placement(window) {
+                ws.placement_save = Some(cx.spawn(async move |ws, cx| {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(500))
+                        .await;
+                    let _ = ws.update(cx, |ws, _| ws.save_placement());
+                }));
+            }
+        })
+        .detach();
         let workspace = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
             workspace
@@ -146,6 +173,7 @@ impl Workspace {
                 .unwrap_or(true)
         });
         cx.on_app_quit(|ws, cx| {
+            ws.save_placement();
             ws.flush_all(cx);
             async {}
         })
@@ -249,6 +277,28 @@ impl Workspace {
     fn flush_all(&self, cx: &mut Context<Self>) {
         for tab in &self.tabs {
             tab.reader.update(cx, |r, _| r.flush_position());
+        }
+    }
+
+    fn capture_placement(&mut self, window: &Window) -> bool {
+        if let Some(state) = WindowState::capture(window, self.window_state.as_ref())
+            && self.window_state.as_ref() != Some(&state)
+        {
+            self.window_state = Some(state);
+            self.placement_changed = true;
+            return true;
+        }
+        false
+    }
+
+    fn save_placement(&mut self) {
+        if self.placement_changed
+            && let Some(state) = &self.window_state
+        {
+            match state.save() {
+                Ok(()) => self.placement_changed = false,
+                Err(error) => eprintln!("Could not save the window placement: {error}"),
+            }
         }
     }
 
@@ -369,20 +419,16 @@ impl Workspace {
 
     fn suspend(reader: &Entity<Reader>, window: &mut Window, cx: &mut Context<Self>) {
         reader.update(cx, |r, cx| {
-            if r.focus_mode {
-                r.focus_mode = false;
-                if window.is_fullscreen() {
-                    window.toggle_fullscreen();
-                }
-            }
             r.flush_position();
             r.pending_position = r.current_position();
             r.recent_open = false;
+            r.palette.open = false;
+            r.dismiss_doc_tools();
+            r.markup.close_panel();
+            r.stop_drawing();
+            r.notes.placing = false;
             r.cancel_page_interaction();
-            r.generation += 1;
-            r.render_task = None;
-            r.failed.clear();
-            r.tiles.clear(Some(window), cx);
+            r.cancel_renders(Some(window), cx);
             r.page_sizes.task = None;
             r.release_thumbnails(window, cx);
         });
@@ -477,12 +523,21 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         match request {
+            TabRequest::ToggleFullscreen => {
+                self.capture_placement(window);
+                let leaving = window.is_fullscreen();
+                window.toggle_fullscreen();
+                if leaving && let Some(state) = &self.window_state {
+                    state.restore_frame(window, cx);
+                }
+                window.on_next_frame(|window, _| window.refresh());
+            }
             TabRequest::ContinueOpening => self.open_next_background(cx),
             TabRequest::ClearHistory => {
                 let session = self.welcome.update(cx, |r, cx| {
                     let result = r.session.clear();
                     r.message = match &result {
-                        Ok(()) => "已清除阅读记录。".into(),
+                        Ok(()) => tr("已清除阅读记录。").into(),
                         Err(error) => error.clone(),
                     };
                     cx.notify();
@@ -516,7 +571,13 @@ impl Workspace {
                 }
                 match SettingsWindow::open(self.welcome.clone(), *section, window, cx) {
                     Ok(handle) => self.settings = Some(handle),
-                    Err(error) => self.report(format!("无法打开设置窗口：{error}"), cx),
+                    Err(error) => self.report(
+                        crate::tr_format!(
+                            "无法打开设置窗口：{error}",
+                            "Could not open Settings: {error}"
+                        ),
+                        cx,
+                    ),
                 }
             }
             TabRequest::PreferencesChanged => {
@@ -526,11 +587,12 @@ impl Workspace {
                 {
                     if other != reader {
                         other.update(cx, |r, cx| {
-                            r.prefs = prefs.clone();
+                            r.apply_preferences(prefs.clone(), cx);
                             cx.notify();
                         });
                     }
                 }
+                cx.notify();
             }
             TabRequest::Close => {
                 self.request_close(Some(reader.entity_id()), window, cx);
@@ -566,7 +628,14 @@ impl Workspace {
                         }
                         self.restoring_recent = false;
                     }
-                    self.report(format!("无法打开 {}：{error}", path.display()), cx);
+                    self.report(
+                        crate::tr_format!(
+                            "无法打开 {}：{error}",
+                            "Could not open {}: {error}",
+                            path.display()
+                        ),
+                        cx,
+                    );
                 }
             }
         }
@@ -574,7 +643,7 @@ impl Workspace {
 }
 
 impl Render for Workspace {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .id("workspace")
             .size_full()
@@ -583,23 +652,14 @@ impl Render for Workspace {
                 ws.open_paths(files.paths().to_vec(), w, cx)
             }))
             .child(self.current().clone())
-            .children(self.render_tab_menu(cx))
+            .children(self.render_tab_menu(window, cx))
     }
 }
 
 pub(super) struct HeaderTip(pub(super) String, pub(super) Colors);
 impl Render for HeaderTip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .px_2()
-            .py_1()
-            .rounded_sm()
-            .shadow_sm()
-            .bg(self.1.paper)
-            .text_color(self.1.ink)
-            .text_sm()
-            .max_w(px(520.))
-            .child(self.0.clone())
+        self.1.tooltip().max_w(px(520.)).child(self.0.clone())
     }
 }
 
@@ -646,7 +706,11 @@ impl Workspace {
                 .to_string_lossy()
                 .into_owned();
             let full_path = if tab.dirty {
-                format!("{} · 有未保存的批注", tab.path.display())
+                crate::tr_format!(
+                    "{} · 有未保存的批注",
+                    "{} · Unsaved annotations",
+                    tab.path.display()
+                )
             } else {
                 tab.path.display().to_string()
             };
@@ -687,19 +751,17 @@ impl Workspace {
                         window.prevent_default();
                         cx.stop_propagation();
                         let _ = menu.update(cx, |ws, cx| {
-                            ws.open_tab_menu(target, event.position, c, window, cx)
+                            ws.open_tab_menu(target, event.position, window, cx)
                         });
                     })
                     .on_click(move |_, window, cx| {
                         let _ = select.update(cx, |ws, cx| ws.activate(index, window, cx));
                     })
-                    .child(
-                        div()
-                            .font_family("Segoe MDL2 Assets")
-                            .text_size(px(12.))
-                            .text_color(c.muted)
-                            .child("\u{e8a5}"),
-                    )
+                    .child(super::header::symbol(
+                        "\u{e8a5}",
+                        12.,
+                        if active { c.accent } else { c.muted },
+                    ))
                     .child(
                         div()
                             .id(("tab-name", id))
@@ -732,7 +794,9 @@ impl Workspace {
                                 cx.stop_propagation();
                                 let _ = close.update(cx, |ws, cx| ws.close_tab(index, window, cx));
                             })
-                            .child("×"),
+                            .font_family("Segoe MDL2 Assets")
+                            .text_size(px(9.))
+                            .child("\u{e711}"),
                     )
                     .when(active, |d| {
                         d.child(
@@ -742,7 +806,7 @@ impl Workspace {
                                 .left_0()
                                 .right_0()
                                 .h(px(1.))
-                                .bg(c.accent.opacity(0.8)),
+                                .bg(c.selection_background(0.8)),
                         )
                     }),
             );

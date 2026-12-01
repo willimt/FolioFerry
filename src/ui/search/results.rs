@@ -1,4 +1,5 @@
 use super::{Colors, Reader};
+use crate::i18n::tr;
 use gpui::{prelude::*, *};
 
 impl Reader {
@@ -13,14 +14,22 @@ impl Reader {
             .flex()
             .items_center()
             .justify_between()
+            .h(px(36.))
+            .flex_none()
             .px_2()
-            .pb_2()
-            .child(div().text_sm().child("查找结果"))
-            .child(self.button(
-                "hide-find-results",
-                "收起",
-                c,
+            .border_b_1()
+            .border_color(c.line)
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(px(12.))
+                    .child(tr("查找结果")),
+            )
+            .child(self.header_button(
+                ("hide-find-results", "\u{e76b}", tr("收起查找结果")),
+                None,
                 false,
+                c,
                 |r, _, cx| {
                     r.search.results_open = false;
                     cx.notify();
@@ -36,8 +45,7 @@ impl Reader {
             .bg(c.panel)
             .border_r_1()
             .border_color(c.line)
-            .px_2()
-            .pt_3()
+            .px(px(5.))
             .when(overlay, |d| {
                 d.absolute().left_0().top_0().shadow_md().occlude()
             })
@@ -45,7 +53,7 @@ impl Reader {
         if self.search.hits.is_empty() {
             let status = self.search.status(self.count);
             let label = if status.is_empty() {
-                "输入关键词后显示结果".to_string()
+                tr("输入关键词后显示结果").to_string()
             } else {
                 status
             };
@@ -64,7 +72,7 @@ impl Reader {
                                 .id(("find-result", i))
                                 .w_full()
                                 .min_w_0()
-                                .h(px(56.))
+                                .h(px(50.))
                                 .flex()
                                 .flex_col()
                                 .justify_center()
@@ -72,13 +80,13 @@ impl Reader {
                                 .gap_1()
                                 .rounded_sm()
                                 .cursor_pointer()
-                                .when(selected, |row| row.bg(c.canvas))
+                                .when(selected, |row| row.bg(c.selection_background(0.13)))
                                 .hover(move |row| row.bg(c.canvas))
                                 .child(
                                     div()
                                         .text_xs()
                                         .text_color(if selected { c.accent } else { c.muted })
-                                        .child(format!("第 {} 页", page + 1)),
+                                        .child(crate::tr_format!("第 {} 页", "Page {}", page + 1)),
                                 )
                                 .child(
                                     div()

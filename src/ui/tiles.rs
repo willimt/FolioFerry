@@ -1,4 +1,5 @@
 use super::*;
+use crate::i18n::tr;
 use crate::pdf::RasterRegion;
 
 const TILE: u32 = 1024;
@@ -81,21 +82,14 @@ impl TileCache {
                 |_, _, _| (),
                 move |bounds, _, window, _| {
                     let scale = window.scale_factor();
-                    let origin = bounds.origin.map(|v| (f32::from(v) * scale).floor());
                     for (area, image) in tiles {
-                        // GPUI floors sprite origins and ceils sizes. Pick values inside those
-                        // device-pixel cells so rounding at fractional Windows DPI cannot open a seam.
-                        let left = px((origin.x + area.x as f32 + 0.25) / scale);
-                        let top = px((origin.y + area.y as f32 + 0.25) / scale);
-                        let width = px((area.width as f32 - 0.25) / scale);
-                        let height = px((area.height as f32 - 0.25) / scale);
-                        let _ = window.paint_image(
-                            Bounds::new(point(left, top), size(width, height)),
-                            Default::default(),
-                            image,
-                            0,
-                            false,
+                        let target = raster_bounds(
+                            bounds.origin,
+                            point(area.x, area.y),
+                            size(area.width, area.height),
+                            scale,
                         );
+                        let _ = window.paint_image(target, Default::default(), image, 0, false);
                     }
                 },
             )
@@ -154,13 +148,16 @@ impl Reader {
         else {
             return;
         };
-        let reply = self
-            .worker
-            .render_tile(self.document_id, tile.page, tile.area);
+        let reply = self.worker.render_tile(
+            self.document_id,
+            tile.page,
+            tile.area,
+            self.prefs.enhance_text,
+        );
         let task = cx.spawn(async move |this, cx| {
             let result = reply
                 .await
-                .unwrap_or_else(|_| Err("PDF 工作线程已停止。".into()))
+                .unwrap_or_else(|_| Err(tr("PDF 工作线程已停止。").into()))
                 .and_then(|bytes| Raster::make_image(tile.area.width, tile.area.height, bytes));
             let _ = this.update(cx, |r, cx| {
                 r.tiles.pending = None;
@@ -170,7 +167,10 @@ impl Reader {
                     }
                     Err(e) => {
                         r.tiles.failed.insert(tile);
-                        r.message = format!("高清区域渲染失败：{e}");
+                        r.message = crate::tr_format!(
+                            "高清区域渲染失败：{e}",
+                            "Could not render the high-resolution region: {e}"
+                        );
                     }
                 }
                 cx.notify();
@@ -182,7 +182,36 @@ impl Reader {
 
 #[cfg(test)]
 mod tests {
-    use super::{Layout, TILE, Viewport, Zoom, point, size, visible_tiles};
+    use super::{Layout, TILE, Viewport, Zoom, point, px, raster_bounds, size, visible_tiles};
+
+    #[test]
+    fn pages_and_tiles_fill_the_same_device_grid_at_fractional_dpi() {
+        for scale in [1., 1.25, 1.5, 1.75, 2., 2.25] {
+            for x in [-802.6, -0.49, 0.5, 74.33] {
+                let origin = point(px(x), px(23.7));
+                let device = size(1587, 2245);
+                let actual = |offset, extent| {
+                    let bounds = raster_bounds(origin, offset, extent, scale);
+                    // Match GPUI's final sprite rounding before linear sampling.
+                    (
+                        bounds.origin.map(|v| (f32::from(v) * scale).floor() as i32),
+                        bounds.size.map(|v| (f32::from(v) * scale).ceil() as u32),
+                    )
+                };
+                let (page, extent) = actual(point(0, 0), device);
+                assert_eq!(extent, device);
+                assert_eq!(page.x, (x * scale).round() as i32);
+                let (left, first_size) = actual(point(0, TILE), size(TILE, TILE));
+                let (right, last_size) = actual(point(TILE, TILE), size(device.width - TILE, TILE));
+                assert_eq!(left.x + first_size.width as i32, right.x);
+                assert_eq!(
+                    right.x + last_size.width as i32,
+                    page.x + device.width as i32
+                );
+                assert_eq!(right.y, page.y + TILE as i32);
+            }
+        }
+    }
 
     #[test]
     fn only_visible_device_tiles_are_requested_at_400_percent() {

@@ -1,4 +1,5 @@
 use super::{Api, OwnedHandle, PdfDocument, Raw};
+use crate::i18n::tr;
 use std::ptr;
 
 /// Coordinates used for hit testing are fractions of the rendered page, from its top left.
@@ -260,7 +261,7 @@ impl PdfDocument {
 
     pub(crate) fn resolve_link(&self, target: LinkTarget) -> Result<LinkLocation, String> {
         if target.page >= self.count {
-            return Err("链接目标页超出文档范围".into());
+            return Err(tr("链接目标页超出文档范围").into());
         }
         if matches!(
             target.view,
@@ -286,7 +287,7 @@ impl PdfDocument {
             return Ok(Vec::new());
         };
         if targets.iter().any(|target| target.page != first.page) {
-            return Err("目录条目指向了不同的页面".into());
+            return Err(tr("目录条目指向了不同的页面").into());
         }
         let page = self.page(first.page)?;
         Ok(targets

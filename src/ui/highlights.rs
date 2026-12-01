@@ -1,4 +1,5 @@
 use super::*;
+use crate::i18n::tr;
 use crate::pdf::{
     highlights::{HIGHLIGHT_ALPHA, Highlight},
     notes::Note,
@@ -20,7 +21,7 @@ impl Reader {
     ) -> oneshot::Receiver<Result<(), String>> {
         if !self.apply_note_draft(cx) {
             let (tx, rx) = oneshot::channel();
-            let _ = tx.send(Err("请检查便签内容后重试".into()));
+            let _ = tx.send(Err(tr("请检查便签内容后重试").into()));
             return rx;
         }
         let (highlights, notes, edits) = self.annotations.snapshot();
@@ -45,12 +46,21 @@ impl Reader {
         self.annotations.saving
     }
 
+    pub(super) fn can_step_annotation_history(&self, redo: bool) -> bool {
+        !self.saving_annotations()
+            && if redo {
+                self.annotations.can_redo()
+            } else {
+                self.annotations.can_undo()
+            }
+    }
+
     pub(super) fn add_highlight(
         &mut self,
         pages: Vec<(usize, Vec<SelectedRun>)>,
+        style: crate::pdf::highlights::TextStyle,
         cx: &mut Context<Self>,
     ) {
-        let style = std::mem::take(&mut self.markup.text_style);
         let is_highlight = style == crate::pdf::highlights::TextStyle::Highlight;
         let pages = pages
             .into_iter()
@@ -208,17 +218,17 @@ impl Reader {
         if self.has_selection() {
             footer = footer.child(action(
                 "copy-selection",
-                "复制选区",
+                tr("复制选区"),
                 "\u{e8c8}",
-                "复制选区（Ctrl+C）",
+                tr("复制选区（Ctrl+C）"),
                 |r, _, cx| r.copy_selection(cx),
             ));
             if !self.saving_annotations() {
                 footer = footer.child(action(
                     "mark-selection",
-                    "高亮",
+                    tr("高亮"),
                     "\u{e7e6}",
-                    "添加高亮（Ctrl+Shift+H）",
+                    tr("添加高亮（Ctrl+Shift+H）"),
                     |r, _, cx| r.mark_selection(cx),
                 ));
             }
@@ -229,18 +239,18 @@ impl Reader {
         if self.annotations.can_undo() {
             footer = footer.child(action(
                 "undo-highlight",
-                "撤销",
+                tr("撤销"),
                 "\u{e7a7}",
-                "撤销批注（Ctrl+Z）",
+                tr("撤销批注（Ctrl+Z）"),
                 |r, _, cx| r.step_annotation_history(false, cx),
             ));
         }
         if self.annotations.can_redo() {
             footer = footer.child(action(
                 "redo-highlight",
-                "重做",
+                tr("重做"),
                 "\u{e7a6}",
-                "重做批注（Ctrl+Y）",
+                tr("重做批注（Ctrl+Y）"),
                 |r, _, cx| r.step_annotation_history(true, cx),
             ));
         }
@@ -248,9 +258,9 @@ impl Reader {
         {
             footer = footer.child(action(
                 "save-highlights",
-                "保存副本",
+                tr("保存副本"),
                 "\u{e792}",
-                "保存带批注的 PDF 副本（Ctrl+S）",
+                tr("保存带批注的 PDF 副本（Ctrl+S）"),
                 |r, w, cx| {
                     r.save_annotations(w, cx);
                 },
@@ -262,13 +272,20 @@ impl Reader {
     pub(super) fn saved_copy_link(&self, colors: Colors, cx: &Context<Self>) -> Option<AnyElement> {
         if self.saving_annotations()
             || self.annotations_dirty()
+            || self.notes.placing
+            || self.markup_hint().is_some()
+            || self.page_entry.as_ref().is_some_and(|entry| entry.invalid)
             || !self.message.is_empty()
             || self.selection.error.is_some()
         {
             return None;
         }
         let path = self.annotations.last_copy.clone()?;
-        let label = format!("已保存 · 打开副本 {}", path.file_name()?.to_string_lossy());
+        let label = crate::tr_format!(
+            "已保存 · 打开副本 {}",
+            "Saved · Open copy {}",
+            path.file_name()?.to_string_lossy()
+        );
         let location = path.display().to_string();
         Some(
             div()
@@ -311,9 +328,9 @@ impl Reader {
         }
         let source = self.path.as_ref()?;
         let suffix = if self.has_edits_to_save() {
-            "批注"
+            tr("批注")
         } else {
-            "副本"
+            tr("副本")
         };
         let default = source.with_file_name(format!(
             "{}-{suffix}.pdf",
@@ -333,15 +350,20 @@ impl Reader {
             let outcome: Result<Option<PathBuf>, String> = async {
                 let chosen = picker
                     .await
-                    .map_err(|_| "保存对话框已断开".to_string())?
-                    .map_err(|e| format!("无法打开保存对话框：{e}"))?;
+                    .map_err(|_| tr("保存对话框已断开").to_string())?
+                    .map_err(|e| {
+                        crate::tr_format!(
+                            "无法打开保存对话框：{e}",
+                            "Could not open the save dialog: {e}"
+                        )
+                    })?;
                 let Some(path) = chosen else {
                     return Ok(None);
                 };
                 let path = pdf_destination(path)?;
                 let export = this
                     .update(cx, |r, cx| {
-                        let workspace = r.workspace.upgrade().ok_or("阅读窗口已经关闭")?;
+                        let workspace = r.workspace.upgrade().ok_or(tr("阅读窗口已经关闭"))?;
                         if workspace
                             .read(cx)
                             .open_document_paths()
@@ -349,7 +371,7 @@ impl Reader {
                             .any(|p| crate::session::same_path(p, &path))
                         {
                             return Err(
-                                "该 PDF 已在当前窗口打开，请为副本选择其他文件名。".to_string()
+                                tr("该 PDF 已在当前窗口打开，请为副本选择其他文件名。").to_string()
                             );
                         }
                         let (highlights, notes, edits) = r.annotations.snapshot();
@@ -365,7 +387,7 @@ impl Reader {
                     .map_err(|e| e.to_string())??;
                 export
                     .await
-                    .map_err(|_| "PDF 工作线程已停止".to_string())??;
+                    .map_err(|_| tr("PDF 工作线程已停止").to_string())??;
                 Ok(Some(path))
             }
             .await;
@@ -382,7 +404,8 @@ impl Reader {
                         match r.clear_markup_draft() {
                             Ok(()) => true,
                             Err(e) => {
-                                r.message = format!("PDF 副本已保存。{e}");
+                                r.message =
+                                    crate::tr_format!("PDF 副本已保存。{e}", "PDF copy saved. {e}");
                                 false
                             }
                         }
@@ -390,7 +413,7 @@ impl Reader {
                     Ok(None) => false,
                     Err(e) => {
                         r.selection.error = None;
-                        r.message = format!("保存失败：{e}");
+                        r.message = crate::tr_format!("保存失败：{e}", "Could not save: {e}");
                         false
                     }
                 };
@@ -409,10 +432,12 @@ fn pdf_destination(mut path: PathBuf) -> Result<PathBuf, String> {
         None => {
             path.set_extension("pdf");
             if path.try_exists().map_err(|e| e.to_string())? {
-                return Err("补全 .pdf 后目标文件已存在，请在保存对话框中选择完整文件名。".into());
+                return Err(
+                    tr("补全 .pdf 后目标文件已存在，请在保存对话框中选择完整文件名。").into(),
+                );
             }
         }
-        Some(_) => return Err("请使用 .pdf 文件扩展名保存副本。".into()),
+        Some(_) => return Err(tr("请使用 .pdf 文件扩展名保存副本。").into()),
     }
     Ok(path)
 }

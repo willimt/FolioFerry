@@ -1,5 +1,6 @@
 use super::search::{PageBounds, SearchRect, project_rect, text_bounds};
 use super::{Api, OwnedHandle, PdfDocument, dictionary_spelling, english_word_range};
+use crate::i18n::tr;
 use std::{ops::Range, rc::Rc};
 
 mod bands;
@@ -59,7 +60,7 @@ impl PdfDocument {
         let count = unsafe { (api.FPDFText_CountChars)(text.raw) };
         let mut crop = PageBounds::default();
         if count < 0 || unsafe { (api.FPDF_GetPageBoundingBox)(page.raw, &mut crop) } == 0 {
-            return Err("无法读取页面文字或裁剪范围".into());
+            return Err(tr("无法读取页面文字或裁剪范围").into());
         }
         let entry = Rc::new(SelectionPage {
             text,
@@ -93,10 +94,13 @@ impl PdfDocument {
         let first = anchor.page.min(focus.page);
         let last = anchor.page.max(focus.page);
         if last >= self.count {
-            return Err("选择的页码超出范围".into());
+            return Err(tr("选择的页码超出范围").into());
         }
         if last - first >= MAX_PAGES {
-            return Err(format!("一次最多选择 {MAX_PAGES} 页，请缩小选区后复制"));
+            return Err(crate::tr_format!(
+                "一次最多选择 {MAX_PAGES} 页，请缩小选区后复制",
+                "Select up to {MAX_PAGES} pages at a time to copy text"
+            ));
         }
         let anchor_page = self.selection_page(anchor.page)?;
         let Some(start) = anchor_page.hit(api, anchor, 3.)? else {
@@ -132,7 +136,7 @@ impl PdfDocument {
         let mut selected_chars = 0;
         for index in first..=last {
             if canceled() {
-                return Err("已取消文字选择".into());
+                return Err(tr("已取消文字选择").into());
             }
             let page = self.selection_page(index)?;
             let mut low = if index == first { start } else { 0 };
@@ -160,16 +164,16 @@ impl PdfDocument {
             }
             selected_chars += (high - low) as usize;
             if selected_chars > MAX_CHARS {
-                return Err("一次最多选择 50 万个字符，请缩小选区后复制".into());
+                return Err(tr("一次最多选择 50 万个字符，请缩小选区后复制").into());
             }
             let rect_count = unsafe { (api.FPDFText_CountRects)(page.text.raw, low, high - low) };
             if rect_count < 0 {
-                return Err("无法定位选中文字".into());
+                return Err(tr("无法定位选中文字").into());
             }
             let mut runs = Vec::new();
             for ri in 0..rect_count {
                 if ri % 1024 == 0 && canceled() {
-                    return Err("已取消文字选择".into());
+                    return Err(tr("已取消文字选择").into());
                 }
                 if let Some(bounds) = text_bounds(api, page.text.raw, ri)?
                     && let Some(ink) = project_rect(api, page.page.raw, bounds)?
@@ -188,7 +192,7 @@ impl PdfDocument {
                     let mut rects = Vec::with_capacity(runs.len());
                     for (i, run) in runs.iter().enumerate() {
                         if i % 1024 == 0 && canceled() {
-                            return Err("已取消文字选择".into());
+                            return Err(tr("已取消文字选择").into());
                         }
                         let neighbors = i
                             .checked_sub(1)
@@ -237,7 +241,7 @@ impl SelectionPage {
         let mut best = f64::INFINITY;
         for i in 0..self.count {
             if i % 1024 == 0 && canceled() {
-                return Err("已取消文字选择".into());
+                return Err(tr("已取消文字选择").into());
             }
             let Some([l, r, b, t]) = self.crop.glyph_box(api, self.text.raw, i) else {
                 continue;
@@ -267,7 +271,7 @@ impl SelectionPage {
         let mut pending = runs.iter_mut().peekable();
         for i in range {
             if i % 1024 == 0 && canceled() {
-                return Err("已取消文字选择".into());
+                return Err(tr("已取消文字选择").into());
             }
             let value = self.unicode(api, i);
             if value == 0 {

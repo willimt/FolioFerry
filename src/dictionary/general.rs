@@ -1,4 +1,5 @@
 use super::{Dictionary, Entry};
+use crate::i18n::tr;
 use crate::{preferences::data_dir, update::http::Client};
 use flate2::read::GzDecoder;
 use sha2::{Digest, Sha256};
@@ -39,12 +40,12 @@ impl GeneralPack {
             if i % 4096 == 0 {
                 check_cancel(cancel)?;
             }
-            let (key, rest) = line.split_once('\t').ok_or("词库缺少词头")?;
-            let (meaning, _) = rest.split_once('\t').ok_or("词库条目不完整")?;
+            let (key, rest) = line.split_once('\t').ok_or(tr("词库缺少词头"))?;
+            let (meaning, _) = rest.split_once('\t').ok_or(tr("词库条目不完整"))?;
             if key <= previous || meaning.is_empty() || !line.ends_with('\n') {
-                return Err("词库排序或内容无效".into());
+                return Err(tr("词库排序或内容无效").into());
             }
-            offsets.push(u32::try_from(offset).map_err(|_| "词库太大")?);
+            offsets.push(u32::try_from(offset).map_err(|_| tr("词库太大"))?);
             offset += line.len();
             previous = key;
         }
@@ -82,7 +83,7 @@ impl GeneralPack {
 
 fn check_cancel(cancel: &AtomicBool) -> Result<(), String> {
     if cancel.load(Ordering::Acquire) {
-        Err("词库加载已取消".into())
+        Err(tr("词库加载已取消").into())
     } else {
         Ok(())
     }
@@ -114,10 +115,10 @@ fn read_verified(
 }
 
 fn decode(bytes: Vec<u8>, cancel: &AtomicBool) -> Result<GeneralPack, String> {
-    let text = String::from_utf8(bytes).map_err(|_| "词库不是 UTF-8 编码")?;
+    let text = String::from_utf8(bytes).map_err(|_| tr("词库不是 UTF-8 编码"))?;
     let pack = GeneralPack::from_text(text, cancel)?;
     if pack.len() != WORD_COUNT {
-        return Err("词库条目数不匹配".into());
+        return Err(tr("词库条目数不匹配").into());
     }
     Ok(pack)
 }
@@ -132,7 +133,12 @@ fn verified_file(
     let file = match File::open(path) {
         Ok(file) => file,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(format!("无法读取已安装词库：{e}")),
+        Err(e) => {
+            return Err(crate::tr_format!(
+                "无法读取已安装词库：{e}",
+                "Could not read the installed dictionary: {e}"
+            ));
+        }
     };
     if file.metadata().map_err(|e| e.to_string())?.len() != size as u64 {
         return Ok(None);
@@ -193,7 +199,7 @@ fn download(
         Ok(())
     })?;
     if received != size || format!("{:x}", digest.finalize()) != hash {
-        return Err("下载的词库大小或 SHA-256 校验失败".into());
+        return Err(tr("下载的词库大小或 SHA-256 校验失败").into());
     }
     file.rewind().map_err(|e| e.to_string())?;
     Ok(file)
@@ -210,13 +216,13 @@ fn compact_download(
 
 fn unpack(archive: impl Read, cancel: &AtomicBool) -> Result<Vec<u8>, String> {
     read_verified(GzDecoder::new(archive), TSV_SIZE, TSV_HASH, cancel)?
-        .ok_or_else(|| "解压后词库校验失败".into())
+        .ok_or_else(|| tr("解压后词库校验失败").into())
 }
 
 fn convert_upstream(reader: impl io::BufRead, cancel: &AtomicBool) -> Result<Vec<u8>, String> {
     let bytes = csv::convert(reader, cancel)?;
     if bytes.len() != TSV_SIZE || format!("{:x}", Sha256::digest(&bytes)) != TSV_HASH {
-        return Err("上游词库转换结果校验失败".into());
+        return Err(tr("上游词库转换结果校验失败").into());
     }
     Ok(bytes)
 }
@@ -230,9 +236,9 @@ fn install_at(dir: &Path, bytes: Vec<u8>, cancel: &AtomicBool) -> Result<General
     }
     staged.as_file().sync_all().map_err(|e| e.to_string())?;
     check_cancel(cancel)?;
-    staged
-        .persist(dir.join(CACHE_NAME))
-        .map_err(|e| format!("无法安装词库：{e}"))?;
+    staged.persist(dir.join(CACHE_NAME)).map_err(|e| {
+        crate::tr_format!("无法安装词库：{e}", "Could not install the dictionary: {e}")
+    })?;
     Ok(pack)
 }
 
@@ -253,7 +259,12 @@ impl Dictionary {
     ) -> Result<GeneralPack, String> {
         check_cancel(cancel)?;
         let dir = data_dir()?;
-        fs::create_dir_all(&dir).map_err(|e| format!("无法创建词库目录：{e}"))?;
+        fs::create_dir_all(&dir).map_err(|e| {
+            crate::tr_format!(
+                "无法创建词库目录：{e}",
+                "Could not create the dictionary folder: {e}"
+            )
+        })?;
         let bytes = match compact_download(&dir, cancel, &mut progress) {
             Ok(bytes) => bytes,
             Err(project_error) => {
@@ -266,7 +277,12 @@ impl Dictionary {
                     cancel,
                     &mut progress,
                 )
-                .map_err(|e| format!("项目词包：{project_error}。ECDICT 数据源：{e}"))?;
+                .map_err(|e| {
+                    crate::tr_format!(
+                        "项目词包：{project_error}。ECDICT 数据源：{e}",
+                        "Project dictionary: {project_error}. ECDICT source: {e}"
+                    )
+                })?;
                 convert_upstream(BufReader::new(file), cancel)?
             }
         };

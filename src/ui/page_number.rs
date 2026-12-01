@@ -1,5 +1,6 @@
 use super::*;
 use crate::find_input::{FindInput, QueryChanged};
+use crate::i18n::tr;
 
 pub(super) struct PageEntry {
     input: Entity<FindInput>,
@@ -21,6 +22,44 @@ fn page_index(text: &str, count: usize) -> Option<usize> {
 }
 
 impl Reader {
+    pub(super) fn page_step_button(&self, back: bool, c: Colors, cx: &Context<Self>) -> AnyElement {
+        let (id, glyph, label, available, delta) = if back {
+            ("prev", "\u{e76b}", tr("上一页"), self.page > 0, -1)
+        } else {
+            (
+                "next",
+                "\u{e76c}",
+                tr("下一页"),
+                self.page + 1 < self.count,
+                1,
+            )
+        };
+        if available {
+            self.header_button(
+                (id, glyph, label),
+                None,
+                false,
+                c,
+                move |r, w, cx| {
+                    w.focus(&r.focus);
+                    r.turn(delta, w, cx);
+                },
+                cx,
+            )
+            .into_any_element()
+        } else {
+            div()
+                .flex_none()
+                .w(px(30.))
+                .h(px(26.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(super::header::symbol(glyph, 13., c.muted.opacity(0.4)))
+                .into_any_element()
+        }
+    }
+
     pub(super) fn edit_page_number(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.count == 0 || self.opening {
             return;
@@ -71,8 +110,14 @@ impl Reader {
             return true;
         }
         let key = &e.keystroke;
-        if key.modifiers.control || key.modifiers.alt || key.modifiers.platform || key.key == "tab"
-        {
+        if key.modifiers.alt || key.modifiers.platform {
+            return true;
+        }
+        if key.modifiers.control {
+            return !(matches!(key.key.as_str(), "tab" | "w" | "o" | "f" | "g")
+                || (key.modifiers.shift && key.key == "p"));
+        }
+        if key.key == "tab" {
             return false;
         }
         match key.key.as_str() {
@@ -137,7 +182,7 @@ impl Reader {
                 .hover(move |d| d.border_color(c.accent))
                 .focus(move |d| d.border_color(c.accent))
                 .tooltip(move |_, cx| {
-                    cx.new(|_| tabs::HeaderTip("输入页码并按 Enter 跳转（Ctrl+G）".into(), c))
+                    cx.new(|_| tabs::HeaderTip(tr("输入页码并按 Enter 跳转（Ctrl+G）").into(), c))
                         .into()
                 })
                 .on_click(cx.listener(|r, _, w, cx| r.edit_page_number(w, cx)))

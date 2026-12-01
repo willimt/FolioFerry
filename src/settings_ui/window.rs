@@ -1,11 +1,12 @@
 use crate::{
     find_input::{FindInput, QueryChanged},
+    i18n::{Language, language, tr},
     ui::Reader,
 };
 use gpui::{prelude::*, *};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::Win32::{
-    Foundation::{GetLastError, HWND, SetLastError, WIN32_ERROR},
+    Foundation::{COLORREF, GetLastError, HWND, SetLastError, WIN32_ERROR},
     UI::WindowsAndMessaging::{
         GWL_EXSTYLE, GWLP_HWNDPARENT, GetWindowLongW, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
         SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos,
@@ -13,12 +14,12 @@ use windows::Win32::{
     },
 };
 
-fn native_handle(window: &Window) -> Result<HWND> {
+pub(crate) fn native_handle(window: &Window) -> Result<HWND> {
     let handle = HasWindowHandle::window_handle(window)
         .map_err(|error| std::io::Error::other(error.to_string()))?;
     match handle.as_raw() {
         RawWindowHandle::Win32(win) => Ok(HWND(win.hwnd.get() as *mut _)),
-        _ => Err(std::io::Error::other("无法获取 Windows 窗口句柄").into()),
+        _ => Err(std::io::Error::other(tr("无法获取 Windows 窗口句柄")).into()),
     }
 }
 
@@ -36,7 +37,7 @@ fn set_window_value(hwnd: HWND, index: WINDOW_LONG_PTR_INDEX, value: isize) -> R
     Ok(())
 }
 
-fn attach_to_owner(window: &Window, owner: HWND) -> Result<()> {
+fn attach_to_owner(window: &Window, owner: HWND) -> Result<HWND> {
     let hwnd = native_handle(window)?;
     set_window_value(hwnd, GWLP_HWNDPARENT, owner.0 as isize)?;
     // GPUI gives floating windows WS_EX_APPWINDOW. An owned window without
@@ -59,15 +60,19 @@ fn attach_to_owner(window: &Window, owner: HWND) -> Result<()> {
                 | SWP_NOZORDER,
         )?;
     }
-    Ok(())
+    Ok(hwnd)
 }
 
 pub(crate) struct SettingsWindow {
-    reader: Entity<Reader>,
+    pub(super) reader: Entity<Reader>,
+    // The chooser owns the 16 Windows custom swatches until it returns.
+    pub(super) picker_swatches: Option<[COLORREF; 16]>,
     filter: Entity<FindInput>,
     owner: AnyWindowHandle,
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
+    corner_subscription: Option<Subscription>,
+    title_language: Language,
 }
 
 impl SettingsWindow {
@@ -97,7 +102,7 @@ impl SettingsWindow {
             ))),
             window_min_size: Some(size(px(520.).min(width), px(360.).min(height))),
             titlebar: Some(TitlebarOptions {
-                title: Some("PaperRipple 设置".into()),
+                title: Some(tr("PaperRipple 设置").into()),
                 appears_transparent: true,
                 ..Default::default()
             }),
@@ -116,7 +121,17 @@ impl SettingsWindow {
                 let filter = cx.new(|cx| FindInput::with_hint("搜索设置", cx));
                 let subscriptions = vec![
                     cx.observe(&reader, |_, _, cx| cx.notify()),
-                    cx.subscribe(&filter, |_, _, _: &QueryChanged, cx| cx.notify()),
+                    // Conditional actions such as removing a saved signature can remove their own tab stop.
+                    cx.on_focus_lost(window, |this, window, _| window.focus(&this.focus)),
+                    cx.subscribe(&filter, |this, _, _: &QueryChanged, cx| {
+                        if !this.reader.read(cx).message.is_empty() {
+                            this.reader.update(cx, |r, cx| {
+                                r.message.clear();
+                                cx.notify();
+                            });
+                        }
+                        cx.notify();
+                    }),
                     cx.observe_window_appearance(window, |_, _, cx| cx.notify()),
                     cx.observe_window_activation(window, |this, w, cx| {
                         if w.is_window_active() {
@@ -129,17 +144,24 @@ impl SettingsWindow {
                     reader,
                     filter,
                     owner,
+                    picker_swatches: Some([COLORREF(0xffffff); 16]),
                     focus: cx.focus_handle(),
                     _subscriptions: subscriptions,
+                    corner_subscription: None,
+                    title_language: language(),
                 }
             })
         })?;
         handle.update(cx, |this, window, cx| {
-            if let Err(error) = attach_to_owner(window, native_owner) {
-                window.remove_window();
-                return Err(error);
-            }
+            let hwnd = match attach_to_owner(window, native_owner) {
+                Ok(hwnd) => hwnd,
+                Err(error) => {
+                    window.remove_window();
+                    return Err(error);
+                }
+            };
             this.reveal(section, window, cx);
+            this.corner_subscription = super::corners::apply(hwnd, window, cx);
             Ok(())
         })??;
         Ok(handle)
@@ -152,6 +174,7 @@ impl SettingsWindow {
         cx: &mut Context<Self>,
     ) {
         self.reader.update(cx, |r, cx| {
+            r.message.clear();
             if let Some(section) = section {
                 r.settings_tab = section;
             }
@@ -168,14 +191,48 @@ impl SettingsWindow {
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
         let m = key.modifiers;
+        let searching = self.filter.focus_handle(cx).is_focused(window);
         if m.alt
             || m.platform
-            || self.filter.read(cx).is_composing()
+            || (searching && self.filter.read(cx).is_composing())
             || super::updates::is_composing(window, cx)
         {
             return;
         }
         match (m.control, m.shift, key.key.as_str()) {
+            (false, false, "up" | "down" | "enter") if searching => {
+                let query = self.filter.read(cx).value().trim().to_lowercase();
+                let matches: Vec<_> = super::CATEGORIES
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, category)| category.matches(&query))
+                    .map(|(index, _)| index)
+                    .collect();
+                if !matches.is_empty() {
+                    let selected = self.reader.read(cx).settings_tab;
+                    let current = matches
+                        .iter()
+                        .position(|index| *index == selected)
+                        .unwrap_or(0);
+                    let next = match key.key.as_str() {
+                        "up" => current.saturating_sub(1),
+                        "down" => (current + 1).min(matches.len() - 1),
+                        _ => current,
+                    };
+                    self.reader.update(cx, |r, cx| {
+                        if r.settings_tab != matches[next] {
+                            r.message.clear();
+                        }
+                        r.settings_tab = matches[next];
+                        cx.notify();
+                    });
+                    if key.key == "enter" {
+                        self.filter.update(cx, |input, cx| input.clear(cx));
+                        window.focus(&self.focus);
+                    }
+                }
+            }
+            (false, false, "enter") if super::updates::check_from_input(window, cx) => {}
             (false, false, "escape") if !self.filter.read(cx).value().is_empty() => {
                 self.filter.update(cx, |field, cx| field.clear(cx));
                 window.focus(&self.filter.focus_handle(cx));
@@ -204,23 +261,39 @@ impl SettingsWindow {
 
 impl Render for SettingsWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (titlebar, body) = self.reader.update(cx, |r, cx| {
+        if self.title_language != language() {
+            self.title_language = language();
+            window.set_window_title(tr("PaperRipple 设置"));
+        }
+        let windowed_border = self.corner_subscription.is_some() && !window.is_maximized();
+        let (titlebar, body, border) = self.reader.update(cx, |r, cx| {
             (
                 r.settings_titlebar(window, cx),
                 r.settings_view(window, cx, &self.filter),
+                windowed_border.then(|| rgb(super::Colors::new(&r.prefs, window).line)),
             )
         });
         div()
             .id("settings-window")
-            .tab_group()
-            .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
             .font_family("Segoe UI")
             .size_full()
             .flex()
             .flex_col()
             .overflow_hidden()
+            .when_some(border, |d, color| {
+                d.rounded(px(super::corners::RADIUS))
+                    .border_1()
+                    .border_color(color)
+                    .bg(color)
+            })
             .child(titlebar)
-            .child(body)
+            // GPUI's focus handler consumes mouse presses. Keep it below the
+            // native caption so Windows can handle caption buttons and drags.
+            .child(
+                body.id("settings-content")
+                    .tab_group()
+                    .track_focus(&self.focus),
+            )
     }
 }

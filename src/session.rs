@@ -12,6 +12,9 @@ const HISTORY_LIMIT: usize = 20;
 #[serde(default)]
 pub(crate) struct ReadingPosition {
     pub page: usize,
+    /// The viewport can start on an earlier sheet while a short or facing page is selected.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub viewport_page: Option<usize>,
     pub view_mode: Option<crate::preferences::ViewMode>,
     pub fit_page: bool,
     /// Reading line position within the page and its following gutter, normalized to 0..1.
@@ -26,6 +29,12 @@ pub(crate) struct ReadingPosition {
 }
 
 impl ReadingPosition {
+    pub fn set_anchor(&mut self, page: usize, (anchor, fraction): (usize, f32)) {
+        self.page = page;
+        self.viewport_page = (anchor != page).then_some(anchor);
+        self.y = fraction;
+    }
+
     pub fn zoom_mode(self, default_percent: u16) -> Zoom {
         match self.zoom {
             Some(percent) => Zoom::Percent(percent),
@@ -150,7 +159,12 @@ pub(crate) fn same_path(a: &Path, b: &Path) -> bool {
 }
 
 fn absolute(path: &Path) -> Result<PathBuf, String> {
-    std::path::absolute(path).map_err(|e| format!("无法确定文件路径：{e}"))
+    std::path::absolute(path).map_err(|e| {
+        crate::tr_format!(
+            "无法确定文件路径：{e}",
+            "Could not resolve the file path: {e}"
+        )
+    })
 }
 
 impl Session {
@@ -172,14 +186,24 @@ impl Session {
                 Err(_) if backup_invalid => {
                     let backup = directory.join("session.invalid.json");
                     fs::rename(&path, &backup).map_err(|e| {
-                        format!("无法将损坏的阅读记录备份到 {}：{e}", backup.display())
+                        crate::tr_format!(
+                            "无法将损坏的阅读记录备份到 {}：{e}",
+                            "Could not back up damaged reading history to {}: {e}",
+                            backup.display()
+                        )
                     })?;
                     Self::default()
                 }
                 Err(_) => Self::default(),
             },
             Err(e) if e.kind() == io::ErrorKind::NotFound => Self::default(),
-            Err(e) => return Err(format!("无法读取阅读记录 {}：{e}", path.display())),
+            Err(e) => {
+                return Err(crate::tr_format!(
+                    "无法读取阅读记录 {}：{e}",
+                    "Could not read the reading history at {}: {e}",
+                    path.display()
+                ));
+            }
         };
         session.recent.truncate(HISTORY_LIMIT);
         for file in session
@@ -202,15 +226,25 @@ impl Session {
             None => data_dir()?,
         };
         let lock_path = directory.join("session.lock");
-        let _lock = lock_data_file(&lock_path)
-            .map_err(|e| format!("无法锁定阅读记录 {}：{e}", lock_path.display()))?;
+        let _lock = lock_data_file(&lock_path).map_err(|e| {
+            crate::tr_format!(
+                "无法锁定阅读记录 {}：{e}",
+                "Could not lock the reading history at {}: {e}",
+                lock_path.display()
+            )
+        })?;
         // Each writer applies its change to the latest disk state, never a stale window snapshot.
         let mut latest = Self::read(directory.clone(), true)?;
         if update(&mut latest)? {
             let bytes = serde_json::to_vec_pretty(&latest).map_err(|e| e.to_string())?;
             let path = directory.join("session.json");
-            write_atomic(&path, &bytes)
-                .map_err(|e| format!("无法保存阅读记录 {}：{e}", path.display()))?;
+            write_atomic(&path, &bytes).map_err(|e| {
+                crate::tr_format!(
+                    "无法保存阅读记录 {}：{e}",
+                    "Could not save reading history at {}: {e}",
+                    path.display()
+                )
+            })?;
         }
         *self = latest;
         Ok(())
@@ -351,7 +385,11 @@ impl Session {
                     Ok(()) => (),
                     Err(e) if e.kind() == io::ErrorKind::NotFound => (),
                     Err(e) => {
-                        return Err(format!("无法清除阅读记录备份 {}：{e}", backup.display()));
+                        return Err(crate::tr_format!(
+                            "无法清除阅读记录备份 {}：{e}",
+                            "Could not remove the reading history backup at {}: {e}",
+                            backup.display()
+                        ));
                     }
                 }
             }
@@ -410,6 +448,27 @@ mod tests {
             zoom: Some(150),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn short_page_progress_keeps_the_selected_page_and_the_viewport_anchor() {
+        let mut p: ReadingPosition = serde_json::from_str(r#"{"page":2,"y":0.25}"#).unwrap();
+        assert_eq!(p.viewport_page, None);
+        p.set_anchor(3, (1, 0.5));
+        let restored: ReadingPosition =
+            serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
+        assert_eq!(
+            (restored.page, restored.viewport_page, restored.y),
+            (3, Some(1), 0.5)
+        );
+        p.set_anchor(3, (3, 0.25));
+        assert!(
+            !serde_json::to_value(p)
+                .unwrap()
+                .as_object()
+                .unwrap()
+                .contains_key("viewport_page")
+        );
     }
 
     #[test]

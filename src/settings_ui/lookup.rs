@@ -53,13 +53,13 @@ impl LookupState {
 
     pub(crate) fn missing_word_hint(&self) -> &'static str {
         match self.status {
-            PackStatus::Loading => "正在读取本地词库…",
+            PackStatus::Loading => tr("正在读取本地词库…"),
             PackStatus::Downloading { received, total } if received == total => {
-                "正在校验并安装英汉词库…"
+                tr("正在校验并安装英汉词库…")
             }
-            PackStatus::Downloading { .. } => "正在下载英汉词库…",
-            PackStatus::Failed(_) => "英汉词库尚未就绪，可在「词典与查词」设置中重试。",
-            _ => "本地词典暂无释义",
+            PackStatus::Downloading { .. } => tr("正在下载英汉词库…"),
+            PackStatus::Failed(_) => tr("英汉词库尚未就绪，可在「词典与查词」设置中重试。"),
+            _ => tr("本地词典暂无释义"),
         }
     }
 
@@ -133,7 +133,7 @@ impl LookupState {
                     })
                     .unwrap_or(false);
                 if !download {
-                    return Err("已取消词库下载".to_owned());
+                    return Err(tr("已取消词库下载").to_owned());
                 }
                 let flag = cancel.clone();
                 cx.background_executor()
@@ -211,7 +211,7 @@ impl LookupState {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("导入 UTF-8 词表".into()),
+            prompt: Some(tr("导入 UTF-8 词表").into()),
         });
         cx.spawn(async move |this, cx| {
             let outcome: Result<Option<Dictionary>, String> = async {
@@ -256,34 +256,37 @@ pub(super) fn section(colors: Colors, reader: &Reader, cx: &Context<Reader>) -> 
     let state = reader.dictionary.read(cx);
     let enabled = state.enabled();
     let pack_hint = match &state.status {
-        PackStatus::Off => format!(
-            "{PACK_WORDS} 个词条。便携版随附词包，可离线启用。缺少可用本地词库时从 GitHub 下载 {:.2} MiB，备用源为 {:.2} MiB。",
-            PACK_BYTES as f64 / 1_048_576.,
-            FALLBACK_BYTES as f64 / 1_048_576.
+        PackStatus::Off => crate::tr_format!(
+            "{PACK_WORDS} 个词条。开启查词时载入随附词库，缺少时从 GitHub 下载。",
+            "{PACK_WORDS} entries. Enabling lookup loads the bundled dictionary, or downloads it from GitHub if needed."
         ),
-        PackStatus::Loading => "正在加载本地词库…".into(),
+        PackStatus::Loading => tr("正在加载本地词库…").into(),
         PackStatus::Downloading { received, total } if received == total => {
-            "下载完成，正在校验并安装词库…".into()
+            tr("下载完成，正在校验并安装词库…").into()
         }
         PackStatus::Downloading { received, total } => {
             let source = if *total == FALLBACK_BYTES {
-                "ECDICT 原仓库"
+                tr("ECDICT 原仓库")
             } else {
-                "PaperRipple 仓库"
+                tr("PaperRipple 仓库")
             };
-            format!(
+            crate::tr_format!(
                 "正在从 {source} 下载（{:.2} / {:.2} MiB）",
+                "Downloading from {source} ({:.2} / {:.2} MiB)",
                 *received as f64 / 1_048_576.,
                 *total as f64 / 1_048_576.
             )
         }
-        PackStatus::Ready => format!(
+        PackStatus::Ready => crate::tr_format!(
             "词库已就绪，可离线查询 {} 个词条。",
+            "Ready for offline lookup with {} entries.",
             state.dictionary.general_len()
         ),
-        PackStatus::Failed(message) => format!("词库未就绪：{message}"),
+        PackStatus::Failed(message) => {
+            crate::tr_format!("词库未就绪：{message}", "Dictionary unavailable: {message}")
+        }
     };
-    let pack = row(colors, "ECDICT 英汉词库", pack_hint).when(
+    let pack = row_with_detail(colors, "ECDICT 英汉词库", pack_hint).when(
         matches!(state.status, PackStatus::Failed(_)),
         |r| {
             r.child(button("重试", false, colors, cx, |r, cx| {
@@ -294,16 +297,16 @@ pub(super) fn section(colors: Colors, reader: &Reader, cx: &Context<Reader>) -> 
     let panel = div()
         .flex()
         .flex_col()
+        .child(section_label("划词与词条", colors))
         .child(toggle(
             colors,
             "双击英文单词查词",
-            "开启后，双击英文单词可查看中文释义。",
+            "在单词旁显示中文释义。",
             enabled,
             true,
             cx,
             |p, on| p.lookup_enabled = on,
         ))
-        .child(pack)
         .child(toggle(
             colors,
             "匹配单词原形",
@@ -323,15 +326,16 @@ pub(super) fn section(colors: Colors, reader: &Reader, cx: &Context<Reader>) -> 
             |p, on| p.show_phonetic = on,
         ));
     let custom_hint = match state.custom {
-        CustomStatus::Loading => "正在读取自定义词表…".into(),
-        CustomStatus::Importing => "正在导入自定义词表…".into(),
+        CustomStatus::Loading => tr("正在读取自定义词表…").into(),
+        CustomStatus::Importing => tr("正在导入自定义词表…").into(),
         _ if !state.custom_message.is_empty() => state.custom_message.clone(),
-        _ => format!(
+        _ => crate::tr_format!(
             "已导入 {} 个词条。支持 UTF-8 TSV，列为英文单词、中文释义及可选音标。",
+            "{} entries imported. Use a UTF-8 TSV with the English word, Chinese definition and optional phonetic symbols.",
             state.dictionary.custom_len()
         ),
     };
-    let custom = row(colors, "自定义词表", custom_hint).when(
+    let custom = row_with_detail(colors, "自定义词表", custom_hint).when(
         matches!(state.custom, CustomStatus::Ready),
         |r| {
             r.child(
@@ -354,5 +358,8 @@ pub(super) fn section(colors: Colors, reader: &Reader, cx: &Context<Reader>) -> 
             )
         },
     );
-    panel.child(custom)
+    panel
+        .child(section_label("本地词库", colors))
+        .child(pack)
+        .child(custom)
 }

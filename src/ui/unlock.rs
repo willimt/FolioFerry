@@ -1,9 +1,12 @@
 use super::*;
 use crate::find_input::FindInput;
+use crate::i18n::tr;
 
 pub(super) struct Prompt {
     path: PathBuf,
     input: Entity<FindInput>,
+    cancel: FocusHandle,
+    confirm: FocusHandle,
     retry: bool,
     focus_next: bool,
 }
@@ -15,6 +18,8 @@ impl Prompt {
         Self {
             path,
             input: cx.new(|cx| FindInput::field(String::new(), "文档密码", true, cx)),
+            cancel: cx.focus_handle(),
+            confirm: cx.focus_handle(),
             retry,
             focus_next: true,
         }
@@ -46,8 +51,22 @@ impl Reader {
         if prompt.input.read(cx).is_composing() {
             return true;
         }
+        let input = prompt.input.focus_handle(cx);
         match event.keystroke.key.as_str() {
-            "enter" => self.unlock_pdf(w, cx),
+            "tab" if !event.keystroke.modifiers.alt && !event.keystroke.modifiers.platform => {
+                let fields = [&input, &prompt.cancel, &prompt.confirm];
+                let current = fields.iter().position(|item| item.is_focused(w));
+                let step = if event.keystroke.modifiers.shift {
+                    2
+                } else {
+                    1
+                };
+                let next = current.map_or(0, |i| (i + step) % fields.len());
+                w.focus(fields[next]);
+            }
+            "enter" if input.is_focused(w) && !event.keystroke.modifiers.modified() => {
+                self.unlock_pdf(w, cx)
+            }
             "escape" => cx.emit(TabRequest::Close),
             _ => return true,
         }
@@ -67,12 +86,11 @@ impl Reader {
             w.focus(&prompt.input.focus_handle(cx));
         }
         let input = prompt.input.clone();
+        let cancel = prompt.cancel.clone();
+        let confirm = prompt.confirm.clone();
         let name = prompt.path.file_name()?.to_string_lossy().into_owned();
-        let caption = if prompt.retry {
-            "密码错误，请重新输入。".to_owned()
-        } else {
-            format!("打开 {name} 需要密码。")
-        };
+        let retry = prompt.retry;
+        let focus = prompt.input.focus_handle(cx).is_focused(w);
         Some(
             div()
                 .absolute()
@@ -86,47 +104,76 @@ impl Reader {
                 .items_center()
                 .justify_center()
                 .child(
-                    div()
-                        .w(px(346.))
+                    c.popup()
+                        .w(px(362.))
                         .flex()
                         .flex_col()
                         .gap_3()
                         .p_4()
-                        .bg(c.paper)
-                        .border_1()
-                        .border_color(c.line)
-                        .rounded_md()
-                        .child(div().text_lg().child("解锁 PDF"))
-                        .child(div().text_sm().text_color(c.muted).child(caption))
+                        .shadow_md()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .font_family("Segoe MDL2 Assets")
+                                        .text_color(c.accent)
+                                        .child("\u{e72e}"),
+                                )
+                                .child(
+                                    div()
+                                        .text_lg()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(tr("解锁 PDF")),
+                                ),
+                        )
+                        .child(div().truncate().text_sm().text_color(c.muted).child(name))
                         .child(
                             div()
                                 .px_2()
                                 .border_1()
-                                .border_color(c.accent)
+                                .bg(c.panel)
+                                .border_color(if focus { c.accent } else { c.line })
                                 .rounded_sm()
                                 .child(input),
                         )
+                        .when(retry, |d| {
+                            d.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(c.ink)
+                                    .child(tr("密码错误，请重新输入。")),
+                            )
+                        })
                         .child(
                             div()
                                 .flex()
                                 .justify_end()
                                 .gap_2()
-                                .child(self.button(
-                                    "cancel-password",
-                                    "取消",
-                                    c,
-                                    false,
-                                    |_, _, cx| cx.emit(TabRequest::Close),
-                                    cx,
-                                ))
-                                .child(self.button(
-                                    "confirm-password",
-                                    "解锁",
-                                    c,
-                                    true,
-                                    Self::unlock_pdf,
-                                    cx,
-                                )),
+                                .child(
+                                    self.button(
+                                        "cancel-password",
+                                        tr("取消"),
+                                        c,
+                                        false,
+                                        |_, _, cx| cx.emit(TabRequest::Close),
+                                        cx,
+                                    )
+                                    .track_focus(&cancel),
+                                )
+                                .child(
+                                    self.button(
+                                        "confirm-password",
+                                        tr("解锁"),
+                                        c,
+                                        true,
+                                        Self::unlock_pdf,
+                                        cx,
+                                    )
+                                    .track_focus(&confirm),
+                                ),
                         ),
                 ),
         )

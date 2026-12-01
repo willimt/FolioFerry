@@ -1,3 +1,4 @@
+use crate::i18n::tr;
 use serde::{Deserialize, Serialize};
 use std::{
     env, fs, io,
@@ -9,6 +10,9 @@ use std::{
     },
 };
 
+mod theme;
+pub(crate) use theme::CustomTheme;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum Palette {
@@ -16,6 +20,7 @@ pub enum Palette {
     Zed,
     Fresh,
     Ink,
+    Custom,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -59,12 +64,15 @@ pub enum ViewMode {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
+    pub language: crate::i18n::Language,
     pub update_feed: String,
     pub auto_check_updates: bool,
     pub palette: Palette,
+    pub custom_theme: CustomTheme,
     pub appearance: Appearance,
     pub default_zoom: u16,
     pub default_view: ViewMode,
+    pub enhance_text: bool,
     pub sidebar_width: Option<u16>,
     pub highlight_color: HighlightColor,
     pub pen_color: usize,
@@ -80,12 +88,15 @@ pub struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            language: crate::i18n::Language::default(),
             update_feed: crate::update::DEFAULT_FEED.into(),
             auto_check_updates: true,
             palette: Palette::Zed,
+            custom_theme: CustomTheme::default(),
             appearance: Appearance::System,
             default_zoom: 100,
             default_view: ViewMode::Continuous,
+            enhance_text: true,
             sidebar_width: None,
             highlight_color: HighlightColor::Yellow,
             pen_color: 0,
@@ -109,9 +120,10 @@ pub fn data_dir() -> Result<PathBuf, String> {
     Ok(DIRECTORY.get_or_init(|| dir).clone())
 }
 
-const USER_FILES: [&str; 4] = [
+const USER_FILES: [&str; 5] = [
     "session.json",
     "preferences.json",
+    "window-state.json",
     "dictionary.tsv",
     "bookmarks.json",
 ];
@@ -201,7 +213,7 @@ fn resolve_data_dir() -> Result<PathBuf, String> {
         return path
             .is_absolute()
             .then_some(path)
-            .ok_or_else(|| "PAPERRIPPLE_DATA_DIR 必须为绝对路径。".to_string());
+            .ok_or_else(|| tr("PAPERRIPPLE_DATA_DIR 必须为绝对路径。").to_string());
     }
     let mut directories = Vec::new();
     #[cfg(windows)]
@@ -255,8 +267,13 @@ fn resolve_data_dir() -> Result<PathBuf, String> {
     #[cfg(not(windows))]
     let portable: Option<PathBuf> = None;
     select_data_dir(&directories, portable.as_deref(), can_write)
-        .map_err(|e| format!("无法迁移阅读器数据：{e}"))?
-        .ok_or_else(|| "找不到当前用户的应用数据目录。".to_string())
+        .map_err(|e| {
+            crate::tr_format!(
+                "无法迁移阅读器数据：{e}",
+                "Could not migrate reader data: {e}"
+            )
+        })?
+        .ok_or_else(|| tr("找不到当前用户的应用数据目录。").to_string())
 }
 
 fn has_data(dir: &Path) -> bool {
@@ -350,7 +367,7 @@ fn select_data_dir(
             fs::File::create(&pending)?;
             migrate_user_data(source, target, legacy)?;
         } else if pending.is_file() {
-            return Err(io::Error::other("数据迁移尚未完成，源目录暂时不可用。"));
+            return Err(io::Error::other(tr("数据迁移尚未完成，源目录暂时不可用。")));
         }
         write_atomic(&marker, PROFILE_VERSION)?;
     }
@@ -392,7 +409,11 @@ fn copy_if_absent(source: &Path, dest: &Path) -> io::Result<()> {
         return if dest.is_file() {
             Ok(())
         } else {
-            Err(io::Error::other(format!("{} 不是文件", dest.display())))
+            Err(io::Error::other(crate::tr_format!(
+                "{} 不是文件",
+                "{} is not a file",
+                dest.display()
+            )))
         };
     }
     let mut source = match fs::File::open(source) {
@@ -456,13 +477,32 @@ impl Preferences {
     fn load_at(path: &Path, recover_invalid: bool) -> Result<Self, String> {
         let bytes = match fs::read(path) {
             Ok(bytes) => bytes,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
-            Err(error) => return Err(format!("读取设置失败：{error}")),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                let language = env::current_exe()
+                    .ok()
+                    .map(|exe| crate::i18n::Language::installation_default(&exe))
+                    .unwrap_or_default();
+                return Ok(Self {
+                    language,
+                    ..Self::default()
+                });
+            }
+            Err(error) => {
+                return Err(crate::tr_format!(
+                    "读取设置失败：{error}",
+                    "Could not read settings: {error}"
+                ));
+            }
         };
         let mut prefs: Self = match serde_json::from_slice(&bytes) {
             Ok(value) => value,
             Err(_) if recover_invalid => Self::default(),
-            Err(error) => return Err(format!("设置文件格式错误：{error}")),
+            Err(error) => {
+                return Err(crate::tr_format!(
+                    "设置文件格式错误：{error}",
+                    "Invalid settings file: {error}"
+                ));
+            }
         };
         prefs.default_zoom = prefs.default_zoom.clamp(50, 200);
         prefs.pen_color = prefs.pen_color.min(3);
@@ -475,13 +515,16 @@ impl Preferences {
     }
 
     fn update_at(directory: &Path, change: impl FnOnce(&mut Self)) -> Result<Self, String> {
-        let _lock = lock_data_file(&directory.join("preferences.lock"))
-            .map_err(|error| format!("无法锁定设置：{error}"))?;
+        let _lock = lock_data_file(&directory.join("preferences.lock")).map_err(|error| {
+            crate::tr_format!("无法锁定设置：{error}", "Could not lock settings: {error}")
+        })?;
         let path = directory.join("preferences.json");
         let mut latest = Self::load_at(&path, true)?;
         change(&mut latest);
         let bytes = serde_json::to_vec_pretty(&latest).map_err(|e| e.to_string())?;
-        write_atomic(&path, &bytes).map_err(|error| format!("保存设置失败：{error}"))?;
+        write_atomic(&path, &bytes).map_err(|error| {
+            crate::tr_format!("保存设置失败：{error}", "Could not save settings: {error}")
+        })?;
         Ok(latest)
     }
 
@@ -653,6 +696,18 @@ mod tests {
         assert!(!missing.lookup_enabled);
         let opted_in: Preferences = serde_json::from_str(r#"{"lookup_enabled":true}"#).unwrap();
         assert!(opted_in.lookup_enabled);
+    }
+
+    #[test]
+    fn text_contrast_defaults_on_and_preserves_an_explicit_opt_out() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("preferences.json");
+        fs::write(&file, r#"{"default_zoom":125}"#).unwrap();
+        assert!(Preferences::load_at(&file, false).unwrap().enhance_text);
+        Preferences::update_at(directory.path(), |p| p.enhance_text = false).unwrap();
+        let saved = Preferences::load_at(&file, false).unwrap();
+        assert!(!saved.enhance_text);
+        assert_eq!(saved.default_zoom, 125);
     }
 
     #[test]

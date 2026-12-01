@@ -1,3 +1,4 @@
+use crate::i18n::tr;
 use windows::Win32::System::Registry::*;
 use windows::Win32::UI::Shell::{SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify};
 use windows::core::{HSTRING, PCWSTR};
@@ -31,7 +32,7 @@ fn set(key: &str, name: &str, data: &str) -> windows::core::Result<()> {
 /// Register the launcher with Windows only when the user opens Default Apps in settings.
 pub(crate) fn register() -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let dir = exe.parent().ok_or("无法定位程序目录")?;
+    let dir = exe.parent().ok_or(tr("无法定位程序目录"))?;
     let root = crate::update::install_root(dir);
     let launcher = if root != dir {
         root.join("PaperRipple.exe")
@@ -42,7 +43,7 @@ pub(crate) fn register() -> Result<(), String> {
     let command = format!("\"{}\" \"%1\"", launcher.display());
     let caps = r"Software\PaperRipple\Capabilities";
     for (key, name, value) in [
-        (r"Software\Classes\PaperRipple.PDF", "", "PDF 文档"),
+        (r"Software\Classes\PaperRipple.PDF", "", tr("PDF 文档")),
         (
             r"Software\Classes\PaperRipple.PDF\DefaultIcon",
             "",
@@ -54,7 +55,7 @@ pub(crate) fn register() -> Result<(), String> {
             command.as_str(),
         ),
         (caps, "ApplicationName", "PaperRipple"),
-        (caps, "ApplicationDescription", "PaperRipple PDF 阅读器"),
+        (caps, "ApplicationDescription", tr("PaperRipple PDF 阅读器")),
         (caps, "ApplicationIcon", icon.as_str()),
         (
             r"Software\PaperRipple\Capabilities\FileAssociations",

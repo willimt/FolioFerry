@@ -1,3 +1,4 @@
+use crate::i18n::tr;
 use async_channel::Receiver;
 use std::collections::hash_map::DefaultHasher;
 use std::ffi::OsString;
@@ -131,7 +132,7 @@ fn forward(name: &Path, paths: &[PathBuf]) -> io::Result<()> {
     if bytes.len() > MAX_REQUEST {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "一次打开的文件路径过多",
+            tr("一次打开的文件路径过多"),
         ));
     }
     let mut pipe = OpenOptions::new()
@@ -150,7 +151,7 @@ fn forward(name: &Path, paths: &[PathBuf]) -> io::Result<()> {
     let mut accepted = [0];
     pipe.read_exact(&mut accepted)?;
     if accepted != [1] {
-        return Err(io::Error::other("阅读器未接收文件列表"));
+        return Err(io::Error::other(tr("阅读器未接收文件列表")));
     }
     Ok(())
 }

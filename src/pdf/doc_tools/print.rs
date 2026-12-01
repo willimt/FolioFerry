@@ -1,4 +1,5 @@
 use super::PdfDocument;
+use crate::i18n::tr;
 use windows::{
     Win32::{
         Foundation::{GlobalFree, HWND},
@@ -35,7 +36,7 @@ pub(super) fn print(
     canceled: &impl Fn() -> bool,
 ) -> Result<String, String> {
     if doc.count > u16::MAX as usize {
-        return Err("系统打印对话框最多处理 65535 页，请先提取需要的页面。".into());
+        return Err(tr("系统打印对话框最多处理 65535 页，请先提取需要的页面。").into());
     }
     let mut dialog = PrintDialog(PRINTDLGW {
         lStructSize: std::mem::size_of::<PRINTDLGW>() as u32,
@@ -51,9 +52,12 @@ pub(super) fn print(
     if !unsafe { PrintDlgW(&mut dialog.0) }.as_bool() {
         let err = unsafe { CommDlgExtendedError() }.0;
         return if err == 0 {
-            Ok("已取消打印".into())
+            Ok(tr("已取消打印").into())
         } else {
-            Err(format!("无法打开系统打印对话框（{err}）"))
+            Err(crate::tr_format!(
+                "无法打开系统打印对话框（{err}）",
+                "Could not open the system print dialog ({err})"
+            ))
         };
     }
     let dc = dialog.0.hDC;
@@ -85,10 +89,10 @@ fn spool(
 ) -> Result<String, String> {
     let count = pages.len();
     if count == 0 {
-        return Err("打印页码范围无效".into());
+        return Err(tr("打印页码范围无效").into());
     }
     if unsafe { StartDocW(dc, info) } <= 0 {
-        return Err("无法启动打印任务，或已取消输出。".into());
+        return Err(tr("无法启动打印任务，或已取消输出。").into());
     }
     let caps = |index| unsafe { GetDeviceCaps(Some(dc), index) };
     let (aw, ah) = (caps(HORZRES), caps(VERTRES));
@@ -102,7 +106,7 @@ fn spool(
     let result = (|| {
         for i in pages {
             if canceled() {
-                return Err("已取消打印任务".to_owned());
+                return Err(tr("已取消打印任务").to_owned());
             }
             let (w, h) = doc.page_size(i)?;
             let (pw, ph) = (w * dpi.0 / 72., h * dpi.1 / 72.);
@@ -131,7 +135,7 @@ fn spool(
             };
             unsafe {
                 if StartPage(dc) <= 0 {
-                    return Err("打印机无法开始新页面".into());
+                    return Err(tr("打印机无法开始新页面").into());
                 }
                 SetStretchBltMode(dc, HALFTONE);
                 let lines = StretchDIBits(
@@ -150,14 +154,21 @@ fn spool(
                     SRCCOPY,
                 );
                 if lines <= 0 || EndPage(dc) <= 0 {
-                    return Err(format!("打印第 {} 页失败", i + 1));
+                    return Err(crate::tr_format!(
+                        "打印第 {} 页失败",
+                        "Could not print page {}",
+                        i + 1
+                    ));
                 }
             }
         }
         if unsafe { EndDoc(dc) } <= 0 {
-            return Err("打印任务提交失败".into());
+            return Err(tr("打印任务提交失败").into());
         }
-        Ok(format!("{count} 页已发送到打印机"))
+        Ok(crate::tr_format!(
+            "{count} 页已发送到打印机",
+            "Pages sent to printer: {count}"
+        ))
     })();
     if result.is_err() {
         unsafe {

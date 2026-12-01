@@ -1,4 +1,5 @@
 use super::{context_menu::TabMenuAction, *};
+use crate::i18n::tr;
 
 impl Workspace {
     pub(super) fn run_tab_menu_action(
@@ -34,7 +35,7 @@ impl Workspace {
                 cx.write_to_clipboard(ClipboardItem::new_string(
                     path.to_string_lossy().into_owned(),
                 ));
-                self.report("已复制文件路径".into(), cx);
+                self.report(tr("已复制文件路径").into(), cx);
             }
             TabMenuAction::Reveal => cx.reveal_path(&self.tabs[index].path),
             TabMenuAction::Close => {

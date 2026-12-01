@@ -1,4 +1,5 @@
 use super::{Api, OwnedHandle, PdfDocument, Raw};
+use crate::i18n::tr;
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
 pub(crate) struct SearchRect {
@@ -60,7 +61,7 @@ impl PdfDocument {
             return Ok(matches);
         }
         if query.contains('\0') {
-            return Err("查找文字包含无效字符".into());
+            return Err(tr("查找文字包含无效字符").into());
         }
         let limit = limit.min(1000);
         let page = self.page(index)?;
@@ -68,14 +69,14 @@ impl PdfDocument {
         let api = &self.runtime.api;
         let mut bounds = PageBounds::default();
         if unsafe { (api.FPDF_GetPageBoundingBox)(page.raw, &mut bounds) } == 0 {
-            return Err("无法读取页面裁剪范围".into());
+            return Err(tr("无法读取页面裁剪范围").into());
         }
         let chars = unsafe { (api.FPDFText_CountChars)(text.raw) };
         let query: Vec<_> = query.encode_utf16().chain(Some(0)).collect();
         // Flags 0 performs a case-insensitive substring search from character zero.
         let raw = unsafe { (api.FPDFText_FindStart)(text.raw, query.as_ptr(), 0, 0) };
         if raw.is_null() {
-            return Err("无法开始 PDF 文字查找".into());
+            return Err(tr("无法开始 PDF 文字查找").into());
         }
         let search = OwnedHandle {
             raw,
@@ -85,11 +86,11 @@ impl PdfDocument {
             let start = unsafe { (api.FPDFText_GetSchResultIndex)(search.raw) };
             let len = unsafe { (api.FPDFText_GetSchCount)(search.raw) };
             if start < 0 || len <= 0 {
-                return Err("PDF 返回了无效的文字范围".into());
+                return Err(tr("PDF 返回了无效的文字范围").into());
             }
             let count = unsafe { (api.FPDFText_CountRects)(text.raw, start, len) };
             if count < 0 {
-                return Err("无法定位 PDF 查找结果".into());
+                return Err(tr("无法定位 PDF 查找结果").into());
             }
             let mut rects = Vec::new();
             for rect_index in 0..count {
@@ -180,7 +181,7 @@ pub(super) fn text_bounds(api: &Api, text: Raw, index: i32) -> Result<Option<Pag
         (api.FPDFText_GetRect)(text, index, &mut left, &mut top, &mut right, &mut bottom)
     };
     if ok == 0 {
-        return Err("无法读取文字区域的位置".into());
+        return Err(tr("无法读取文字区域的位置").into());
     }
     if ![left, top, right, bottom].iter().all(|v| v.is_finite()) {
         return Ok(None);
@@ -206,7 +207,7 @@ pub(super) fn project_rect(
         if unsafe { (api.FPDF_PageToDevice)(page, 0, 0, GRID, GRID, 0, x, y, &mut dx, &mut dy) }
             == 0
         {
-            return Err("无法换算文字区域的页面坐标".into());
+            return Err(tr("无法换算文字区域的页面坐标").into());
         }
         Ok((
             dx.clamp(0, GRID) as f32 / GRID as f32,

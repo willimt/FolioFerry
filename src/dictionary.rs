@@ -1,3 +1,4 @@
+use crate::i18n::tr;
 use crate::preferences::{data_dir, write_atomic};
 use std::{
     collections::HashMap,
@@ -29,9 +30,9 @@ fn read_pack(file: File) -> Result<String, String> {
         .read_to_end(&mut bytes)
         .map_err(|e| e.to_string())?;
     if bytes.len() as u64 > MAX_PACK_BYTES {
-        return Err("词表超过 32 MiB。".into());
+        return Err(tr("词表超过 32 MiB。").into());
     }
-    String::from_utf8(bytes).map_err(|_| "词表必须采用 UTF-8 编码。".into())
+    String::from_utf8(bytes).map_err(|_| tr("词表必须采用 UTF-8 编码。").into())
 }
 
 fn normalize(word: &str) -> String {
@@ -60,8 +61,9 @@ fn parse_pack(input: &str) -> Result<HashMap<String, Entry>, String> {
                 .bytes()
                 .all(|c| c.is_ascii_alphabetic() || c == b'-' || c == b'\'')
         {
-            return Err(format!(
+            return Err(crate::tr_format!(
                 "第 {} 行格式错误。每行应为英文单词、中文释义及可选音标，列间用 Tab 分隔。",
+                "Invalid entry on line {}. Separate the English word, Chinese definition, and optional pronunciation with tabs.",
                 n + 1
             ));
         }
@@ -75,7 +77,7 @@ fn parse_pack(input: &str) -> Result<HashMap<String, Entry>, String> {
         );
     }
     if entries.is_empty() {
-        return Err("词表中没有可用条目。".into());
+        return Err(tr("词表中没有可用条目。").into());
     }
     Ok(entries)
 }
@@ -86,7 +88,12 @@ impl Dictionary {
         match File::open(data_dir()?.join("dictionary.tsv")) {
             Ok(file) => dictionary.custom = parse_pack(&read_pack(file)?)?,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(format!("无法读取自定义词表：{error}")),
+            Err(error) => {
+                return Err(crate::tr_format!(
+                    "无法读取自定义词表：{error}",
+                    "Could not read the custom word list: {error}"
+                ));
+            }
         }
         Ok(dictionary)
     }
@@ -112,10 +119,16 @@ impl Dictionary {
     }
 
     pub fn import_tsv(&mut self, source: &Path) -> Result<usize, String> {
-        let text = read_pack(File::open(source).map_err(|e| format!("无法打开词表：{e}"))?)?;
+        let text = read_pack(File::open(source).map_err(|e| {
+            crate::tr_format!("无法打开词表：{e}", "Could not open the word list: {e}")
+        })?)?;
         let parsed = parse_pack(&text)?;
-        write_atomic(&data_dir()?.join("dictionary.tsv"), text.as_bytes())
-            .map_err(|e| format!("保存自定义词表失败：{e}"))?;
+        write_atomic(&data_dir()?.join("dictionary.tsv"), text.as_bytes()).map_err(|e| {
+            crate::tr_format!(
+                "保存自定义词表失败：{e}",
+                "Could not save the custom word list: {e}"
+            )
+        })?;
         self.custom = parsed;
         Ok(self.custom.len())
     }

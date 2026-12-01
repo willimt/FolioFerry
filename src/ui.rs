@@ -1,6 +1,7 @@
+use crate::i18n::tr;
 use crate::{
     pdf::links::PageLink,
-    preferences::{Palette, Preferences},
+    preferences::Preferences,
     reader::{Page, PdfWorker, Viewport, Zoom},
     settings_ui::lookup::LookupState,
 };
@@ -34,6 +35,7 @@ mod sidebar;
 mod tabs;
 mod tiles;
 mod unlock;
+mod welcome;
 mod window_chrome;
 use tabs::TabRequest;
 pub(crate) use tabs::Workspace;
@@ -53,65 +55,95 @@ struct Colors {
     muted: Hsla,
     line: Hsla,
     accent: Hsla,
-}
-
-pub(crate) fn workspace_palette(palette: Palette, dark: bool) -> [u32; 7] {
-    match (palette, dark) {
-        (Palette::Zed, false) => [
-            0xfafafa, 0xebebec, 0xe4e4e5, 0x242529, 0x58585a, 0xc9c9ca, 0x5c78e2,
-        ],
-        (Palette::Zed, true) => [
-            0x282c33, 0x2f343e, 0x22252b, 0xdce0e5, 0xa9afbc, 0x464b57, 0x74ade8,
-        ],
-        (Palette::Fresh, false) => [
-            0xfcfdfe, 0xf5f7f9, 0xe8edf1, 0x243140, 0x5b6b7b, 0xd7dfe6, 0x4d7096,
-        ],
-        (Palette::Fresh, true) => [
-            0x222c35, 0x1c252e, 0x151b21, 0xe7edf2, 0xafbdca, 0x37424e, 0xacc9e3,
-        ],
-        (Palette::Ink, false) => [
-            0xfdfbf7, 0xf6f3ed, 0xe9e5db, 0x302b24, 0x776c60, 0xded7ca, 0x935d3b,
-        ],
-        (Palette::Ink, true) => [
-            0x29241f, 0x211e1a, 0x181612, 0xeee8df, 0xbcb0a1, 0x413930, 0xdfac7f,
-        ],
-    }
+    custom_selection: Option<Hsla>,
 }
 
 impl Colors {
-    fn new(palette: Palette, dark: bool) -> Self {
-        let [paper, panel, canvas, ink, muted, line, accent] =
-            workspace_palette(palette, dark).map(|color| Hsla::from(rgb(color)));
+    fn popup(self) -> Div {
+        div()
+            .rounded(px(5.))
+            .bg(self.paper)
+            .border_1()
+            .border_color(self.line)
+    }
+
+    fn tooltip(self) -> Div {
+        self.popup()
+            .rounded(px(4.))
+            .px_2()
+            .py_1()
+            .shadow_sm()
+            .text_color(self.ink)
+            .text_size(px(12.))
+    }
+
+    fn new(prefs: &Preferences, dark: bool) -> Self {
+        let colors = prefs.palette.resolve(&prefs.custom_theme, dark);
         Self {
-            chrome: if palette == Palette::Zed {
-                rgb(if dark { 0x3b414d } else { 0xdcdcdd }).into()
-            } else {
-                panel
-            },
-            paper,
-            panel,
-            canvas,
-            ink,
-            muted,
-            line,
-            accent,
+            chrome: rgb(colors.chrome).into(),
+            paper: rgb(colors.paper).into(),
+            panel: rgb(colors.panel).into(),
+            canvas: rgb(colors.canvas).into(),
+            ink: rgb(colors.ink).into(),
+            muted: rgb(colors.muted).into(),
+            line: rgb(colors.line).into(),
+            accent: rgb(colors.accent).into(),
+            custom_selection: (prefs.palette == crate::preferences::Palette::Custom)
+                .then(|| rgb(colors.selected).into()),
         }
+    }
+
+    fn selection_background(self, opacity: f32) -> Hsla {
+        self.custom_selection
+            .unwrap_or_else(|| self.accent.opacity(opacity))
     }
 }
 
 struct Raster {
     label: String,
     image: Arc<RenderImage>,
+    enhanced_text: bool,
     links: Rc<[PageLink]>,
     notes: Vec<crate::pdf::notes::EmbeddedNote>,
     bytes: usize,
+}
+
+// GPUI's image painter floors the device origin and ceils the device extent.
+// Use points inside those rounding intervals so fractional DPI round trips do
+// not stretch a bitmap by a pixel or open seams between adjacent tiles.
+fn raster_bounds(
+    origin: Point<Pixels>,
+    offset: Point<u32>,
+    extent: Size<u32>,
+    scale: f32,
+) -> Bounds<Pixels> {
+    let position = |v: Pixels, offset: u32| {
+        px(((f32::from(v) * scale).round() + offset as f32 + 0.25) / scale)
+    };
+    Bounds::new(
+        point(position(origin.x, offset.x), position(origin.y, offset.y)),
+        extent.map(|v| px((v as f32 - 0.25) / scale)),
+    )
+}
+
+fn raster_layer(image: Arc<RenderImage>, display_size: Size<f32>) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let scale = window.scale_factor();
+            let extent = display_size.map(|v| (v * scale).round().max(1.) as u32);
+            let target = raster_bounds(bounds.origin, point(0, 0), extent, scale);
+            let _ = window.paint_image(target, Default::default(), image, 0, false);
+        },
+    )
+    .size_full()
 }
 
 impl Raster {
     fn make_image(width: u32, height: u32, bgra: Vec<u8>) -> Result<Arc<RenderImage>, String> {
         // PDFium and GPUI both use BGRA. RgbaImage is GPUI's byte container.
         let buffer = image::RgbaImage::from_raw(width, height, bgra)
-            .ok_or_else(|| "页面像素数据不完整。".to_string())?;
+            .ok_or_else(|| tr("页面像素数据不完整。").to_string())?;
         Ok(Arc::new(RenderImage::new([image::Frame::new(buffer)])))
     }
     fn new(page: Page) -> Result<Self, String> {
@@ -120,6 +152,7 @@ impl Raster {
         Ok(Self {
             label: bitmap.label,
             image: Self::make_image(bitmap.width, bitmap.height, bitmap.bgra)?,
+            enhanced_text: page.enhanced_text,
             links: bitmap.links.into(),
             notes: bitmap.notes,
             bytes,
@@ -163,6 +196,7 @@ pub(crate) struct Reader {
     page_entry: Option<page_number::PageEntry>,
     navigation_target: Option<usize>,
     link_history: VecDeque<links::LinkOrigin>,
+    link_forward: Vec<links::LinkOrigin>,
     count: usize,
     zoom: Zoom,
     opening: bool,
@@ -189,6 +223,11 @@ pub(crate) struct Reader {
     search: SearchState,
     recent_open: bool,
     recent_anchor: Rc<Cell<Bounds<Pixels>>>,
+    recent_selected: usize,
+    recent_scroll: ScrollHandle,
+    palette_anchor: Rc<Cell<Bounds<Pixels>>>,
+    markup_anchor: Rc<Cell<Bounds<Pixels>>>,
+    tools_anchor: Rc<Cell<Bounds<Pixels>>>,
     pages_open: bool,
     workspace_sidebar_width: Rc<Cell<Option<u16>>>,
     sidebar_drag: Option<sidebar::Resize>,
@@ -203,10 +242,18 @@ pub(crate) struct Reader {
     outline: outline_panel::OutlinePanel,
     focus: FocusHandle,
     scroll: ScrollHandle,
-    icon: Arc<Image>,
+    pub(crate) icon: Arc<Image>,
 }
 
 impl Reader {
+    fn colors(&self, window: &Window) -> Colors {
+        let system_dark = matches!(
+            window.appearance(),
+            WindowAppearance::Dark | WindowAppearance::VibrantDark
+        );
+        Colors::new(&self.prefs, self.prefs.uses_dark(system_dark))
+    }
+
     fn new(
         workspace: WeakEntity<Workspace>,
         worker: PdfWorker,
@@ -295,6 +342,7 @@ impl Reader {
             page_entry: None,
             navigation_target: None,
             link_history: VecDeque::new(),
+            link_forward: Vec::new(),
             count: 0,
             opening: false,
             busy_picker: false,
@@ -311,6 +359,11 @@ impl Reader {
             search: SearchState::new(cx),
             recent_open: false,
             recent_anchor: Default::default(),
+            recent_selected: 0,
+            recent_scroll: ScrollHandle::new(),
+            palette_anchor: Default::default(),
+            markup_anchor: Default::default(),
+            tools_anchor: Default::default(),
             pages_open: window.viewport_size().width >= px(820.),
             workspace_sidebar_width,
             sidebar_drag: None,
@@ -369,7 +422,7 @@ impl Reader {
         cx.spawn(async move |this, cx| {
             let response = opened
                 .await
-                .unwrap_or_else(|_| Err("PDF 工作线程已停止，请重新启动阅读器。".into()));
+                .unwrap_or_else(|_| Err(tr("PDF 工作线程已停止，请重新启动阅读器。").into()));
             let _ = this.update(cx, |r, cx| {
                 r.opening = false;
                 match response {
@@ -407,8 +460,9 @@ impl Reader {
                         r.wheel_anchor = None;
                         r.outline = Default::default();
                         r.page = position.page.min(r.count - 1);
-                        r.navigation_target = None;
+                        r.navigation_target = remembered.map(|_| r.page);
                         r.link_history.clear();
+                        r.link_forward.clear();
                         r.zoom = position.zoom_mode(r.prefs.default_zoom);
                         r.view_mode = position.view_mode.unwrap_or(r.prefs.default_view);
                         r.fit_page = position.fit_page;
@@ -420,7 +474,7 @@ impl Reader {
                         r.pages_scroll
                             .scroll_to_item(r.page, ScrollStrategy::Center);
                     }
-                    Ok(_) => cx.emit(TabRequest::Failed("PDF 中没有可显示的页面。".into())),
+                    Ok(_) => cx.emit(TabRequest::Failed(tr("PDF 中没有可显示的页面。").into())),
                     Err(e) if e == crate::pdf::PASSWORD_REQUIRED => {
                         cx.emit(TabRequest::ContinueOpening);
                         r.unlock = Some(unlock::Prompt::new(path, tried_password, cx));
@@ -445,7 +499,7 @@ impl Reader {
             files: true,
             directories: false,
             multiple: true,
-            prompt: Some("打开 PDF 文档".into()),
+            prompt: Some(tr("打开 PDF 文档").into()),
         });
         let handle = window.window_handle();
         cx.spawn(async move |this, cx| {
@@ -455,8 +509,13 @@ impl Reader {
                     r.busy_picker = false;
                     match result {
                         Ok(Ok(Some(paths))) => cx.emit(TabRequest::Open(paths)),
-                        Ok(Err(e)) => r.message = format!("无法选择文件：{e}"),
-                        Err(_) => r.message = "文件选择窗口已断开。".into(),
+                        Ok(Err(e)) => {
+                            r.message = crate::tr_format!(
+                                "无法选择文件：{e}",
+                                "Could not select files: {e}"
+                            )
+                        }
+                        Err(_) => r.message = tr("文件选择窗口已断开。").into(),
                         Ok(Ok(None)) => {}
                     }
                     cx.notify();
@@ -483,13 +542,16 @@ impl Reader {
         }
     }
 
-    fn toggle_pages(&mut self, _window: &Window, cx: &mut Context<Self>) {
+    fn toggle_pages(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.count == 0 {
             return;
         }
         self.cancel_page_interaction();
         self.pages_open = !(self.pages_open || self.search.results_open);
         self.search.results_open = false;
+        if !self.pages_open {
+            window.focus(&self.focus);
+        }
         self.pages_scroll
             .scroll_to_item(self.page, ScrollStrategy::Center);
         cx.notify();
@@ -523,14 +585,26 @@ impl Reader {
         }
     }
 
-    fn reset_images(&mut self, mut window: Option<&mut Window>, cx: &mut Context<Self>) {
-        self.tiles.clear(window.as_deref_mut(), cx);
+    fn cancel_renders(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
+        self.tiles.clear(window, cx);
         self.generation += 1;
         self.render_task = None;
         self.failed.clear();
+    }
+
+    fn reset_images(&mut self, mut window: Option<&mut Window>, cx: &mut Context<Self>) {
+        self.cancel_renders(window.as_deref_mut(), cx);
         for (_, old) in self.cache.drain() {
             cx.drop_image(old.image, window.as_deref_mut());
         }
+    }
+
+    pub(crate) fn apply_preferences(&mut self, prefs: Preferences, cx: &mut Context<Self>) {
+        if self.prefs.enhance_text != prefs.enhance_text {
+            // Keep the visible page in place until its replacement is ready.
+            self.cancel_renders(None, cx);
+        }
+        self.prefs = prefs;
     }
 
     fn current_position(&self) -> Option<ReadingPosition> {
@@ -555,7 +629,8 @@ impl Reader {
         let max_x = (self.layout.width - self.viewport_width).max(0.);
         Some(
             ReadingPosition {
-                page,
+                page: self.page,
+                viewport_page: (page != self.page).then_some(page),
                 view_mode: Some(self.view_mode),
                 fit_page: self.fit_page,
                 y: fraction,
@@ -680,9 +755,14 @@ impl Reader {
             self.scroll.set_offset(point(px(-pan.x), px(-pan.y)));
             self.pending_position = None;
         } else if let Some(p) = self.pending_position.take() {
+            let anchor = if self.view_mode == viewport::ViewMode::Single {
+                p.page
+            } else {
+                p.viewport_page.unwrap_or(p.page)
+            };
             let y = self
                 .layout
-                .offset(p.page, p.y)
+                .offset(anchor, p.y)
                 .min((self.layout.height - height).max(0.));
             self.scroll.set_offset(point(
                 px(-p.x * (self.layout.width - width).max(0.)),
@@ -696,18 +776,16 @@ impl Reader {
             cx.notify();
         }
         let max_y = (self.layout.height - height).max(0.);
-        let current = self
-            .navigation_target
-            .filter(|i| self.visible.contains(i))
-            .unwrap_or_else(|| {
-                if self.view_mode == viewport::ViewMode::Single {
-                    single
-                } else if max_y > 0. && y >= max_y - 0.5 {
-                    self.count - 1
-                } else {
-                    self.layout.anchor(y).0
-                }
-            });
+        self.navigation_target = self.navigation_target.filter(|i| self.visible.contains(i));
+        let current = self.navigation_target.unwrap_or_else(|| {
+            if self.view_mode == viewport::ViewMode::Single {
+                single
+            } else if max_y > 0. && y >= max_y - 0.5 {
+                self.count - 1
+            } else {
+                self.layout.anchor(y).0
+            }
+        });
         if current != self.page {
             self.page = current;
             self.outline.clicked = None;
@@ -725,11 +803,15 @@ impl Reader {
         let visible = self.visible.clone();
         let nearby = visible.start.saturating_sub(1)..(visible.end + 1).min(self.count);
         let sizes = &self.sizes;
-        let matches_scale = |index: usize, raster: &Raster| {
-            u32::from(raster.image.size(0).width) == view.raster_width(sizes[index])
+        let enhance_text = self.prefs.enhance_text;
+        let is_current = |index: usize, raster: &Raster| {
+            let actual = raster.image.size(0);
+            raster.enhanced_text == enhance_text
+                && (u32::from(actual.width), u32::from(actual.height))
+                    == view.raster_size(sizes[index])
         };
         self.cache.retain(|i, raster| {
-            if visible.contains(i) || (nearby.contains(i) && matches_scale(*i, raster)) {
+            if visible.contains(i) || (nearby.contains(i) && is_current(*i, raster)) {
                 return true;
             }
             cx.drop_image(raster.image.clone(), Some(window));
@@ -750,7 +832,7 @@ impl Reader {
             if self
                 .cache
                 .get(i)
-                .is_some_and(|raster| matches_scale(*i, raster))
+                .is_some_and(|raster| is_current(*i, raster))
                 || self.failed.contains(i)
             {
                 return false;
@@ -758,20 +840,21 @@ impl Reader {
             if visible.contains(i) {
                 return true;
             }
-            let (w, h) = sizes[*i];
-            let pixels = f64::from(view.raster_width((w, h)));
-            let bytes = (4. * pixels * (pixels * h / w).round().max(1.)) as usize;
+            let (w, h) = view.raster_size(sizes[*i]);
+            let bytes = w as usize * h as usize * 4;
             cached_bytes.saturating_add(bytes) <= 64 * 1024 * 1024
         });
         let Some(index) = next else {
             return;
         };
-        let result = self.worker.render(self.document_id, index, view);
+        let result = self
+            .worker
+            .render(self.document_id, index, view, enhance_text);
         let generation = self.generation;
         let task = cx.spawn(async move |this, cx| {
             let page = result
                 .await
-                .unwrap_or_else(|_| Err("PDF 工作线程已停止。".into()));
+                .unwrap_or_else(|_| Err(tr("PDF 工作线程已停止。").into()));
             let _ = this.update(cx, |r, cx| {
                 if r.generation != generation {
                     return;
@@ -805,6 +888,7 @@ impl Reader {
         self.cancel_page_interaction();
         if let Some(mut position) = self.current_position() {
             position.page = index.min(self.count - 1);
+            position.viewport_page = None;
             position.y = 0.;
             if matches!(
                 self.view_mode,
@@ -840,12 +924,12 @@ impl Reader {
     }
 
     fn toggle_fit_width(&mut self, cx: &mut Context<Self>) {
-        if self.fit_page {
-            self.fit_page = false;
-            cx.notify();
+        let zoom = if self.fit_page {
+            self.zoom
         } else {
-            self.set_zoom(self.zoom.toggle_fit_width(), cx);
-        }
+            self.zoom.toggle_fit_width()
+        };
+        self.set_zoom(zoom, false, cx);
     }
 
     fn reset_zoom(&mut self, cx: &mut Context<Self>) {
@@ -853,19 +937,21 @@ impl Reader {
     }
 
     fn set_zoom_percent(&mut self, percent: u16, cx: &mut Context<Self>) {
-        self.fit_page = false;
         self.set_zoom(
             Zoom::Percent(percent.clamp(Zoom::MIN_PERCENT, Zoom::MAX_PERCENT)),
+            false,
             cx,
         );
     }
 
-    fn set_zoom(&mut self, zoom: Zoom, cx: &mut Context<Self>) {
-        if self.path.is_none() || self.opening || self.zoom == zoom {
+    fn set_zoom(&mut self, zoom: Zoom, fit_page: bool, cx: &mut Context<Self>) {
+        if self.path.is_none() || self.opening || (self.zoom == zoom && self.fit_page == fit_page) {
             return;
         }
         self.cancel_page_interaction();
+        self.wheel_anchor = None;
         self.zoom = zoom;
+        self.fit_page = fit_page;
         cx.notify();
     }
 
@@ -893,6 +979,9 @@ impl Reader {
 
     fn open_settings(&mut self, section: Option<usize>, cx: &mut Context<Self>) {
         self.recent_open = false;
+        self.dismiss_doc_tools();
+        self.markup.close_panel();
+        self.palette.open = false;
         cx.emit(TabRequest::Settings(section));
         cx.notify();
     }
@@ -911,6 +1000,9 @@ impl Reader {
             return;
         }
         if self.page_entry_key(event, window, cx) {
+            return;
+        }
+        if self.recent_open && self.recent_key(event, window, cx) {
             return;
         }
         if self.crop.active && event.keystroke.key == "escape" {
@@ -958,7 +1050,7 @@ impl Reader {
             }
             (true, "c") if !editing_query && !k.modifiers.alt => self.copy_selection(cx),
             (true, "f") if self.count > 0 => self.show_search(window, cx),
-            (false, "enter") if self.search.visible => self.step_search(k.modifiers.shift, cx),
+            (false, "enter") if editing_query => self.step_search(k.modifiers.shift, cx),
             (false, "f3") if self.search.visible => self.step_search(k.modifiers.shift, cx),
             (false, "f12") if !event.is_held => self.toggle_pages(window, cx),
             (false, "tab") => {
@@ -985,6 +1077,12 @@ impl Reader {
                 } else if self.definition.is_some() {
                     self.cancel_page_interaction();
                     cx.notify();
+                } else if !editing_query
+                    && !self.focus_mode
+                    && window.viewport_size().width < px(820.)
+                    && (self.pages_open || self.search.results_open)
+                {
+                    self.toggle_pages(window, cx);
                 } else if self.selection.desired.is_some() && !editing_query {
                     self.selection = Default::default();
                     cx.notify();
@@ -993,7 +1091,12 @@ impl Reader {
                 }
             }
             _ if editing_query => return,
-            (false, "left") if k.modifiers.alt => self.back_from_link(window, cx),
+            (false, "left" | "right")
+                if k.modifiers.alt && !k.modifiers.shift && !k.modifiers.platform =>
+            {
+                self.step_link_history(k.key == "right", window, cx);
+            }
+            _ if k.modifiers.alt || k.modifiers.platform || k.modifiers.shift => return,
             (false, "right" | "pagedown") => self.turn(1, window, cx),
             (false, "left" | "pageup") => self.turn(-1, window, cx),
             (false, "home") if self.count > 0 => self.go_to(0, cx),
@@ -1033,96 +1136,67 @@ impl Reader {
     }
 
     fn recent_menu(&self, c: Colors, window: &Window, cx: &Context<Self>) -> Div {
-        let width = 340_f32.min(f32::from(window.viewport_size().width) - 16.);
-        let anchor = self.recent_anchor.get();
-        let left =
-            f32::from(anchor.left()).min(f32::from(window.viewport_size().width) - width - 8.);
-        let mut files = div().id("recent-list").overflow_y_scroll().min_h_0().p_1();
-        for (i, file) in self.session.recent.iter().enumerate() {
-            let path = file.path.clone();
-            let name = path
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned();
-            let folder = path
-                .parent()
-                .map_or(String::new(), |p| p.display().to_string());
-            let mut title = div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(div().flex_1().truncate().child(name));
-            if let Some(p) = file.position {
-                title = title.child(
-                    div()
-                        .flex_none()
-                        .text_xs()
-                        .text_color(c.muted)
-                        .child(format!("第 {} 页", p.page.saturating_add(1))),
-                );
-            }
-            files = files.child(
-                div()
-                    .id(("recent-entry", i))
-                    .px_2()
-                    .py_1()
-                    .rounded_sm()
-                    .cursor_pointer()
-                    .hover(move |d| d.bg(c.panel))
-                    .on_click(cx.listener(move |r, _, w, cx| r.open(path.clone(), w, cx)))
-                    .child(title)
-                    .child(div().truncate().text_xs().text_color(c.muted).child(folder)),
-            );
-        }
-        div()
+        let viewport = window.viewport_size();
+        let width = px(336.).min(viewport.width - px(16.));
+        let anchor = if self.focus_mode {
+            Bounds::default()
+        } else {
+            self.recent_anchor.get()
+        };
+        let left = anchor
+            .left()
+            .min(viewport.width - width - px(8.))
+            .max(px(8.));
+        let top = anchor.bottom().max(px(header::HEIGHT)) + px(4.);
+        c.popup()
             .absolute()
-            .inset_0()
+            .left(left)
+            .top(top)
+            .w(width)
+            .max_h((viewport.height - top - px(8.)).min(px(350.)).max(px(38.)))
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .occlude()
+            .shadow_md()
+            .on_mouse_down_out(cx.listener(|r, e: &MouseDownEvent, _, cx| {
+                if r.focus_mode || !r.recent_anchor.get().contains(&e.position) {
+                    r.recent_open = false;
+                    cx.notify();
+                }
+            }))
             .child(
                 div()
-                    .absolute()
-                    .top(px(header::HEIGHT))
-                    .left_0()
-                    .right_0()
-                    .bottom_0()
-                    .occlude()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|r, _, _, cx| {
-                            r.recent_open = false;
-                            cx.notify();
-                        }),
-                    ),
+                    .px(px(13.))
+                    .py(px(8.))
+                    .text_size(px(12.))
+                    .text_color(c.muted)
+                    .border_b_1()
+                    .border_color(c.line)
+                    .child(tr("最近打开")),
             )
             .child(
                 div()
-                    .absolute()
-                    .left(px(left))
-                    .top(anchor.bottom() + px(4.))
-                    .w(px(width))
-                    .max_h(px((f32::from(
-                        window.viewport_size().height - anchor.bottom(),
-                    ) - 12.)
-                        .clamp(32., 364.)))
-                    .flex()
-                    .flex_col()
-                    .overflow_hidden()
-                    .occlude()
-                    .shadow_md()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(c.line)
-                    .bg(c.paper)
-                    .child(
-                        div()
-                            .px_3()
-                            .pt_2()
-                            .pb_1()
-                            .text_xs()
-                            .text_color(c.muted)
-                            .child("最近打开"),
-                    )
-                    .child(files),
+                    .id("recent-list")
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.recent_scroll)
+                    .p(px(4.))
+                    .when(self.session.recent.is_empty(), |d| {
+                        d.child(div().p_2().text_color(c.muted).child(tr("暂无阅读记录")))
+                    })
+                    .children(self.session.recent.iter().enumerate().map(|(i, f)| {
+                        self.recent_row("recent-entry", i, f, c, cx)
+                            .when(i == self.recent_selected, |d| {
+                                d.bg(c.selection_background(0.10))
+                            })
+                            .on_mouse_move(cx.listener(move |r, _, _, cx| {
+                                if r.recent_selected != i {
+                                    r.recent_selected = i;
+                                    cx.notify();
+                                }
+                            }))
+                    })),
             )
     }
 
@@ -1191,66 +1265,27 @@ impl Reader {
 
     fn reading_area(&self, c: Colors, window: &Window, cx: &Context<Self>) -> AnyElement {
         if self.count == 0 {
-            let mut welcome = div()
-                .flex_1()
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap_3()
-                .bg(c.canvas)
-                .child(img(self.icon.clone()).size(px(44.)))
-                .child(
-                    div()
-                        .font_family("Segoe UI")
-                        .text_size(px(23.))
-                        .child("PaperRipple"),
-                )
-                .child(
-                    div()
-                        .text_size(px(14.))
-                        .text_color(c.muted)
-                        .child("将 PDF 拖到此处，或从本机打开。"),
-                )
-                .child(self.button(
-                    "welcome-open",
-                    "打开 PDF 文档",
-                    c,
-                    true,
-                    |r, w, cx| r.pick(w, cx),
-                    cx,
-                ));
-            if !self.session.recent.is_empty() {
-                let mut recent = div()
-                    .w(px(324.))
-                    .mt_2()
+            if self.document_tab {
+                let label = if self.unlock.is_some() {
+                    tr("文档已加密")
+                } else {
+                    tr("正在打开文档…")
+                };
+                return div()
+                    .flex_1()
+                    .min_w_0()
                     .flex()
                     .flex_col()
-                    .child(div().px_2().text_xs().text_color(c.muted).child("最近打开"));
-                for (i, entry) in self.session.recent.iter().take(3).enumerate() {
-                    let path = entry.path.clone();
-                    let name = path
-                        .file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .into_owned();
-                    recent = recent.child(
-                        div()
-                            .id(("recent-file", i))
-                            .px_2()
-                            .py_1()
-                            .truncate()
-                            .rounded_sm()
-                            .text_sm()
-                            .cursor_pointer()
-                            .hover(move |v| v.bg(c.panel))
-                            .on_click(cx.listener(move |r, _, w, cx| r.open(path.clone(), w, cx)))
-                            .child(name),
-                    );
-                }
-                welcome = welcome.child(recent);
+                    .items_center()
+                    .justify_center()
+                    .gap(px(10.))
+                    .bg(c.canvas)
+                    .text_color(c.muted)
+                    .child(header::symbol("\u{e8a5}", 25., c.muted))
+                    .child(label)
+                    .into_any_element();
             }
-            return welcome.into_any_element();
+            return self.welcome_view(c, cx);
         }
         let width = self.reading_width(window);
         let range = self.visible.start.saturating_sub(1)..(self.visible.end + 1).min(self.count);
@@ -1281,12 +1316,17 @@ impl Reader {
             if let Some(raster) = self.cache.get(&index) {
                 let page = sheet
                     .id(("page-sheet", index))
-                    .cursor(if self.notes.placing || self.crop.active {
-                        CursorStyle::Crosshair
-                    } else {
-                        CursorStyle::IBeam
-                    })
-                    .child(img(raster.image.clone()).size_full())
+                    .cursor(
+                        if self.notes.placing || self.crop.active || self.markup_hint().is_some() {
+                            CursorStyle::Crosshair
+                        } else {
+                            CursorStyle::IBeam
+                        },
+                    )
+                    .child(raster_layer(
+                        raster.image.clone(),
+                        size(slot.width, slot.height),
+                    ))
                     .when_some(self.tiles.layer(index), |page, detail| page.child(detail))
                     .when_some(
                         self.crop.outline(index, slot.width, slot.height, c),
@@ -1299,9 +1339,13 @@ impl Reader {
                         self.search.visible && !self.search.hits.is_empty(),
                         |page| page.child(self.highlight_layer(index, cx)),
                     )
-                    .when(!raster.links.is_empty(), |page| {
-                        page.child(links::cursor_layer(raster.links.clone()))
-                    })
+                    .when(
+                        !raster.links.is_empty()
+                            && !self.notes.placing
+                            && !self.crop.active
+                            && self.markup_hint().is_none(),
+                        |page| page.child(links::cursor_layer(raster.links.clone())),
+                    )
                     .when(self.selection.result.is_some(), |page| {
                         page.child(self.selection_layer(index, cx))
                     });
@@ -1309,9 +1353,9 @@ impl Reader {
                 extent = extent.child(self.markup_sheet(page, index, cx));
             } else {
                 let label = if self.failed.contains(&index) {
-                    "页面无法显示"
+                    tr("页面无法显示")
                 } else {
-                    "正在载入"
+                    tr("正在载入")
                 };
                 extent = extent.child(
                     sheet
@@ -1320,7 +1364,11 @@ impl Reader {
                         .justify_center()
                         .text_sm()
                         .text_color(rgb(0x777777))
-                        .child(format!("第 {} 页 · {label}", index + 1)),
+                        .child(crate::tr_format!(
+                            "第 {} 页 · {label}",
+                            "Page {} · {label}",
+                            index + 1
+                        )),
                 );
             }
         }
@@ -1370,24 +1418,21 @@ impl Reader {
             .bg(c.panel)
             .border_r_1()
             .border_color(c.line)
-            .px_2()
-            .pt_3()
-            .child(self.navigation_tabs(c, cx))
+            .px(px(6.))
+            .pt(px(6.))
+            .child(self.navigation_tabs(c, width, cx))
             .child(list)
     }
 }
 
 impl Render for Reader {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.focus_mode = window.is_fullscreen();
         if self.count > 0 {
             self.scroll_selection(window, cx);
             self.prepare_view(window, cx);
         }
-        let dark = matches!(
-            window.appearance(),
-            WindowAppearance::Dark | WindowAppearance::VibrantDark
-        );
-        let c = Colors::new(self.prefs.palette, self.prefs.uses_dark(dark));
+        let c = self.colors(window);
         let mut root = div()
             .id(("reader-root", cx.entity_id().as_u64()))
             .relative()
@@ -1436,6 +1481,15 @@ impl Render for Reader {
                 })
                 .child(self.reading_area(c, window, cx))
                 .when(panel && overlay, |d| {
+                    d.child(div().absolute().inset_0().occlude().on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|r, _, w, cx| {
+                            r.toggle_pages(w, cx);
+                            cx.stop_propagation();
+                        }),
+                    ))
+                })
+                .when(panel && overlay, |d| {
                     d.child(self.page_navigation(c, panel_width, true, cx))
                 })
                 .when(panel, |d| d.child(self.sidebar_divider(c, panel_width, cx))),
@@ -1446,21 +1500,25 @@ impl Render for Reader {
             .and_then(|p| p.file_name())
             .map(|v| v.to_string_lossy().into_owned());
         let status = if self.page_entry.as_ref().is_some_and(|entry| entry.invalid) {
-            format!("请输入 1 至 {} 之间的页码。", self.count)
-        } else if let Some(hint) = self.markup_hint() {
-            hint.to_owned()
+            crate::tr_format!(
+                "请输入 1 至 {} 之间的页码。",
+                "Enter a page number from 1 to {}.",
+                self.count
+            )
         } else if self.saving_annotations() {
-            "正在保存批注副本…".to_owned()
+            tr("正在保存批注副本…").to_owned()
         } else if self.notes.placing {
-            "点击页面放置便签，Esc 取消".to_string()
+            tr("点击页面放置便签，Esc 取消").to_string()
         } else if let Some(error) = &self.selection.error {
             error.clone()
         } else if !self.message.is_empty() {
             self.message.clone()
+        } else if let Some(hint) = self.markup_hint() {
+            hint.to_owned()
         } else if self.opening {
-            "正在载入页面…".into()
+            tr("正在载入页面…").into()
         } else {
-            file.unwrap_or_else(|| "就绪".into())
+            file.unwrap_or_else(|| tr("就绪").into())
         };
         let mut footer = div()
             .h(px(28.))
@@ -1471,7 +1529,11 @@ impl Render for Reader {
             .border_color(c.line)
             .flex()
             .items_center()
-            .gap_2()
+            .gap(px(if window.viewport_size().width < px(820.) {
+                2.
+            } else {
+                6.
+            }))
             .text_color(c.muted)
             .text_size(px(12.))
             .when(self.count > 0, |d| {
@@ -1480,9 +1542,9 @@ impl Render for Reader {
                         "pages",
                         "\u{e8a0}",
                         if panel {
-                            "收起侧栏（F12）"
+                            tr("收起侧栏（F12）")
                         } else {
-                            "展开文档导航侧栏（F12）"
+                            tr("展开文档导航侧栏（F12）")
                         },
                     ),
                     None,
@@ -1493,7 +1555,28 @@ impl Render for Reader {
                 ))
             })
             .when(!self.link_history.is_empty(), |d| {
-                d.child(self.button("link-back", "返回原处", c, false, Self::back_from_link, cx))
+                d.child(self.header_button(
+                    ("link-back", "\u{e72b}", tr("返回跳转前的位置（Alt+←）")),
+                    None,
+                    false,
+                    c,
+                    |r, w, cx| r.step_link_history(false, w, cx),
+                    cx,
+                ))
+            })
+            .when(!self.link_forward.is_empty(), |d| {
+                d.child(self.header_button(
+                    (
+                        "link-forward",
+                        "\u{e72a}",
+                        tr("前往下一个跳转位置（Alt+→）"),
+                    ),
+                    None,
+                    false,
+                    c,
+                    |r, w, cx| r.step_link_history(true, w, cx),
+                    cx,
+                ))
             })
             .child(self.saved_copy_link(c, cx).unwrap_or_else(|| {
                 div()
@@ -1508,32 +1591,19 @@ impl Render for Reader {
             footer = footer
                 .when(window.viewport_size().width >= px(730.), |d| {
                     d.child(self.header_button(
-                        ("fit-width", "\u{e9a6}", "适合宽度 / 恢复比例"),
+                        ("fit-width", "\u{e9a6}", tr("适合宽度 / 恢复比例")),
                         None,
-                        self.zoom.is_fit_width(),
+                        self.zoom.is_fit_width() && !self.fit_page,
                         c,
                         |r, _, cx| r.toggle_fit_width(cx),
                         cx,
                     ))
                 })
                 .child(self.zoom_control(c, cx))
-                .child(self.header_button(
-                    ("prev", "\u{e76b}", "上一页"),
-                    None,
-                    false,
-                    c,
-                    |r, w, cx| r.turn(-1, w, cx),
-                    cx,
-                ))
+                .child(header::divider(c))
+                .child(self.page_step_button(true, c, cx))
                 .child(self.page_number_control(c, cx))
-                .child(self.header_button(
-                    ("next", "\u{e76c}", "下一页"),
-                    None,
-                    false,
-                    c,
-                    |r, w, cx| r.turn(1, w, cx),
-                    cx,
-                ));
+                .child(self.page_step_button(false, c, cx));
         }
         if !self.focus_mode {
             root = root.child(footer);
@@ -1559,18 +1629,18 @@ impl Render for Reader {
                 f32::from(d.anchor.y) + 12.
             };
             root = root.child(
-                div()
+                c.popup()
                     .absolute()
                     .left(px(x))
                     .top(px(y))
                     .w(px(252.))
-                    .block_mouse_except_scroll()
+                    .occlude()
+                    .on_mouse_down_out(cx.listener(|r, _, _, cx| {
+                        r.cancel_page_interaction();
+                        cx.notify();
+                    }))
                     .p_3()
-                    .rounded_md()
                     .shadow_md()
-                    .bg(c.paper)
-                    .border_1()
-                    .border_color(c.line)
                     .child(
                         div()
                             .flex()
@@ -1578,15 +1648,15 @@ impl Render for Reader {
                             .child(
                                 div()
                                     .flex_1()
-                                    .font_family("Georgia")
-                                    .text_lg()
+                                    .text_size(px(17.))
+                                    .font_weight(FontWeight::SEMIBOLD)
                                     .child(d.word.clone()),
                             )
-                            .child(self.button(
-                                "close-word",
-                                "×",
-                                c,
+                            .child(self.header_button(
+                                ("close-word", "\u{e711}", tr("关闭释义")),
+                                None,
                                 false,
+                                c,
                                 |r, _, cx| {
                                     r.cancel_page_interaction();
                                     cx.notify()

@@ -1,7 +1,33 @@
 use super::{Colors, Reader, tabs::HeaderTip, window_chrome};
+use crate::i18n::tr;
 use gpui::{prelude::*, *};
+use std::{cell::Cell, rc::Rc};
 
 pub(super) const HEIGHT: f32 = 34.;
+
+pub(super) fn symbol(glyph: &'static str, size: f32, color: Hsla) -> Div {
+    div()
+        .flex_none()
+        .font_family("Segoe MDL2 Assets")
+        .text_size(px(size))
+        .text_color(color)
+        .child(glyph)
+}
+
+fn anchored_button(bounds: Rc<Cell<Bounds<Pixels>>>, button: Stateful<Div>) -> Div {
+    div()
+        .flex_none()
+        .on_children_prepainted(move |children, _, _| {
+            if let Some(rect) = children.first() {
+                bounds.set(*rect);
+            }
+        })
+        .child(button)
+}
+
+pub(super) fn divider(c: Colors) -> Div {
+    div().flex_none().w(px(1.)).h(px(14.)).mx(px(3.)).bg(c.line)
+}
 
 impl Reader {
     fn header_control(
@@ -21,21 +47,18 @@ impl Reader {
             .flex()
             .items_center()
             .justify_center()
-            .rounded_sm()
+            .rounded(px(4.))
             .border_1()
             .border_color(transparent_black())
             .text_color(if active { c.accent } else { c.muted })
-            .when(active, |d| {
-                d.bg(c.accent.opacity(0.12))
-                    .border_color(c.accent.opacity(0.4))
-            })
+            .when(active, |d| d.bg(c.selection_background(0.13)))
             .tab_index(0)
             .focus(move |d| d.border_color(c.accent))
             .hover(move |d| {
                 if active {
-                    d.bg(c.accent.opacity(0.18))
+                    d.bg(c.selection_background(0.18))
                 } else {
-                    d.bg(c.canvas)
+                    d.bg(c.muted.opacity(0.12)).text_color(c.ink)
                 }
             })
             .cursor_pointer()
@@ -87,15 +110,11 @@ impl Reader {
             .flex()
             .items_center()
             .flex_none()
-            .rounded_md()
-            .border_1()
-            .border_color(c.line)
-            .bg(c.paper)
-            .child(step("minus", "\u{e738}", "缩小（Ctrl+−）", -25))
+            .child(step("minus", "\u{e738}", tr("缩小（Ctrl+−）"), -25))
             .child(
                 self.header_control(
                     "zoom-percent",
-                    "恢复 100%（Ctrl+0）",
+                    tr("恢复 100%（Ctrl+0）"),
                     false,
                     c,
                     |r, _, cx| r.reset_zoom(cx),
@@ -108,7 +127,7 @@ impl Reader {
                 .text_color(c.ink)
                 .child(format!("{}%", self.percent())),
             )
-            .child(step("plus", "\u{e710}", "放大（Ctrl+＋）", 25))
+            .child(step("plus", "\u{e710}", tr("放大（Ctrl+＋）"), 25))
     }
 
     pub(super) fn file_tools_width(&self, window: &Window) -> f32 {
@@ -123,7 +142,6 @@ impl Reader {
     }
 
     pub(super) fn file_tools(&self, c: Colors, width: f32, cx: &Context<Self>) -> Div {
-        let labels = false;
         let mut tools = div()
             .flex()
             .flex_none()
@@ -141,42 +159,29 @@ impl Reader {
                         .min_w_0()
                         .text_size(px(12.))
                         .text_color(c.muted)
-                        .child("文档导航"),
+                        .child(tr("文档导航")),
                 )
             })
             .child(self.header_button(
-                ("open", "\u{e8e5}", "打开 PDF（Ctrl+O）"),
-                labels.then_some("打开 PDF"),
+                ("open", "\u{e8e5}", tr("打开 PDF（Ctrl+O）")),
+                None,
                 false,
                 c,
                 |r, w, cx| r.pick(w, cx),
                 cx,
             ));
         if !self.session.recent.is_empty() {
-            let anchor = self.recent_anchor.clone();
-            tools = tools.child(
-                div()
-                    .on_children_prepainted(move |bounds, _, _| {
-                        if let Some(bounds) = bounds.first() {
-                            anchor.set(*bounds);
-                        }
-                    })
-                    .child(self.header_button(
-                        ("recent", "\u{e81c}", "最近打开的文档"),
-                        labels.then_some("最近"),
-                        self.recent_open,
-                        c,
-                        |r, _, cx| {
-                            r.cancel_page_interaction();
-                            if !r.recent_open {
-                                r.refresh_shared_data(cx);
-                            }
-                            r.recent_open = !r.recent_open && !r.session.recent.is_empty();
-                            cx.notify();
-                        },
-                        cx,
-                    )),
-            );
+            tools = tools.child(anchored_button(
+                self.recent_anchor.clone(),
+                self.header_button(
+                    ("recent", "\u{e81c}", tr("最近打开的文档")),
+                    None,
+                    self.recent_open,
+                    c,
+                    Self::toggle_recent,
+                    cx,
+                ),
+            ));
         }
         tools
     }
@@ -198,16 +203,19 @@ impl Reader {
         }
         if self.count > 0 {
             actions = actions
-                .child(self.header_button(
-                    ("annotation-tools", "\u{e70f}", "批注工具与签名"),
-                    None,
-                    false,
-                    c,
-                    |r, _, cx| r.toggle_markup(cx),
-                    cx,
+                .child(anchored_button(
+                    self.markup_anchor.clone(),
+                    self.header_button(
+                        ("annotation-tools", "\u{e70f}", tr("批注工具与签名")),
+                        (width >= 920.).then_some(tr("批注")),
+                        self.markup_active(),
+                        c,
+                        |r, _, cx| r.toggle_markup(cx),
+                        cx,
+                    ),
                 ))
                 .child(self.header_button(
-                    ("add-note", "\u{e70b}", "添加便签（Ctrl+Shift+N）"),
+                    ("add-note", "\u{e70b}", tr("添加便签（Ctrl+Shift+N）")),
                     None,
                     self.notes.placing,
                     c,
@@ -215,24 +223,34 @@ impl Reader {
                     cx,
                 ))
                 .child(self.header_button(
-                    ("find", "\u{e721}", "查找（Ctrl+F）"),
+                    ("find", "\u{e721}", tr("查找（Ctrl+F）")),
                     None,
                     self.search.visible,
                     c,
-                    |r, w, cx| r.show_search(w, cx),
+                    |r, w, cx| {
+                        if r.search.visible {
+                            r.close_search(w, cx);
+                        } else {
+                            r.show_search(w, cx);
+                        }
+                    },
                     cx,
                 ))
-                .child(self.header_button(
-                    ("doc-tools", "\u{e8b7}", "文档工具与属性"),
-                    None,
-                    false,
-                    c,
-                    Self::open_doc_tools,
-                    cx,
-                ));
+                .child(anchored_button(
+                    self.tools_anchor.clone(),
+                    self.header_button(
+                        ("doc-tools", "\u{e8b7}", tr("文档工具与属性")),
+                        (width >= 920.).then_some(tr("文档工具")),
+                        self.doc_tools_visible(),
+                        c,
+                        Self::toggle_doc_tools,
+                        cx,
+                    ),
+                ))
+                .child(divider(c));
         }
         actions = actions.child(self.header_button(
-            ("settings", "\u{e713}", "设置（Ctrl+,）"),
+            ("settings", "\u{e713}", tr("设置（Ctrl+,）")),
             None,
             false,
             c,
@@ -253,13 +271,16 @@ impl Reader {
             .border_b_1()
             .border_color(c.line)
             .child(
-                self.header_button(
-                    ("workspace-menu", "\u{e700}", "命令面板（Ctrl+Shift+P）"),
-                    None,
-                    self.palette.open,
-                    c,
-                    Self::open_palette,
-                    cx,
+                anchored_button(
+                    self.palette_anchor.clone(),
+                    self.header_button(
+                        ("workspace-menu", "\u{e700}", tr("命令面板（Ctrl+Shift+P）")),
+                        None,
+                        self.palette.open,
+                        c,
+                        Self::open_palette,
+                        cx,
+                    ),
                 )
                 .ml(px(5.)),
             )

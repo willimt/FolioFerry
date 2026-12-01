@@ -1,3 +1,4 @@
+use crate::i18n::tr;
 pub(crate) mod http;
 #[cfg(test)]
 mod tests;
@@ -63,7 +64,7 @@ fn file_hash(path: &Path) -> Result<String, String> {
 }
 
 pub fn feed_url(input: &str) -> Result<Url, String> {
-    let url = Url::parse(input.trim()).map_err(|_| "请输入完整的 HTTPS 清单地址")?;
+    let url = Url::parse(input.trim()).map_err(|_| tr("请输入完整的 HTTPS 清单地址"))?;
     let loopback = url
         .host_str()
         .is_some_and(|s| matches!(s, "localhost" | "127.0.0.1" | "[::1]"));
@@ -73,7 +74,7 @@ pub fn feed_url(input: &str) -> Result<Url, String> {
         || url.password().is_some()
         || url.fragment().is_some()
     {
-        return Err("更新源须使用 HTTPS，本机回环地址也可使用 HTTP。".into());
+        return Err(tr("更新源须使用 HTTPS，本机回环地址也可使用 HTTP。").into());
     }
     Ok(url)
 }
@@ -101,21 +102,25 @@ fn allowed_path(path: &str) -> bool {
         })
 }
 fn parse(bytes: &[u8]) -> Result<Manifest, String> {
-    let m: Manifest =
-        serde_json::from_slice(bytes).map_err(|e| format!("无法读取更新清单：{e}"))?;
+    let m: Manifest = serde_json::from_slice(bytes).map_err(|e| {
+        crate::tr_format!(
+            "无法读取更新清单：{e}",
+            "Could not read the update manifest: {e}"
+        )
+    })?;
     if !matches!(m.format, 1 | 2)
         || m.product != "PaperRipple"
         || m.target != "windows-x64"
         || m.block_size != BLOCK
         || m.files.len() > 2048
     {
-        return Err("更新清单与此版本不兼容".into());
+        return Err(tr("更新清单与此版本不兼容").into());
     }
-    Version::parse(&m.version).map_err(|_| "版本号无效")?;
+    Version::parse(&m.version).map_err(|_| tr("版本号无效"))?;
     let mut seen = HashSet::new();
     let mut total = 0u64;
     for f in &m.files {
-        total = total.checked_add(f.size).ok_or("发布文件过大")?;
+        total = total.checked_add(f.size).ok_or(tr("发布文件过大"))?;
         if total > 1024 * 1024 * 1024
             || !allowed_path(&f.path)
             || !seen.insert(f.path.to_ascii_lowercase())
@@ -123,7 +128,7 @@ fn parse(bytes: &[u8]) -> Result<Manifest, String> {
             || f.blocks.len() as u64 != f.size.div_ceil(BLOCK as u64)
             || !f.blocks.iter().all(|b| valid_hash(b))
         {
-            return Err("更新文件路径、大小或校验信息无效".into());
+            return Err(tr("更新文件路径、大小或校验信息无效").into());
         }
     }
     if ![
@@ -135,7 +140,7 @@ fn parse(bytes: &[u8]) -> Result<Manifest, String> {
     .iter()
     .all(|s| seen.contains(*s))
     {
-        return Err("更新缺少必需文件".into());
+        return Err(tr("更新缺少必需文件").into());
     }
     Ok(m)
 }
@@ -183,7 +188,11 @@ fn verify(dir: &Path, m: &Manifest) -> Result<(), String> {
         if fs::metadata(&p).map_err(|e| e.to_string())?.len() != f.size
             || file_hash(&p)? != f.sha256
         {
-            return Err(format!("文件校验失败：{}", f.path));
+            return Err(crate::tr_format!(
+                "文件校验失败：{}",
+                "File verification failed: {}",
+                f.path
+            ));
         }
     }
     Ok(())
@@ -197,15 +206,24 @@ fn publish_rebuilt(stage: &Path, destination: &Path) -> Result<(), String> {
     }
     let backup = tempfile::tempdir_in(destination.parent().unwrap()).map_err(|e| e.to_string())?;
     let old = backup.path().join("previous");
-    fs::rename(destination, &old).map_err(|e| format!("无法替换损坏的更新目录：{e}"))?;
+    fs::rename(destination, &old).map_err(|e| {
+        crate::tr_format!(
+            "无法替换损坏的更新目录：{e}",
+            "Could not replace the damaged update folder: {e}"
+        )
+    })?;
     if let Err(error) = fs::rename(stage, destination) {
         if let Err(restore) = fs::rename(&old, destination) {
-            return Err(format!(
+            return Err(crate::tr_format!(
                 "更新目录修复失败：{error}；还原失败：{restore}。旧目录保存在 {}",
+                "Could not repair the update folder: {error}. Restore also failed: {restore}. The previous folder is at {}",
                 backup.keep().display()
             ));
         }
-        return Err(format!("更新目录修复失败：{error}"));
+        return Err(crate::tr_format!(
+            "更新目录修复失败：{error}",
+            "Could not repair the update folder: {error}"
+        ));
     }
     Ok(())
 }
@@ -215,10 +233,15 @@ fn publish_rebuilt(stage: &Path, destination: &Path) -> Result<(), String> {
 pub fn install(release: Release, running: &Path) -> Result<(String, u64), String> {
     let root = install_root(running);
     if !root.join("PaperRipple.portable").is_file() {
-        return Err("请从便携版目录运行更新。".into());
+        return Err(tr("请从应用目录运行更新。").into());
     }
     let store = root.join(STORE);
-    fs::create_dir_all(&store).map_err(|e| format!("无法写入便携版目录：{e}"))?;
+    fs::create_dir_all(&store).map_err(|e| {
+        crate::tr_format!(
+            "无法写入应用目录：{e}",
+            "Could not write to the application folder: {e}"
+        )
+    })?;
     let lock = File::options()
         .create(true)
         .truncate(false)
@@ -226,13 +249,13 @@ pub fn install(release: Release, running: &Path) -> Result<(String, u64), String
         .write(true)
         .open(store.join("install.lock"))
         .map_err(|e| e.to_string())?;
-    lock.try_lock().map_err(|_| "另一个窗口正在准备更新")?;
+    lock.try_lock().map_err(|_| tr("另一个窗口正在准备更新"))?;
     let revision = hash(&release.bytes);
     let version_dir = store.join(&revision);
     if let Ok((_, active)) = active_version(root)
         && Version::parse(&active.version).unwrap() > Version::parse(release.version()).unwrap()
     {
-        return Err("已准备更高版本，请重新启动。".into());
+        return Err(tr("已准备更高版本，请重新启动。").into());
     }
     let mut downloaded = 0u64;
     if !version_dir.is_dir() || verify(&version_dir, &release.manifest).is_err() {
@@ -314,13 +337,18 @@ pub fn install(release: Release, running: &Path) -> Result<(String, u64), String
                         flate2::read::GzDecoder::new(wire.as_slice())
                             .take(len as u64 + 1)
                             .read_to_end(&mut bytes)
-                            .map_err(|e| format!("更新分块解压失败：{e}"))?;
+                            .map_err(|e| {
+                                crate::tr_format!(
+                                    "更新分块解压失败：{e}",
+                                    "Could not decompress an update block: {e}"
+                                )
+                            })?;
                         bytes
                     } else {
                         wire
                     };
                     if b.len() != len || hash(&b) != *key {
-                        return Err("更新分块校验失败，请稍后重试。".into());
+                        return Err(tr("更新分块校验失败，请稍后重试。").into());
                     }
                     b
                 };
@@ -331,7 +359,11 @@ pub fn install(release: Release, running: &Path) -> Result<(String, u64), String
                     .or_insert_with(|| (dest.clone(), offset, len));
             }
             if format!("{:x}", digest.finalize()) != f.sha256 {
-                return Err(format!("文件摘要不匹配：{}", f.path));
+                return Err(crate::tr_format!(
+                    "文件摘要不匹配：{}",
+                    "File checksum mismatch: {}",
+                    f.path
+                ));
             }
             out.sync_all().map_err(|e| e.to_string())?;
         }
@@ -353,12 +385,12 @@ fn active_version(root: &Path) -> Result<(PathBuf, Manifest), String> {
     let store = root.join(STORE);
     let rev = fs::read_to_string(store.join("active")).map_err(|e| e.to_string())?;
     if !valid_hash(&rev) {
-        return Err("无效的更新记录".into());
+        return Err(tr("无效的更新记录").into());
     }
     let path = store.join(&rev);
     let bytes = fs::read(path.join("release.json")).map_err(|e| e.to_string())?;
     if bytes.len() > MANIFEST_LIMIT || hash(&bytes) != rev {
-        return Err("本地更新清单校验失败".into());
+        return Err(tr("本地更新清单校验失败").into());
     }
     Ok((path, parse(&bytes)?))
 }

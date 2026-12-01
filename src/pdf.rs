@@ -1,5 +1,6 @@
 //! Windows PDFium backend. Create one engine on the PDF worker and keep it there.
 //! Documents retain the library and a read-only file mapping for their entire life.
+use crate::i18n::tr;
 
 pub(crate) mod doc_tools;
 pub(crate) mod graphics;
@@ -9,6 +10,7 @@ pub(crate) mod notes;
 mod original;
 pub(crate) mod outline;
 pub(crate) mod properties;
+mod screen_text;
 pub(crate) mod selection;
 
 use std::ffi::{CString, c_char, c_int, c_void};
@@ -43,7 +45,7 @@ impl PageSize {
         {
             Ok((self.width.into(), self.height.into()))
         } else {
-            Err("PDF 页面尺寸无效".into())
+            Err(tr("PDF 页面尺寸无效").into())
         }
     }
 }
@@ -89,7 +91,7 @@ macro_rules! pdf_symbols {
                         let proc = unsafe { GetProcAddress(
                             module.0.as_ptr(), concat!(stringify!($name), "\0").as_ptr().cast()
                         ) };
-                        if proc.is_null() { return Err(format!("PDFium 缺少接口 {}", stringify!($name))); }
+                        if proc.is_null() { return Err(crate::tr_format!("PDFium 缺少接口 {}", "PDFium is missing the {} interface", stringify!($name))); }
                         unsafe { std::mem::transmute::<Raw, unsafe extern "system" fn($($arg),*) $(-> $ret)?>(proc) }
                     }),+
                 })
@@ -221,6 +223,7 @@ static ENGINE_LOCK: Mutex<()> = Mutex::new(());
 
 struct Runtime {
     api: Api,
+    screen_text: Option<screen_text::TextApi>,
     _module: Module,
     _owner: MutexGuard<'static, ()>,
 }
@@ -237,7 +240,7 @@ fn library_path() -> Result<PathBuf, String> {
     if let Some(value) = std::env::var_os("PAPERRIPPLE_PDFIUM_DLL") {
         let path = PathBuf::from(value);
         if !path.is_absolute() {
-            return Err("PAPERRIPPLE_PDFIUM_DLL 必须是 DLL 的绝对路径".into());
+            return Err(tr("PAPERRIPPLE_PDFIUM_DLL 必须是 DLL 的绝对路径").into());
         }
         return Ok(path);
     }
@@ -254,7 +257,7 @@ fn library_path() -> Result<PathBuf, String> {
             }
         }
     }
-    Err("找不到 PDF 引擎，请将 x64 pdfium.dll 放在 PaperRipple.exe 旁边。".into())
+    Err(tr("找不到 PDF 引擎，请将 x64 pdfium.dll 放在 PaperRipple.exe 旁边。").into())
 }
 
 pub(crate) const PASSWORD_REQUIRED: &str = "请输入此 PDF 的打开密码";
@@ -263,24 +266,27 @@ impl PdfEngine {
     pub fn load() -> Result<Self, String> {
         let owner = ENGINE_LOCK
             .try_lock()
-            .map_err(|_| "PDF 引擎已被另一个工作线程占用")?;
+            .map_err(|_| tr("PDF 引擎已被另一个工作线程占用"))?;
         let path = library_path()?;
         let wide: Vec<_> = path.as_os_str().encode_wide().chain(Some(0)).collect();
         // LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32
         let raw = unsafe { LoadLibraryExW(wide.as_ptr(), ptr::null_mut(), 0x100 | 0x800) };
         let module = Module(NonNull::new(raw).ok_or_else(|| {
-            format!(
+            crate::tr_format!(
                 "无法加载 {}：{}",
+                "Could not load {}: {}",
                 path.display(),
                 std::io::Error::last_os_error()
             )
         })?);
         let api = Api::load(&module)?;
+        let screen_text = screen_text::TextApi::load(&module);
         unsafe {
             (api.FPDF_InitLibrary)();
         }
         Ok(Self(Rc::new(Runtime {
             api,
+            screen_text,
             _module: module,
             _owner: owner,
         })))
@@ -291,7 +297,7 @@ impl PdfEngine {
         let password = password
             .map(CString::new)
             .transpose()
-            .map_err(|_| "密码含有无效字符")?;
+            .map_err(|_| tr("密码含有无效字符"))?;
         let api = &self.0.api;
         let raw = unsafe {
             (api.FPDF_LoadMemDocument64)(
@@ -302,13 +308,16 @@ impl PdfEngine {
         };
         if raw.is_null() {
             let reason = match unsafe { (api.FPDF_GetLastError)() } {
-                2 => "无法读取文件",
-                3 => "格式无效或文件损坏",
+                2 => tr("无法读取文件"),
+                3 => tr("格式无效或文件损坏"),
                 4 => return Err(PASSWORD_REQUIRED.into()),
-                5 => "不支持的加密方式",
-                _ => "解析文档失败",
+                5 => tr("不支持的加密方式"),
+                _ => tr("解析文档失败"),
             };
-            return Err(format!("无法打开 PDF：{reason}"));
+            return Err(crate::tr_format!(
+                "无法打开 PDF：{reason}",
+                "Could not open the PDF: {reason}"
+            ));
         }
         let handle = OwnedHandle {
             raw,
@@ -316,7 +325,7 @@ impl PdfEngine {
         };
         let count = unsafe { (api.FPDF_GetPageCount)(raw) };
         if count <= 0 {
-            return Err("PDF 中没有可读取的页面".into());
+            return Err(tr("PDF 中没有可读取的页面").into());
         }
         Ok(PdfDocument {
             selection_pages: Default::default(),
@@ -344,11 +353,13 @@ impl FileView {
             .read(true)
             .share_mode(0x1 | 0x4)
             .open(path)
-            .map_err(|e| format!("无法读取 {}：{e}", path.display()))?;
+            .map_err(|e| {
+                crate::tr_format!("无法读取 {}：{e}", "Could not read {}: {e}", path.display())
+            })?;
         let len = usize::try_from(file.metadata().map_err(|e| e.to_string())?.len())
-            .map_err(|_| "文件超出进程地址空间")?;
+            .map_err(|_| tr("文件超出进程地址空间"))?;
         if len == 0 {
-            return Err("PDF 文件为空".into());
+            return Err(tr("PDF 文件为空").into());
         }
         let mapping = unsafe {
             CreateFileMappingW(
@@ -433,7 +444,7 @@ pub(crate) struct RasterRegion {
 fn page_point(api: &Api, page: Raw, x: f64, y: f64) -> Result<(f64, f64), String> {
     const GRID: i32 = 1 << 16;
     if !x.is_finite() || !y.is_finite() {
-        return Err("页面坐标无效".into());
+        return Err(tr("页面坐标无效").into());
     }
     let device = |v: f64| (v.clamp(0., 1.) * f64::from(GRID)).round() as i32;
     let (mut px, mut py) = (0., 0.);
@@ -452,7 +463,7 @@ fn page_point(api: &Api, page: Raw, x: f64, y: f64) -> Result<(f64, f64), String
         )
     };
     if ok == 0 || !px.is_finite() || !py.is_finite() {
-        return Err("无法换算页面坐标".into());
+        return Err(tr("无法换算页面坐标").into());
     }
     Ok((px, py))
 }
@@ -469,12 +480,12 @@ impl PdfDocument {
 
     fn page(&self, index: usize) -> Result<OwnedHandle, String> {
         if index >= self.count {
-            return Err("页码超出范围".into());
+            return Err(tr("页码超出范围").into());
         }
         let api = &self.runtime.api;
         let raw = unsafe { (api.FPDF_LoadPage)(self.handle.raw, index as i32) };
         if raw.is_null() {
-            return Err("PDFium 无法载入当前页".into());
+            return Err(tr("PDFium 无法载入当前页").into());
         }
         Ok(OwnedHandle {
             raw,
@@ -484,20 +495,34 @@ impl PdfDocument {
 
     pub fn page_size(&self, index: usize) -> Result<(f64, f64), String> {
         if index >= self.count {
-            return Err("页码超出范围".into());
+            return Err(tr("页码超出范围").into());
         }
         let mut size = PageSize::default();
         let ok = unsafe {
             (self.runtime.api.FPDF_GetPageSizeByIndexF)(self.handle.raw, index as c_int, &mut size)
         };
         if ok == 0 {
-            return Err(format!("无法读取第 {} 页的尺寸", index + 1));
+            return Err(crate::tr_format!(
+                "无法读取第 {} 页的尺寸",
+                "Could not read the dimensions of page {}",
+                index + 1
+            ));
         }
         size.points()
     }
 
     pub fn render(&self, index: usize, width: u32) -> Result<RenderedPage, String> {
         self.render_with_flags(index, width, 1)
+    }
+
+    pub(crate) fn render_for_screen(
+        &self,
+        index: usize,
+        size: (u32, u32),
+        enhanced_text: bool,
+    ) -> Result<RenderedPage, String> {
+        let page = self.page(index)?;
+        self.render_page(index, page.raw, size, 1, enhanced_text)
     }
 
     fn render_with_flags(
@@ -513,13 +538,27 @@ impl PdfDocument {
             height: unsafe { (api.FPDF_GetPageHeightF)(page.raw) },
         }
         .points()?;
-        let height = (width as f64 * ph / pw).round().max(1.0);
+        let height = (width as f64 * ph / pw).round().max(1.0) as u32;
+        self.render_page(index, page.raw, (width, height), flags, false)
+    }
+
+    fn render_page(
+        &self,
+        index: usize,
+        page: Raw,
+        (width, height): (u32, u32),
+        flags: i32,
+        enhanced_text: bool,
+    ) -> Result<RenderedPage, String> {
         // Bound a single whole-page raster to 128 MiB, including atypical CAD page sizes.
-        if width == 0 || width > 16_384 || height > 32_768.0 || width as f64 * height > 33_554_432.0
+        if width == 0
+            || height == 0
+            || width > 16_384
+            || height > 32_768
+            || u64::from(width) * u64::from(height) > 33_554_432
         {
-            return Err("当前缩放的页面过大，请降低缩放比例".into());
+            return Err(tr("当前缩放的页面过大，请降低缩放比例").into());
         }
-        let height = height as u32;
         let area = RasterRegion {
             page_width: width,
             page_height: height,
@@ -528,8 +567,8 @@ impl PdfDocument {
             width,
             height,
         };
-        let (bgra, widgets) = self.paint_region(page.raw, index, area, flags, true)?;
-        let mut links = self.page_links(page.raw);
+        let (bgra, widgets) = self.paint_region(page, index, area, flags, true, enhanced_text)?;
+        let mut links = self.page_links(page);
         links.extend(widgets);
         Ok(RenderedPage {
             label: self.page_label(index),
@@ -537,13 +576,20 @@ impl PdfDocument {
             height,
             bgra,
             links,
-            notes: self.page_notes(page.raw),
+            notes: self.page_notes(page),
         })
     }
 
-    pub(crate) fn render_tile(&self, index: usize, area: RasterRegion) -> Result<Vec<u8>, String> {
+    pub(crate) fn render_tile(
+        &self,
+        index: usize,
+        area: RasterRegion,
+        enhanced_text: bool,
+    ) -> Result<Vec<u8>, String> {
         let page = self.page(index)?;
-        Ok(self.paint_region(page.raw, index, area, 1, false)?.0)
+        Ok(self
+            .paint_region(page.raw, index, area, 1, false, enhanced_text)?
+            .0)
     }
 
     fn paint_region(
@@ -553,6 +599,7 @@ impl PdfDocument {
         area: RasterRegion,
         flags: i32,
         collect_fields: bool,
+        enhanced_text: bool,
     ) -> Result<(Vec<u8>, Vec<links::PageLink>), String> {
         let api = &self.runtime.api;
         let RasterRegion {
@@ -573,33 +620,34 @@ impl PdfDocument {
             || y > page_height - height
             || u64::from(width) * u64::from(height) > 33_554_432
         {
-            return Err("页面渲染区域超出范围".into());
+            return Err(tr("页面渲染区域超出范围").into());
         }
         let size = width as usize * height as usize * 4;
         let mut bgra = Vec::new();
         bgra.try_reserve_exact(size)
-            .map_err(|_| "剩余内存不足，无法渲染页面")?;
+            .map_err(|_| tr("剩余内存不足，无法渲染页面"))?;
         bgra.resize(size, 255u8);
         // BGRA with opaque white paper. PDFium borrows the buffer until bitmap destruction.
+        let pixels = bgra.as_mut_ptr();
         let raw = unsafe {
             (api.FPDFBitmap_CreateEx)(
                 width as i32,
                 height as i32,
                 4,
-                bgra.as_mut_ptr().cast(),
+                pixels.cast(),
                 (width * 4) as i32,
             )
         };
         if raw.is_null() {
-            return Err("PDFium 无法创建页面位图".into());
+            return Err(tr("PDFium 无法创建页面位图").into());
         }
         let bitmap = OwnedHandle {
             raw,
             close: api.FPDFBitmap_Destroy,
         };
-        unsafe {
+        let draw_content = |target| unsafe {
             (api.FPDF_RenderPageBitmap)(
-                bitmap.raw,
+                target,
                 page,
                 -(x as i32),
                 -(y as i32),
@@ -608,6 +656,13 @@ impl PdfDocument {
                 0,
                 flags,
             );
+        };
+        draw_content(bitmap.raw);
+        if enhanced_text && let Some(text) = &self.runtime.screen_text {
+            // The synchronous native draw has returned. Reborrow the same
+            // bitmap storage before PDFium paints the widget layer into it.
+            let plane = unsafe { std::slice::from_raw_parts_mut(pixels, size) };
+            text.enhance(api, page, area, plane, draw_content);
         }
         let fields =
             doc_tools::forms::draw(self, page, index, bitmap.raw, area, flags, collect_fields);
@@ -619,7 +674,7 @@ impl PdfDocument {
         let api = &self.runtime.api;
         let raw = unsafe { (api.FPDFText_LoadPage)(page.raw) };
         if raw.is_null() {
-            return Err("无法读取 PDF 文字层".into());
+            return Err(tr("无法读取 PDF 文字层").into());
         }
         Ok(OwnedHandle {
             raw,
@@ -769,7 +824,15 @@ mod tests {
         // A clipped render must use the same page transform as the full bitmap,
         // including for the fixture's rotated and cropped page.
         for page_index in 0..2 {
-            let full = document.render(page_index, 800).unwrap();
+            // Both dimensions come from the display. An odd width can round to
+            // either side of the PDF's aspect ratio at fractional monitor DPI.
+            let size = if page_index == 0 {
+                (801, 400)
+            } else {
+                (401, 801)
+            };
+            let full = document.render_for_screen(page_index, size, false).unwrap();
+            assert_eq!((full.width, full.height), size);
             let area = super::RasterRegion {
                 page_width: full.width,
                 page_height: full.height,
@@ -778,7 +841,7 @@ mod tests {
                 width: full.width * 3 / 4,
                 height: full.height * 3 / 4,
             };
-            let tile = document.render_tile(page_index, area).unwrap();
+            let tile = document.render_tile(page_index, area, false).unwrap();
             let mut differing = 0;
             let mut ink = 0;
             for (row, actual) in tile.chunks_exact(area.width as usize * 4).enumerate() {
@@ -798,6 +861,7 @@ mod tests {
             );
         }
         super::links::check_fixture_links(&document);
+        super::screen_text::check_rendering(&document);
         super::selection::check_fixture_selection(&document);
         super::highlights::check_export(&engine, &document, &file.0);
         super::notes::check_export(&engine, &document, &file.0);

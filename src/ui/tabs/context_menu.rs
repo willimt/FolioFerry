@@ -1,4 +1,5 @@
 use super::*;
+use crate::i18n::tr;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum TabMenuAction {
@@ -54,7 +55,6 @@ impl TabMenuAction {
 pub(super) struct TabMenu {
     pub(super) target: EntityId,
     anchor: Point<Pixels>,
-    colors: Colors,
     focus: FocusHandle,
     previous_focus: Option<FocusHandle>,
     selected: Option<TabMenuAction>,
@@ -65,7 +65,6 @@ impl Workspace {
         &mut self,
         target: EntityId,
         anchor: Point<Pixels>,
-        colors: Colors,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -79,7 +78,6 @@ impl Workspace {
         self.tab_menu = Some(TabMenu {
             target,
             anchor,
-            colors,
             focus,
             previous_focus,
             selected: None,
@@ -172,29 +170,26 @@ impl Workspace {
         }
     }
 
-    pub(super) fn render_tab_menu(&self, cx: &Context<Self>) -> Option<Anchored> {
+    pub(super) fn render_tab_menu(&self, window: &Window, cx: &Context<Self>) -> Option<Anchored> {
         let menu = self.tab_menu.as_ref()?;
         let index = self
             .tabs
             .iter()
             .position(|tab| tab.reader.entity_id() == menu.target)?;
-        let c = menu.colors;
-        let mut popup = div()
+        let c = self.current().read(cx).colors(window);
+        let mut popup = c
+            .popup()
             .id("tab-context-menu")
             .track_focus(&menu.focus)
             .occlude()
-            .w(px(204.))
-            .p(px(4.))
+            .w(px(230.))
+            .p(px(5.))
             .flex()
             .flex_col()
-            .font_family("Microsoft YaHei UI")
+            .font_family("Segoe UI")
             .text_size(px(13.))
             .text_color(c.ink)
-            .bg(c.paper)
-            .border_1()
-            .border_color(c.line)
-            .rounded_md()
-            .shadow_lg()
+            .shadow_md()
             .on_mouse_down_out(cx.listener(|ws, _, w, cx| ws.dismiss_tab_menu(w, cx)))
             .on_key_down(cx.listener(Self::on_menu_key));
         for (position, (action, label)) in TabMenuAction::ITEMS.into_iter().enumerate() {
@@ -208,6 +203,7 @@ impl Workspace {
                     .h(px(28.))
                     .flex()
                     .items_center()
+                    .gap(px(9.))
                     .px(px(10.))
                     .rounded_sm()
                     .whitespace_nowrap()
@@ -221,7 +217,27 @@ impl Workspace {
                             cx.listener(move |ws, _, w, cx| ws.invoke_menu_item(action, w, cx)),
                         )
                     })
-                    .child(label),
+                    .child(super::super::header::symbol(
+                        match action {
+                            TabMenuAction::Save => "\u{e74e}",
+                            TabMenuAction::SaveCopy => "\u{e792}",
+                            TabMenuAction::CopyPath => "\u{e8c8}",
+                            TabMenuAction::Reveal => "\u{e838}",
+                            TabMenuAction::Close => "\u{e711}",
+                            TabMenuAction::CloseOthers | TabMenuAction::CloseRight => "\u{e8c4}",
+                        },
+                        12.,
+                        if enabled {
+                            c.muted
+                        } else {
+                            c.muted.opacity(0.55)
+                        },
+                    ))
+                    .child(div().flex_1().child(tr(label)))
+                    .when(
+                        action == TabMenuAction::Close && index == self.active,
+                        |d| d.child(div().text_size(px(11.)).text_color(c.muted).child("Ctrl+W")),
+                    ),
             );
         }
         Some(

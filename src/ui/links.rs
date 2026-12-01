@@ -1,10 +1,10 @@
 use super::*;
+use crate::i18n::tr;
 use crate::pdf::links::{LinkLocation, LinkTarget};
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct LinkOrigin {
     position: ReadingPosition,
-    selected_page: usize,
     chapter: Option<usize>,
 }
 
@@ -49,6 +49,13 @@ pub(super) fn cursor_layer(links: Rc<[PageLink]>) -> impl IntoElement {
 }
 
 impl Reader {
+    fn link_origin(&self) -> Option<LinkOrigin> {
+        Some(LinkOrigin {
+            position: self.current_position()?,
+            chapter: self.outline.clicked,
+        })
+    }
+
     pub(super) fn follow_link(
         &mut self,
         target: LinkTarget,
@@ -56,13 +63,8 @@ impl Reader {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(position) = self.current_position() else {
+        let Some(origin) = self.link_origin() else {
             return;
-        };
-        let origin = LinkOrigin {
-            position,
-            selected_page: self.page,
-            chapter: self.outline.clicked,
         };
         self.cancel_page_interaction();
         window.focus(&self.focus);
@@ -72,7 +74,7 @@ impl Reader {
         self.page_interaction_task = Some(cx.spawn(async move |this, cx| {
             let answer = answer
                 .await
-                .unwrap_or_else(|_| Err("PDF 工作线程已停止。".into()));
+                .unwrap_or_else(|_| Err(tr("PDF 工作线程已停止。").into()));
             let _ = this.update(cx, |r, cx| {
                 if r.document_id != id || r.interaction_generation != generation || r.opening {
                     return;
@@ -81,16 +83,15 @@ impl Reader {
                 match answer {
                     Ok(location) => {
                         if let Some(position) = r.link_position(location) {
-                            let destination = LinkOrigin {
-                                position,
-                                selected_page: location.page,
-                                chapter,
-                            };
-                            if origin != destination && r.link_history.back() != Some(&origin) {
-                                if r.link_history.len() == 64 {
-                                    r.link_history.pop_front();
+                            let destination = LinkOrigin { position, chapter };
+                            if origin != destination {
+                                r.link_forward.clear();
+                                if r.link_history.back() != Some(&origin) {
+                                    if r.link_history.len() == 64 {
+                                        r.link_history.pop_front();
+                                    }
+                                    r.link_history.push_back(origin);
                                 }
-                                r.link_history.push_back(origin);
                             }
                             r.set_link_position(destination);
                         }
@@ -108,7 +109,7 @@ impl Reader {
         let sheet = self.layout.sheets.get(location.page)?;
         let y = self.layout.offset(location.page, 0.)
             + location.y.unwrap_or(0.).clamp(0., 1.) * sheet.height;
-        (position.page, position.y) = if self.view_mode == viewport::ViewMode::Single {
+        let anchor = if self.view_mode == viewport::ViewMode::Single {
             (
                 location.page,
                 location.y.unwrap_or(0.).clamp(0., 1.) * sheet.height / (sheet.height + 16.),
@@ -117,6 +118,7 @@ impl Reader {
             self.layout
                 .anchor(y.min((self.layout.height - self.viewport_height).max(0.)))
         };
+        position.set_anchor(location.page, anchor);
         if let Some(x) = location.x.or_else(|| {
             matches!(
                 self.view_mode,
@@ -134,31 +136,44 @@ impl Reader {
     }
 
     fn set_link_position(&mut self, destination: LinkOrigin) {
-        let LinkOrigin {
-            position,
-            selected_page,
-            chapter,
-        } = destination;
+        let LinkOrigin { position, chapter } = destination;
         self.zoom = position.zoom_mode(self.prefs.default_zoom);
         self.view_mode = position.view_mode.unwrap_or(self.view_mode);
         self.fit_page = position.fit_page;
         self.pending_position = Some(position);
-        self.page = selected_page;
+        self.page = position.page;
         self.outline.clicked = chapter;
-        self.navigation_target = Some(selected_page);
+        self.navigation_target = Some(position.page);
         self.pages_scroll
-            .scroll_to_item(selected_page, ScrollStrategy::Center);
+            .scroll_to_item(position.page, ScrollStrategy::Center);
     }
 
-    pub(super) fn back_from_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn step_link_history(
+        &mut self,
+        forward: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.opening {
             return;
         }
-        self.cancel_page_interaction();
-        if let Some(origin) = self.link_history.pop_back() {
-            window.focus(&self.focus);
-            self.set_link_position(origin);
+        let Some(current) = self.link_origin() else {
+            return;
+        };
+        let target = if forward {
+            self.link_forward.pop()
+        } else {
+            self.link_history.pop_back()
+        };
+        let Some(target) = target else { return };
+        if forward {
+            self.link_history.push_back(current);
+        } else {
+            self.link_forward.push(current);
         }
+        self.cancel_page_interaction();
+        window.focus(&self.focus);
+        self.set_link_position(target);
         cx.notify();
     }
 }

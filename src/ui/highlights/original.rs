@@ -1,9 +1,10 @@
 use super::*;
+use crate::i18n::tr;
 
 impl Reader {
     pub(in crate::ui) fn save_original(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.tools.export.is_some() {
-            self.message = "请在当前导出完成后保存到原文件。".into();
+            self.message = tr("请在当前导出完成后保存到原文件。").into();
             cx.notify();
             return;
         }
@@ -15,11 +16,15 @@ impl Reader {
         };
         let prompt = w.prompt(
             PromptLevel::Warning,
-            "保存到原文件？",
-            Some(&format!("将批注和表单修改写入 {}。", source.display())),
+            tr("保存到原文件？"),
+            Some(&crate::tr_format!(
+                "将批注和表单修改写入 {}。",
+                "Write annotations and form changes to {}.",
+                source.display()
+            )),
             &[
-                PromptButton::ok("保存到原文件"),
-                PromptButton::cancel("取消"),
+                PromptButton::ok(tr("保存到原文件")),
+                PromptButton::cancel(tr("取消")),
             ],
             cx,
         );
@@ -34,8 +39,13 @@ impl Reader {
                 }
                 let dir = tempfile::Builder::new()
                     .prefix(".paperripple-save-")
-                    .tempdir_in(source.parent().ok_or("原文件路径无效")?)
-                    .map_err(|e| format!("无法在原文件目录创建工作副本：{e}"))?;
+                    .tempdir_in(source.parent().ok_or(tr("原文件路径无效"))?)
+                    .map_err(|e| {
+                        crate::tr_format!(
+                            "无法在原文件目录创建工作副本：{e}",
+                            "Could not create a working copy in the original folder: {e}"
+                        )
+                    })?;
                 let stage = dir.path().join("new.pdf");
                 let export = this
                     .update(cx, |r, cx| {
@@ -50,13 +60,16 @@ impl Reader {
                         )
                     })
                     .map_err(|e| e.to_string())?;
-                export.await.map_err(|_| "PDF 工作线程已停止")??;
+                export.await.map_err(|_| tr("PDF 工作线程已停止"))??;
                 let replace = this
                     .update(cx, |r, _| {
                         r.worker.commit_original(r.document_id, next_id, dir)
                     })
                     .map_err(|e| e.to_string())?;
-                replace.await.map_err(|_| "PDF 工作线程已停止")?.map(Some)
+                replace
+                    .await
+                    .map_err(|_| tr("PDF 工作线程已停止"))?
+                    .map(Some)
             }
             .await;
             let _ = this.update_in(cx, |r, w, cx| {
@@ -76,13 +89,18 @@ impl Reader {
                         r.dismiss_search(cx);
                         r.restore_markup_draft(key, cx);
                         r.message = cleanup.map_or_else(
-                            |e| format!("已保存到原文件。{e}"),
-                            |_| "已保存到原文件。".into(),
+                            |e| {
+                                crate::tr_format!(
+                                    "已保存到原文件。{e}",
+                                    "Saved to the original file. {e}"
+                                )
+                            },
+                            |_| tr("已保存到原文件。").into(),
                         );
                         cx.emit(TabRequest::AnnotationsChanged(false));
                     }
                     Ok(None) => {}
-                    Err(e) => r.message = format!("保存失败：{e}"),
+                    Err(e) => r.message = crate::tr_format!("保存失败：{e}", "Could not save: {e}"),
                 }
                 cx.notify();
             });

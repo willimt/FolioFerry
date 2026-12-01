@@ -1,3 +1,4 @@
+use crate::i18n::tr;
 use std::{ffi::c_void, ptr};
 use url::Url;
 use windows::{
@@ -43,12 +44,12 @@ impl Client {
             WinHttpSetTimeouts(session.0, 8000, 12000, 12000, 20000).map_err(|e| e.to_string())?;
             let host = url
                 .host_str()
-                .ok_or("更新源缺少主机名")?
+                .ok_or(tr("更新源缺少主机名"))?
                 .trim_matches(['[', ']']);
             let connection = Internet::new(WinHttpConnect(
                 session.0,
                 &HSTRING::from(host),
-                url.port_or_known_default().ok_or("无效的更新端口")?,
+                url.port_or_known_default().ok_or(tr("无效的更新端口"))?,
                 0,
             ))?;
             Ok(Self {
@@ -110,10 +111,13 @@ impl Client {
             )
             .map_err(|e| e.to_string())?;
             if status == 404 {
-                return Err("仓库尚未提供请求的文件（HTTP 404）".into());
+                return Err(tr("仓库尚未提供请求的文件（HTTP 404）").into());
             }
             if status != 200 {
-                return Err(format!("下载服务器返回 HTTP {status}"));
+                return Err(crate::tr_format!(
+                    "下载服务器返回 HTTP {status}",
+                    "Download server returned HTTP {status}"
+                ));
             }
             let mut received = 0;
             let mut buf = [0u8; 32768];
@@ -131,7 +135,7 @@ impl Client {
                 }
                 received += read as usize;
                 if received > limit {
-                    return Err("下载超过声明的大小".into());
+                    return Err(tr("下载超过声明的大小").into());
                 }
                 consume(&buf[..read as usize])?;
             }

@@ -1,4 +1,5 @@
 use super::{Api, OwnedHandle, PdfDocument, Raw, SearchRect, links::project, page_point};
+use crate::i18n::tr;
 use std::{ffi::CStr, ptr};
 
 const TEXT_SUBTYPE: i32 = 1;
@@ -61,14 +62,14 @@ pub(super) fn string_value(api: &Api, annot: Raw, key: &CStr, max_units: usize) 
 
 fn write_contents(api: &Api, annot: Raw, text: &str) -> Result<(), String> {
     if text.trim().is_empty() || text.contains('\0') {
-        return Err("便签正文不能为空或包含空字符".into());
+        return Err(tr("便签正文不能为空或包含空字符").into());
     }
     if text.encode_utf16().count() > MAX_NOTE_UNITS {
-        return Err("便签正文过长".into());
+        return Err(tr("便签正文过长").into());
     }
     let wide: Vec<_> = text.encode_utf16().chain(Some(0)).collect();
     if unsafe { (api.FPDFAnnot_SetStringValue)(annot, c"Contents".as_ptr(), wide.as_ptr()) } == 0 {
-        return Err("无法保存便签正文".into());
+        return Err(tr("无法保存便签正文").into());
     }
     Ok(())
 }
@@ -136,7 +137,7 @@ impl PdfDocument {
                     index: index as usize,
                     rect,
                     editable,
-                    text: text.unwrap_or_else(|| "此便签正文过长或无法读取。".into()),
+                    text: text.unwrap_or_else(|| tr("此便签正文过长或无法读取。").into()),
                 })
             })
             .collect()
@@ -144,10 +145,10 @@ impl PdfDocument {
 }
 
 pub(super) fn update_note(api: &Api, page: Raw, edit: &NoteTextEdit) -> Result<(), String> {
-    let index = i32::try_from(edit.index).map_err(|_| "便签索引无效")?;
+    let index = i32::try_from(edit.index).map_err(|_| tr("便签索引无效"))?;
     let raw = unsafe { (api.FPDFPage_GetAnnot)(page, index) };
     if raw.is_null() {
-        return Err("原便签已不存在".into());
+        return Err(tr("原便签已不存在").into());
     }
     let annot = OwnedHandle {
         raw,
@@ -158,7 +159,7 @@ pub(super) fn update_note(api: &Api, page: Raw, edit: &NoteTextEdit) -> Result<(
         || flags & (2 | 32) != 0
         || !editable(api, annot.raw, flags)
     {
-        return Err("此便签为只读".into());
+        return Err(tr("此便签为只读").into());
     }
     write_contents(api, annot.raw, &edit.text)
 }
@@ -170,7 +171,7 @@ pub(super) fn write_note(
     note: &Note,
 ) -> Result<(), String> {
     if !(0.0..=1.0).contains(&note.x) || !(0.0..=1.0).contains(&note.y) {
-        return Err("便签坐标无效".into());
+        return Err(tr("便签坐标无效").into());
     }
     let rect = note.rect(size);
     let (x, y) = page_point(api, page, rect.left.into(), rect.top.into())?;
@@ -186,7 +187,7 @@ pub(super) fn write_note(
     ];
     let raw = unsafe { (api.FPDFPage_CreateAnnot)(page, TEXT_SUBTYPE) };
     if raw.is_null() {
-        return Err("无法创建便签批注".into());
+        return Err(tr("无法创建便签批注").into());
     }
     let annot = OwnedHandle {
         raw,
@@ -211,7 +212,7 @@ pub(super) fn write_note(
             && (api.FPDFAnnot_SetAP)(annot.raw, 0, wide.as_ptr()) != 0
     };
     if !ok {
-        return Err("无法写入便签批注外观".into());
+        return Err(tr("无法写入便签批注外观").into());
     }
     Ok(())
 }

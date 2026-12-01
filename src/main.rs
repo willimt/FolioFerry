@@ -3,6 +3,7 @@
 mod association;
 mod dictionary;
 mod find_input;
+mod i18n;
 mod instance;
 mod pdf;
 mod preferences;
@@ -11,6 +12,7 @@ mod session;
 mod settings_ui;
 mod ui;
 mod update;
+mod window_state;
 
 use gpui::{
     App, AppContext, Application, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size,
@@ -32,12 +34,18 @@ fn show_error(message: String) {
 }
 
 fn main() {
+    if let Ok(prefs) = preferences::Preferences::load() {
+        i18n::set_language(prefs.language);
+    }
     let paths: Vec<_> = std::env::args_os().skip(1).map(PathBuf::from).collect();
     let requests = match instance::connect(&paths, update::launch_active) {
         Ok(Some(requests)) => requests,
         Ok(None) => return,
         Err(error) => {
-            show_error(format!("无法连接到阅读窗口：{error}"));
+            show_error(crate::tr_format!(
+                "无法连接到阅读窗口：{error}",
+                "Could not connect to the reader window: {error}"
+            ));
             return;
         }
     };
@@ -53,7 +61,7 @@ fn main() {
             }
         })
         .detach();
-        let options = WindowOptions {
+        let mut options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                 None,
                 size(px(1080.), px(760.)),
@@ -67,8 +75,18 @@ fn main() {
             }),
             ..Default::default()
         };
+        let initial = window_state::WindowState::load();
+        if let Some(state) = &initial {
+            state.configure_window(&mut options, cx);
+        }
         match cx.open_window(options, move |window, cx| {
-            cx.new(|cx| ui::Workspace::new(paths, window, cx))
+            if let Some(state) = &initial {
+                state.restore_frame(window, cx);
+                if state.fullscreen() {
+                    window.toggle_fullscreen();
+                }
+            }
+            cx.new(|cx| ui::Workspace::new(paths, initial, window, cx))
         }) {
             Ok(window) => {
                 cx.activate(true);
@@ -90,7 +108,10 @@ fn main() {
                 .detach();
             }
             Err(err) => {
-                show_error(format!("无法创建 PaperRipple 窗口：{err}"));
+                show_error(crate::tr_format!(
+                    "无法创建 PaperRipple 窗口：{err}",
+                    "Could not create the PaperRipple window: {err}"
+                ));
                 cx.quit();
             }
         }

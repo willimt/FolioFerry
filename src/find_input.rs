@@ -1,6 +1,8 @@
 use gpui::{prelude::*, *};
 use std::ops::Range;
+mod history;
 mod multiline;
+use history::TextHistory;
 use multiline::Multiline;
 
 pub(crate) struct QueryChanged;
@@ -18,6 +20,7 @@ pub(crate) struct FindInput {
     dragging: bool,
     multiline: Option<Multiline>,
     secret: bool,
+    history: TextHistory,
 }
 
 fn utf8_index(text: &str, units: usize) -> usize {
@@ -47,7 +50,7 @@ impl FindInput {
     pub fn new(cx: &mut Context<Self>) -> Self {
         Self {
             hint: "查找文档中的文字",
-            focus: cx.focus_handle(),
+            focus: cx.focus_handle().tab_stop(true),
             text: String::new(),
             caret: 0,
             anchor: 0,
@@ -58,6 +61,7 @@ impl FindInput {
             dragging: false,
             multiline: None,
             secret: false,
+            history: TextHistory::default(),
         }
     }
 
@@ -68,8 +72,8 @@ impl FindInput {
         }
     }
 
-    pub fn note(text: String, cx: &mut Context<Self>) -> Self {
-        let mut input = Self::new(cx);
+    pub fn multiline(text: String, hint: &'static str, cx: &mut Context<Self>) -> Self {
+        let mut input = Self::with_hint(hint, cx);
         input.caret = text.len();
         input.anchor = input.caret;
         input.text = text;
@@ -111,6 +115,8 @@ impl FindInput {
 
     pub fn finish_composition(&mut self, cx: &mut Context<Self>) {
         if self.marked.take().is_some() {
+            self.history
+                .commit_composition(&self.text, (self.anchor, self.caret));
             cx.emit(QueryChanged);
             cx.notify();
         }
@@ -126,6 +132,7 @@ impl FindInput {
         self.marked = None;
         self.select_all(cx);
         self.replace(None, "", false, None, cx);
+        self.history = TextHistory::default();
     }
 
     fn selection(&self) -> Range<usize> {
@@ -155,13 +162,32 @@ impl FindInput {
             value.replace(['\r', '\n', '\t'], " ")
         };
         let start = range.start;
-        self.text.replace_range(range, &value);
-        self.marked = (composing && !value.is_empty()).then_some(start..start + value.len());
         let next = ime_selection
             .map(|r| byte_range(&value, r))
             .unwrap_or(value.len()..value.len());
+        let before = (self.anchor, self.caret);
+        if !self.secret {
+            if composing || self.history.composing() {
+                self.history
+                    .track_composition(&self.text, range.clone(), value.len(), before);
+            } else {
+                self.history.record(
+                    start,
+                    &self.text[range.clone()],
+                    &value,
+                    before,
+                    (start + next.start, start + next.end),
+                );
+            }
+        }
+        self.text.replace_range(range, &value);
+        self.marked = (composing && !value.is_empty()).then_some(start..start + value.len());
         self.anchor = start + next.start;
         self.caret = start + next.end;
+        if self.marked.is_none() {
+            self.history
+                .commit_composition(&self.text, (self.anchor, self.caret));
+        }
         if let Some(layout) = &mut self.multiline {
             layout.follow_caret = true;
         }
@@ -215,6 +241,14 @@ impl FindInput {
                     .map_or(0, char::len_utf8)
         };
         match (modifiers.control, key.key.as_str()) {
+            (true, "z" | "y") => {
+                let redo = key.key == "y" || modifiers.shift;
+                if let Some((anchor, caret)) = self.history.step(&mut self.text, redo) {
+                    self.anchor = anchor;
+                    self.caret = caret;
+                    cx.emit(QueryChanged);
+                }
+            }
             (true, "a") => self.select_all(cx),
             (true, "v") => {
                 if let Some(value) = cx.read_from_clipboard().and_then(|item| item.text()) {
@@ -452,7 +486,7 @@ impl Render for FindInput {
                             let style = window.text_style();
                             let empty = s.text.is_empty();
                             let label: SharedString = if empty {
-                                s.hint.into()
+                                crate::i18n::tr(s.hint).into()
                             } else if s.secret {
                                 "•".repeat(s.text.chars().count()).into()
                             } else {

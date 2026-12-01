@@ -1,4 +1,5 @@
 use super::{Colors, Reader};
+use crate::i18n::tr;
 use crate::{
     find_input::{FindInput, QueryChanged},
     pdf::SearchHit,
@@ -23,7 +24,7 @@ pub(super) struct SearchState {
     skipped: usize,
     limited: bool,
     running: bool,
-    error: Option<String>,
+    error: Option<&'static str>,
     task: Option<Task<()>>,
 }
 
@@ -67,14 +68,21 @@ impl SearchState {
     }
 
     fn status(&self, count: usize) -> String {
-        if let Some(error) = &self.error {
-            return error.clone();
+        if let Some(error) = self.error {
+            return tr(error).to_owned();
         }
         let mut text = if self.hits.is_empty() {
             if self.running {
-                format!("正在查找  {} / {} 页", self.scanned, count)
+                crate::tr_format!(
+                    "正在查找  {} / {} 页",
+                    "Searching pages: {} / {}",
+                    self.scanned,
+                    count
+                )
+            } else if self.scanned > 0 && self.skipped == self.scanned {
+                return tr("所有页面均未能完成查找").into();
             } else if self.scanned > 0 {
-                "未找到匹配项".to_owned()
+                tr("未找到匹配项").to_owned()
             } else {
                 String::new()
             }
@@ -82,12 +90,16 @@ impl SearchState {
             let suffix = if self.limited { "+" } else { "" };
             let mut hits = format!("{} / {}{suffix}", self.selected + 1, self.hits.len());
             if self.running {
-                hits.push_str(" · 查找中");
+                hits.push_str(tr(" · 查找中"));
             }
             hits
         };
         if self.skipped > 0 {
-            text.push_str(&format!(" · {} 页未查找", self.skipped));
+            text.push_str(&crate::tr_format!(
+                " · {} 页未查找",
+                " · Pages skipped: {}",
+                self.skipped
+            ));
         }
         text
     }
@@ -95,11 +107,10 @@ impl SearchState {
 
 impl Reader {
     pub(super) fn show_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.opening || self.count == 0 {
+        if self.opening || self.count == 0 || !self.prepare_tool_panel(cx) {
             return;
         }
-        self.recent_open = false;
-        self.cancel_page_interaction();
+        self.dismiss_doc_tools();
         if !self.search.visible {
             self.search.visible = true;
             self.start_search(cx);
@@ -134,12 +145,14 @@ impl Reader {
             return;
         }
         if query.contains('\0') {
-            self.search.error = Some("查找文字包含无效字符".to_owned());
+            self.search.error = Some("查找文字包含无效字符");
             return;
         }
 
         self.search.running = true;
         let document = self.document_id;
+        let interaction = self.interaction_generation;
+        let scroll_at_start = self.scroll.offset();
         let generation = self.search.generation;
         let pages = self.count;
         let pause = cx.background_executor().timer(Duration::from_millis(180));
@@ -174,11 +187,14 @@ impl Reader {
                                 .extend(matches.hits.into_iter().map(|hit| (page, hit)));
                         }
                         Ok(Err(_)) => r.search.skipped += 1,
-                        Err(_) => r.search.error = Some("PDF 工作线程已停止".into()),
+                        Err(_) => r.search.error = Some("PDF 工作线程已停止"),
                     }
                     r.search.scanned = page + 1;
                     let first_match = first_new == 0 && !r.search.hits.is_empty();
-                    if first_match {
+                    if first_match
+                        && r.interaction_generation == interaction
+                        && r.scroll.offset() == scroll_at_start
+                    {
                         r.reveal_search_hit(cx);
                     }
                     let done = r.search.scanned == pages
@@ -227,7 +243,7 @@ impl Reader {
         };
         let y = (sheet.top + rect.top * sheet.height - self.viewport_height * 0.32)
             .clamp(0., (self.layout.height - self.viewport_height).max(0.));
-        (position.page, position.y) = if self.view_mode == super::viewport::ViewMode::Single {
+        let anchor = if self.view_mode == super::viewport::ViewMode::Single {
             (
                 page,
                 ((rect.top * sheet.height - self.viewport_height * 0.32 + 22.)
@@ -237,6 +253,7 @@ impl Reader {
         } else {
             self.layout.anchor(y)
         };
+        position.set_anchor(page, anchor);
         let pan = sheet.screen_left(self.viewport_width, 0.) + rect.left * sheet.width
             - self.viewport_width * 0.25;
         position.x = self.layout.destination_x(*sheet, self.viewport_width, pan);
@@ -259,8 +276,8 @@ impl Reader {
         div()
             .h(px(BAR_HEIGHT))
             .flex_none()
-            .px_4()
-            .gap_2()
+            .px(px(10.))
+            .gap(px(4.))
             .flex()
             .items_center()
             .bg(c.panel)
@@ -269,7 +286,10 @@ impl Reader {
             .child(
                 div()
                     .h(px(28.))
-                    .w(px(250.))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .w(px(272.))
                     .min_w(px(60.))
                     .px_2()
                     .bg(c.paper)
@@ -277,7 +297,14 @@ impl Reader {
                     .border_color(c.line)
                     .rounded_md()
                     .text_sm()
-                    .child(self.search.input.clone()),
+                    .child(
+                        div()
+                            .font_family("Segoe MDL2 Assets")
+                            .text_size(px(12.))
+                            .text_color(c.muted)
+                            .child("\u{e721}"),
+                    )
+                    .child(div().flex_1().min_w_0().child(self.search.input.clone())),
             )
             .child(
                 div()
@@ -287,49 +314,52 @@ impl Reader {
                     .text_color(c.muted)
                     .child(self.search.status(self.count)),
             )
-            .child(self.button(
-                "find-results",
-                "结果列表",
-                c,
-                self.search.results_open,
-                |r, _, cx| {
-                    r.search.results_open = !r.search.results_open;
-                    if r.search.results_open && !r.search.hits.is_empty() {
-                        r.search
-                            .results_scroll
-                            .scroll_to_item(r.search.selected, ScrollStrategy::Center);
-                    }
-                    cx.notify();
-                },
-                cx,
-            ))
-            .child(
-                self.button(
-                    "find-prev",
-                    "上一处",
+            .when(!self.focus_mode, |bar| {
+                bar.child(self.header_button(
+                    ("find-results", "\u{e8fd}", tr("显示或收起查找结果")),
+                    None,
+                    self.search.results_open,
                     c,
+                    |r, _, cx| {
+                        r.search.results_open = !r.search.results_open;
+                        if r.search.results_open && !r.search.hits.is_empty() {
+                            r.search
+                                .results_scroll
+                                .scroll_to_item(r.search.selected, ScrollStrategy::Center);
+                        }
+                        cx.notify();
+                    },
+                    cx,
+                ))
+            })
+            .child(
+                self.header_button(
+                    ("find-prev", "\u{e70e}", tr("上一处（Shift+Enter）")),
+                    None,
                     false,
+                    c,
                     |r, _, cx| r.step_search(true, cx),
                     cx,
                 )
                 .when(!enabled, |d| d.opacity(0.45)),
             )
             .child(
-                self.button(
-                    "find-next",
-                    "下一处",
-                    c,
+                self.header_button(
+                    ("find-next", "\u{e70d}", tr("下一处（Enter）")),
+                    None,
                     false,
+                    c,
                     |r, _, cx| r.step_search(false, cx),
                     cx,
                 )
                 .when(!enabled, |d| d.opacity(0.45)),
             )
-            .child(self.button(
-                "find-close",
-                "关闭",
-                c,
+            .child(div().mx(px(3.)).h(px(16.)).w(px(1.)).bg(c.line))
+            .child(self.header_button(
+                ("find-close", "\u{e711}", tr("关闭查找（Esc）")),
+                None,
                 false,
+                c,
                 |r, w, cx| r.close_search(w, cx),
                 cx,
             ))

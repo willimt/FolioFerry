@@ -1,4 +1,5 @@
 use super::{Colors, Reader};
+use crate::i18n::tr;
 use crate::pdf::outline::Outline;
 use gpui::{prelude::*, *};
 use std::collections::{HashMap, HashSet};
@@ -116,16 +117,7 @@ impl Chapters {
 struct ChapterTip(String, Colors);
 impl Render for ChapterTip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .px_2()
-            .py_1()
-            .rounded_sm()
-            .max_w(px(400.))
-            .bg(self.1.paper)
-            .text_color(self.1.ink)
-            .text_sm()
-            .shadow_sm()
-            .child(self.0.clone())
+        self.1.tooltip().max_w(px(400.)).child(self.0.clone())
     }
 }
 
@@ -203,7 +195,7 @@ impl Reader {
         self.outline.load = Some(cx.spawn(async move |reader, cx| {
             let result = request
                 .await
-                .unwrap_or_else(|_| Err("PDF 工作线程已停止。".into()));
+                .unwrap_or_else(|_| Err(tr("PDF 工作线程已停止。").into()));
             let _ = reader.update(cx, |reader, cx| {
                 if reader.document_id == document {
                     reader.outline.load = None;
@@ -214,12 +206,18 @@ impl Reader {
         }));
     }
 
-    pub(super) fn navigation_tabs(&self, c: Colors, cx: &Context<Self>) -> Div {
-        let mut tabs = div().flex().items_center().gap_1().pb_2();
+    pub(super) fn navigation_tabs(&self, c: Colors, width: f32, cx: &Context<Self>) -> Div {
+        let compact = crate::i18n::language().is_english() && width < 260.;
+        let mut tabs = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .pb(px(6.));
         for (tab, name, label) in [
-            (NavigationTab::Outline, "nav-outline", "目录"),
-            (NavigationTab::Bookmarks, "nav-bookmarks", "书签"),
-            (NavigationTab::Pages, "nav-pages", "页面"),
+            (NavigationTab::Outline, "nav-outline", tr("目录")),
+            (NavigationTab::Bookmarks, "nav-bookmarks", tr("书签")),
+            (NavigationTab::Pages, "nav-pages", tr("页面")),
         ] {
             let selected = self.outline.tab == tab;
             tabs = tabs.child(
@@ -227,16 +225,21 @@ impl Reader {
                     .id(name)
                     .tab_index(0)
                     .cursor_pointer()
-                    .px(px(9.))
+                    .px(px(if compact { 3. } else { 8. }))
                     .h(px(28.))
                     .flex()
                     .items_center()
-                    .rounded_sm()
-                    .text_size(px(13.))
-                    .text_color(if selected { c.accent } else { c.muted })
-                    .when(selected, |d| d.bg(c.canvas))
-                    .hover(move |d| d.bg(c.canvas))
-                    .focus(move |d| d.border_1().border_color(c.accent))
+                    .rounded(px(4.))
+                    .border_1()
+                    .border_color(transparent_black())
+                    .text_size(px(12.))
+                    .text_color(if selected { c.ink } else { c.muted })
+                    .when(selected, |d| {
+                        d.bg(c.muted.opacity(0.13))
+                            .font_weight(FontWeight::SEMIBOLD)
+                    })
+                    .hover(move |d| d.bg(c.muted.opacity(0.10)))
+                    .focus(move |d| d.border_color(c.accent))
                     .on_click(cx.listener(move |reader, _, _, cx| {
                         reader.cancel_page_interaction();
                         if tab == NavigationTab::Bookmarks {
@@ -259,21 +262,21 @@ impl Reader {
                     true,
                     "outline-expand-all",
                     "\u{e70d}",
-                    "全部展开",
+                    tr("全部展开"),
                     !chapters.collapsed.is_empty(),
                 ),
                 (
                     false,
                     "outline-collapse-all",
                     "\u{e70e}",
-                    "全部折叠",
+                    tr("全部折叠"),
                     chapters.collapsed.len() < chapters.branches.len(),
                 ),
             ] {
                 tabs = tabs.child(
                     div()
                         .id(id)
-                        .w(px(22.))
+                        .w(px(if compact { 19. } else { 22. }))
                         .h(px(26.))
                         .flex_none()
                         .flex()
@@ -345,9 +348,9 @@ impl Reader {
         };
         let chapters = match &self.outline.content {
             Some(Ok(chapters)) if !chapters.visible.is_empty() => chapters,
-            Some(Ok(_)) => return message("此文档没有内嵌目录".into()),
+            Some(Ok(_)) => return message(tr("此文档没有内嵌目录").into()),
             Some(Err(error)) => return message(error.clone()),
-            None => return message("正在读取目录…".into()),
+            None => return message(tr("正在读取目录…").into()),
         };
         let active = self
             .active_chapter()
@@ -367,6 +370,8 @@ impl Reader {
                     .map(|&i| {
                         let entry = &chapters.outline.entries[i];
                         let target = entry.target;
+                        let uri = entry.uri.clone();
+                        let external = uri.is_some();
                         let has_children = chapters
                             .outline
                             .entries
@@ -375,25 +380,28 @@ impl Reader {
                         let mut row = div()
                             .id(("chapter", i))
                             .w_full()
-                            .h(px(32.))
+                            .h(px(29.))
                             .flex()
                             .items_center()
                             .pl(px(2. + 10. * entry.depth.min(6) as f32))
                             .pr_1()
                             .text_size(px(13.))
                             .rounded_sm()
-                            .text_color(if active == Some(i) { c.accent } else { c.ink })
-                            .when(active == Some(i), |d| d.bg(c.canvas))
-                            .when(target.is_some() || has_children, |d| {
+                            .text_color(c.ink)
+                            .when(active == Some(i), |d| d.bg(c.selection_background(0.15)))
+                            .when(target.is_some() || external || has_children, |d| {
                                 d.cursor_pointer()
                                     .tab_index(0)
-                                    .hover(move |d| d.bg(c.canvas))
+                                    .hover(move |d| d.bg(c.muted.opacity(0.11)))
+                                    .focus(move |d| d.bg(c.selection_background(0.15)))
                                     .on_click(cx.listener(move |r, _, window, cx| {
                                         if let Some(target) = target {
                                             if window.viewport_size().width < px(820.) {
                                                 r.pages_open = false;
                                             }
                                             r.follow_link(target, Some(i), window, cx);
+                                        } else if let Some(url) = &uri {
+                                            cx.open_url(url);
                                         } else {
                                             r.toggle_chapter(i, cx);
                                         }
@@ -415,11 +423,15 @@ impl Reader {
                                         cx.stop_propagation();
                                         r.toggle_chapter(i, cx);
                                     }))
-                                    .child(if chapters.collapsed.contains(&i) {
-                                        "▸"
-                                    } else {
-                                        "▾"
-                                    }),
+                                    .child(super::header::symbol(
+                                        if chapters.collapsed.contains(&i) {
+                                            "\u{e76c}"
+                                        } else {
+                                            "\u{e70d}"
+                                        },
+                                        9.,
+                                        c.muted,
+                                    )),
                             );
                         } else {
                             row = row.child(div().w(px(18.)).flex_none());
@@ -437,6 +449,9 @@ impl Reader {
                                 .gap_1()
                                 .tooltip(move |_, cx| cx.new(|_| ChapterTip(tip.clone(), c)).into())
                                 .child(div().flex_1().min_w_0().truncate().child(title))
+                                .when(external, |d| {
+                                    d.child(super::header::symbol("\u{e8a7}", 10., c.muted))
+                                })
                                 .when_some(target, |d, target| {
                                     d.child(
                                         div()
@@ -463,7 +478,7 @@ impl Reader {
             .min_h_0()
             .child(list)
             .when(chapters.outline.truncated, |d| {
-                d.child(message("仅列出前 8192 项".into()))
+                d.child(message(tr("仅列出前 8192 项").into()))
             })
             .into_any_element()
     }

@@ -1,4 +1,5 @@
 use super::*;
+use crate::i18n::tr;
 
 pub(super) fn line_height() -> Pixels {
     px(21.)
@@ -67,7 +68,7 @@ impl FindInput {
         let style = w.text_style();
         let empty = self.text.is_empty();
         let label: SharedString = if empty {
-            "写下便签内容…".into()
+            tr(self.hint).into()
         } else {
             self.text.clone().into()
         };

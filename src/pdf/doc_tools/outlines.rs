@@ -1,4 +1,5 @@
 use super::*;
+use crate::i18n::tr;
 use crate::pdf::{
     links::{DestinationView, LinkTarget},
     outline::OutlineEntry,
@@ -137,7 +138,12 @@ impl OutputOutline {
             doc.save_to(file)?;
             Ok(())
         };
-        write().map_err(|e| format!("无法写入导出文档的目录：{e}"))
+        write().map_err(|e| {
+            crate::tr_format!(
+                "无法写入导出文档的目录：{e}",
+                "Could not write to the export folder: {e}"
+            )
+        })
     }
 
     fn attach(&self, doc: &mut Document) -> lopdf::Result<()> {
@@ -154,7 +160,7 @@ impl OutputOutline {
             if let Some(target) = item.target {
                 let page_id = pages
                     .get(target.page)
-                    .ok_or_else(|| lopdf::Error::InvalidOutline("目标页码超出范围".into()))?;
+                    .ok_or_else(|| lopdf::Error::InvalidOutline(tr("目标页码超出范围").into()))?;
                 nodes[i].set("Dest", destination(*page_id, target));
             } else if let Some(uri) = &item.uri {
                 nodes[i].set(

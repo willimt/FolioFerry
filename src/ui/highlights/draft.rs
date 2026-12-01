@@ -1,4 +1,5 @@
 use super::{history::Edit, *};
+use crate::i18n::tr;
 use crate::{
     pdf::{graphics::Picture, notes::Note},
     ui::doc_tools::FormEdit,
@@ -60,9 +61,9 @@ impl Record {
             .collect::<Result<Vec<_>, _>>()?;
         for (i, id) in self.picture_uses.drain(..) {
             let Some(Edit::Graphic(g)) = self.history.get_mut(i) else {
-                return Err("草稿图片位置无效".into());
+                return Err(tr("草稿图片位置无效").into());
             };
-            g.image = Some(pictures.get(id).ok_or("草稿图片引用无效")?.clone());
+            g.image = Some(pictures.get(id).ok_or(tr("草稿图片引用无效"))?.clone());
         }
         Ok(())
     }
@@ -74,7 +75,7 @@ struct LimitedWriter<W> {
 impl<W: Write> Write for LimitedWriter<W> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         if buf.len() as u64 > self.remaining {
-            return Err(io::Error::other("草稿超过恢复上限，请保存 PDF 副本"));
+            return Err(io::Error::other(tr("草稿超过恢复上限，请保存 PDF 副本")));
         }
         let written = self.inner.write(buf)?;
         self.remaining -= written as u64;
@@ -123,7 +124,7 @@ unsafe extern "system" {
 fn protect(data: &[u8], key: &[u8], encode: bool) -> Result<Vec<u8>, String> {
     use std::ptr::{null, null_mut};
     let src = Blob {
-        len: u32::try_from(data.len()).map_err(|_| "批注草稿过大")?,
+        len: u32::try_from(data.len()).map_err(|_| tr("批注草稿过大"))?,
         data: data.as_ptr().cast_mut(),
     };
     let entropy = Blob {
@@ -155,7 +156,10 @@ impl Store {
         let mut rev = self.revision.lock().unwrap();
         match fs::remove_file(&self.path) {
             Err(e) if e.kind() != ErrorKind::NotFound => {
-                return Err(format!("无法清除批注草稿：{e}"));
+                return Err(crate::tr_format!(
+                    "无法清除批注草稿：{e}",
+                    "Could not clear the annotation draft: {e}"
+                ));
             }
             _ => *rev += 1,
         }
@@ -167,7 +171,7 @@ impl Store {
             res => res.map_err(|e| e.to_string())?,
         };
         if meta.len() > MAX_FILE {
-            return Err("草稿超过恢复上限".into());
+            return Err(tr("草稿超过恢复上限").into());
         }
         let key = self.path.file_name().unwrap().to_string_lossy();
         let zipped = protect(
@@ -188,7 +192,7 @@ impl Store {
         match record.version {
             1 => {}
             2 => record.unpack_images()?,
-            _ => return Err("未知的批注草稿版本".into()),
+            _ => return Err(tr("未知的批注草稿版本").into()),
         }
         Ok(Some(record))
     }
@@ -208,7 +212,7 @@ impl Store {
         let key = self.path.file_name().unwrap().to_string_lossy();
         let data = protect(&compressed, key.as_bytes(), true)?;
         if data.len() as u64 > MAX_FILE {
-            return Err("批注草稿过大，请保存 PDF 副本".into());
+            return Err(tr("批注草稿过大，请保存 PDF 副本").into());
         }
         let revision = self.revision.lock().unwrap();
         if *revision != ticket {
@@ -254,12 +258,15 @@ impl Reader {
                     }
                 }
                 if self.annotations_dirty() {
-                    self.message = "已恢复上次未保存的修改。".into();
+                    self.message = tr("已恢复上次未保存的修改。").into();
                     cx.emit(TabRequest::AnnotationsChanged(true));
                 }
             }
             Err(e) => {
-                self.message = format!("无法恢复批注草稿：{e}");
+                self.message = crate::tr_format!(
+                    "无法恢复批注草稿：{e}",
+                    "Could not restore the annotation draft: {e}"
+                );
             }
             Ok(None) => {}
         }
@@ -313,7 +320,10 @@ impl Reader {
                 .await
             {
                 let _ = reader.update(cx, |r, cx| {
-                    r.message = format!("批注草稿未保存：{e}");
+                    r.message = crate::tr_format!(
+                        "批注草稿未保存：{e}",
+                        "Could not save the annotation draft: {e}"
+                    );
                     cx.notify();
                 });
             }

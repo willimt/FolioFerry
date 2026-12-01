@@ -1,10 +1,12 @@
 use super::*;
 use crate::find_input::FindInput;
+use crate::i18n::tr;
 use crate::pdf::{
     graphics::{Graphic, Kind, Picture, Vertex},
     highlights::TextStyle,
 };
 mod lettering;
+mod panel;
 mod tools;
 
 #[derive(Default)]
@@ -17,7 +19,6 @@ pub(in crate::ui) struct MarkupTool {
     page: usize,
     stroke: Vec<Vertex>,
     preview: Option<Graphic>,
-    pub(in crate::ui) text_style: TextStyle,
     pad: bool,
     pad_bounds: Rc<Cell<Bounds<Pixels>>>,
     drawing_pad: bool,
@@ -25,10 +26,12 @@ pub(in crate::ui) struct MarkupTool {
     template: Option<Template>,
     images: HashMap<usize, Arc<gpui::Image>>,
     text_input: Option<Entity<FindInput>>,
+    editing_text: bool,
     summary: bool,
     original_rows: Vec<crate::pdf::graphics::Listing>,
     scanned: usize,
     loading: bool,
+    summary_error: Option<String>,
     filter: u8,
     summary_page: usize,
 }
@@ -44,7 +47,7 @@ struct Template {
     picture: Option<Arc<Picture>>,
     caption: Option<String>,
 }
-const INKS: [[u8; 3]; 4] = [[35, 49, 67], [191, 61, 65], [43, 108, 170], [46, 130, 87]];
+pub(crate) const INKS: [[u8; 3]; 4] = [[35, 49, 67], [191, 61, 65], [43, 108, 170], [46, 130, 87]];
 impl Reader {
     pub(in crate::ui) fn ink_color(&self) -> [u8; 3] {
         INKS[self.prefs.pen_color.min(3)]
@@ -53,7 +56,10 @@ impl Reader {
 impl MarkupTool {
     pub(in crate::ui) fn close_panel(&mut self) {
         self.panel = false;
-        self.text_input = None;
+        self.summary = false;
+        self.pad = false;
+        self.drawing_pad = false;
+        self.editing_text = false;
     }
     pub(in crate::ui) fn cache_image(&mut self, pic: &Arc<Picture>) {
         self.images
@@ -65,6 +71,9 @@ impl MarkupTool {
 }
 
 impl Reader {
+    pub(super) fn markup_active(&self) -> bool {
+        self.markup.panel || self.markup.mode.is_some()
+    }
     pub(super) fn stop_drawing(&mut self) {
         if self.markup_hint().is_some_and(|hint| hint == self.message) {
             self.message.clear();
@@ -78,16 +87,23 @@ impl Reader {
         if self.count == 0 {
             return;
         }
-        self.markup.panel = !self.markup.panel;
-        self.stop_drawing();
-        self.notes.placing = false;
+        if self.markup.panel {
+            self.markup.close_panel();
+            cx.notify();
+            return;
+        }
+        if !self.prepare_tool_panel(cx) {
+            return;
+        }
+        self.dismiss_doc_tools();
+        self.markup.panel = true;
         cx.notify();
     }
     pub(super) fn markup_hint(&self) -> Option<&'static str> {
         self.markup.mode.map(|k| match k {
-            Kind::Ink => "画笔 · 按住拖动，Esc 结束",
-            Kind::Signature | Kind::Stamp | Kind::Text => "单击放置，或拖动调整大小 · Esc 取消",
-            _ => "拖动绘制图形 · Esc 结束",
+            Kind::Ink => tr("画笔 · 按住拖动，Esc 结束"),
+            Kind::Signature | Kind::Stamp | Kind::Text => tr("单击放置，或拖动调整大小 · Esc 取消"),
+            _ => tr("拖动绘制图形 · Esc 结束"),
         })
     }
     pub(super) fn markup_key(
@@ -96,25 +112,47 @@ impl Reader {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if event.keystroke.key == "escape" && (self.markup.mode.is_some() || self.markup.panel) {
-            self.markup.panel = false;
+        let editing_text = self.markup.editing_text
+            && self
+                .markup
+                .text_input
+                .as_ref()
+                .is_some_and(|i| i.focus_handle(cx).is_focused(w));
+        if editing_text
+            && self
+                .markup
+                .text_input
+                .as_ref()
+                .is_some_and(|i| i.read(cx).is_composing())
+        {
+            return true;
+        }
+        if event.keystroke.key == "escape" && self.markup_active() {
+            self.markup.close_panel();
             self.stop_drawing();
-            self.markup.text_input = None;
-            self.markup.drawing_pad = false;
             w.focus(&self.focus);
             cx.stop_propagation();
             cx.notify();
             return true;
         }
-        self.markup.panel
-            && self
-                .markup
-                .text_input
-                .as_ref()
-                .is_some_and(|i| i.focus_handle(cx).is_focused(w))
+        if editing_text && event.keystroke.modifiers.control && event.keystroke.key == "enter" {
+            if !event.is_held {
+                self.prepare_text(w, cx);
+            }
+            cx.stop_propagation();
+            return true;
+        }
+        editing_text && event.keystroke.key != "tab"
     }
     fn select_draw(&mut self, kind: Kind, w: &mut Window, cx: &mut Context<Self>) {
         if self.saving_annotations() || !self.can_annotate {
+            self.message = if self.saving_annotations() {
+                tr("正在保存批注，请稍候。")
+            } else {
+                tr("此 PDF 的权限限制了添加批注。")
+            }
+            .into();
+            cx.notify();
             return;
         }
         if !self.apply_note_draft(cx) {
@@ -123,9 +161,7 @@ impl Reader {
         self.cancel_page_interaction();
         self.selection = Default::default();
         self.markup.mode = Some(kind);
-        self.markup.panel = false;
-        self.markup.pad = false;
-        self.markup.text_input = None;
+        self.markup.close_panel();
         self.message = self.markup_hint().unwrap_or_default().to_owned();
         w.focus(&self.focus);
         cx.notify();
@@ -156,6 +192,14 @@ impl Reader {
             (f32::from(pos.y - b.top()) / f32::from(b.size.height).max(1.)).clamp(0., 1.),
         ]
     }
+    pub(super) fn cancel_interrupted_stroke(&mut self, cx: &mut Context<Self>) {
+        if self.markup.drawing_pad || !self.markup.stroke.is_empty() {
+            self.markup.drawing_pad = false;
+            self.markup.stroke.clear();
+            self.markup.preview = None;
+            cx.notify();
+        }
+    }
     pub(super) fn markup_move(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) -> bool {
         if self.markup.drawing_pad {
             let pt = self.pad_vertex(pos);
@@ -170,18 +214,16 @@ impl Reader {
         if self.markup.stroke.is_empty() {
             return false;
         }
-        if let Some(p) = self
-            .text_point(pos, true)
-            .filter(|p| p.page == self.markup.page)
-        {
-            let pt = [p.x as f32, p.y as f32];
-            if self.markup.mode == Some(Kind::Ink)
-                && self.markup.stroke.len() < 16_384
-                && self.markup.stroke.last() != Some(&pt)
-            {
-                self.markup.stroke.push(pt);
+        // A stroke belongs to the sheet where the press started, even when a
+        // fast drag or the final mouse-up lands on the next sheet.
+        if let Some(pt) = self.clamped_page_point(self.markup.page, pos) {
+            if self.markup.mode == Some(Kind::Ink) {
+                if self.markup.stroke.len() < 16_384 && self.markup.stroke.last() != Some(&pt) {
+                    self.markup.stroke.push(pt);
+                }
+            } else {
+                self.markup.preview = self.shape_graphic(pt);
             }
-            self.markup.preview = self.shape_graphic(pt);
             cx.notify();
         }
         true
@@ -194,7 +236,23 @@ impl Reader {
             self.markup.drawing_pad = false;
             return true;
         }
-        if let Some(graphic) = self.markup.preview.take() {
+        let graphic = if self.markup.mode == Some(Kind::Ink) && self.markup.stroke.len() > 1 {
+            Some(Graphic {
+                page: self.markup.page,
+                kind: Kind::Ink,
+                color: self.ink_color(),
+                weight: if self.prefs.thick_pen { 2.8 } else { 1.4 },
+                paths: vec![std::mem::take(&mut self.markup.stroke)],
+                image: None,
+                caption: None,
+            })
+        } else {
+            self.markup.preview.take()
+        };
+        if let Some(graphic) = graphic {
+            if graphic.kind == Kind::Text {
+                self.markup.text_input = None;
+            }
             if matches!(graphic.kind, Kind::Signature | Kind::Stamp | Kind::Text) {
                 self.stop_drawing();
             }
@@ -212,16 +270,16 @@ impl Reader {
         let (pw, ph) = (pw as f32, ph as f32);
         let &[ax, ay] = self.markup.stroke.first()?;
         let [bx, by] = end;
+        if matches!(mode, Kind::Rectangle | Kind::Ellipse)
+            && (((bx - ax) * pw).abs() < 0.5 || ((by - ay) * ph).abs() < 0.5)
+        {
+            return None;
+        }
         let color = self.ink_color();
         let mut image = None;
         let mut caption = None;
         let paths = match mode {
-            Kind::Ink => {
-                if self.markup.stroke.len() < 2 {
-                    return None;
-                }
-                vec![self.markup.stroke.clone()]
-            }
+            Kind::Ink => return None,
             Kind::Rectangle => vec![vec![[ax, ay], [bx, ay], [bx, by], [ax, by], [ax, ay]]],
             Kind::Ellipse => {
                 let mut path = Vec::new();
@@ -300,19 +358,23 @@ impl Reader {
             sheet = sheet.cursor(CursorStyle::Crosshair);
         }
         let slot = self.layout.sheets[page];
-        for g in self
-            .annotations
-            .graphics_on_page(page)
-            .chain(self.markup.preview.iter())
-            .filter(|g| g.page == page && g.image.is_some())
-        {
-            let picture = g.image.as_ref().unwrap();
+        // Consecutive vector marks share a canvas. Insert image stamps between
+        // the corresponding batches in the same paint order used for export.
+        let mut batch_start = 0;
+        let mut count = 0;
+        for (index, g) in self.sheet_graphics(page).enumerate() {
+            count = index + 1;
+            let Some(picture) = &g.image else { continue };
+            if batch_start < index {
+                sheet = sheet.child(self.vector_layer(page, batch_start..index, false, cx));
+            }
+            batch_start = count;
             let Some(img) = self.markup.images.get(&(Arc::as_ptr(picture) as usize)) else {
                 continue;
             };
-            let corners = &g.paths[0];
-            let a = corners[0];
-            let b = corners[1];
+            let Some([a, b, ..]) = g.paths.first().map(Vec::as_slice) else {
+                continue;
+            };
             sheet = sheet.child(
                 gpui::img(img.clone())
                     .absolute()
@@ -322,39 +384,59 @@ impl Reader {
                     .h(px((b[1] - a[1]) * slot.height)),
             );
         }
-        if self.annotations.graphics_on_page(page).next().is_some()
-            || self.markup.preview.as_ref().is_some_and(|g| g.page == page)
-        {
-            let reader = cx.entity();
-            sheet = sheet.child(
-                canvas(
-                    |_, _, _| (),
-                    move |b, _, w, cx| {
-                        let r = reader.read(cx);
-                        let scale = f32::from(b.size.width) / r.sizes[page].0 as f32;
-                        for g in r
-                            .annotations
-                            .graphics_on_page(page)
-                            .chain(r.markup.preview.iter())
-                            .filter(|g| g.page == page && g.image.is_none())
-                        {
-                            paint_paths(
-                                &g.paths,
-                                b,
-                                g.color,
-                                g.weight * scale,
-                                g.kind == Kind::Text,
-                                w,
-                            );
-                        }
-                    },
-                )
-                .absolute()
-                .inset_0()
-                .size_full(),
-            );
+        let drawing_ink = self.markup.mode == Some(Kind::Ink)
+            && self.markup.page == page
+            && !self.markup.stroke.is_empty();
+        if batch_start < count || drawing_ink {
+            sheet = sheet.child(self.vector_layer(page, batch_start..count, drawing_ink, cx));
         }
         sheet
+    }
+
+    fn sheet_graphics(&self, page: usize) -> impl Iterator<Item = &Graphic> {
+        self.annotations
+            .graphics_on_page(page)
+            .chain(self.markup.preview.as_ref().filter(|g| g.page == page))
+    }
+
+    fn vector_layer(
+        &self,
+        page: usize,
+        range: std::ops::Range<usize>,
+        drawing_ink: bool,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let reader = cx.entity();
+        canvas(
+            |_, _, _| (),
+            move |b, _, w, cx| {
+                let r = reader.read(cx);
+                let scale = f32::from(b.size.width) / r.sizes[page].0 as f32;
+                for g in r.sheet_graphics(page).skip(range.start).take(range.len()) {
+                    paint_paths(
+                        &g.paths,
+                        b,
+                        g.color,
+                        g.weight * scale,
+                        g.kind == Kind::Text,
+                        w,
+                    );
+                }
+                if drawing_ink {
+                    paint_paths(
+                        std::slice::from_ref(&r.markup.stroke),
+                        b,
+                        r.ink_color(),
+                        scale * if r.prefs.thick_pen { 2.8 } else { 1.4 },
+                        false,
+                        w,
+                    );
+                }
+            },
+        )
+        .absolute()
+        .inset_0()
+        .size_full()
     }
 }
 fn paint_paths(

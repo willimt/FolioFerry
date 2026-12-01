@@ -1,68 +1,90 @@
 use super::*;
+use crate::i18n::tr;
+
 impl Reader {
-    pub(super) fn show_properties(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(path) = self.path.as_ref() else {
-            return;
-        };
+    pub(super) fn property_rows(&self, colors: Colors) -> Div {
         let p = &self.properties;
-        let mut lines = vec![
-            path.display().to_string(),
-            format!(
-                "PDF {} · {} 页 · {:.2} MiB",
+        let row = |label: &'static str, value: String| {
+            div()
+                .flex()
+                .flex_none()
+                .gap_3()
+                .py(px(6.))
+                .border_b_1()
+                .border_color(colors.line)
+                .child(
+                    div()
+                        .w(px(if crate::i18n::language().is_english() {
+                            82.
+                        } else {
+                            60.
+                        }))
+                        .flex_none()
+                        .text_color(colors.muted)
+                        .child(label),
+                )
+                .child(div().flex_1().min_w_0().overflow_hidden().child(value))
+        };
+        let mut rows = div().flex().flex_col().text_size(px(12.));
+        if let Some(path) = &self.path {
+            rows = rows
+                .child(row(
+                    tr("文件"),
+                    path.file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned(),
+                ))
+                .child(row(
+                    tr("位置"),
+                    path.parent().unwrap_or(path).to_string_lossy().into_owned(),
+                ));
+        }
+        rows = rows.child(row(
+            tr("格式"),
+            crate::tr_format!(
+                "PDF {}  ·  {} 页  ·  {:.2} MiB",
+                "PDF {}  ·  Pages: {}  ·  {:.2} MiB",
                 p.version,
                 self.count,
                 p.bytes as f64 / 1048576.
             ),
-        ];
+        ));
         if let Some((width, height)) = self.sizes.get(self.page) {
-            lines.push(format!(
-                "当前页面　{:.1} × {:.1} mm",
-                width * 25.4 / 72.,
-                height * 25.4 / 72.
+            rows = rows.child(row(
+                tr("当前页面"),
+                format!("{:.1} × {:.1} mm", width * 25.4 / 72., height * 25.4 / 72.),
             ));
         }
         for (label, value) in [
-            ("标题", &p.title),
-            ("作者", &p.author),
-            ("主题", &p.subject),
-            ("创建工具", &p.creator),
-            ("生成程序", &p.producer),
+            (tr("标题"), &p.title),
+            (tr("作者"), &p.author),
+            (tr("主题"), &p.subject),
+            (tr("创建工具"), &p.creator),
+            (tr("生成程序"), &p.producer),
         ] {
             if !value.is_empty() {
-                lines.push(format!(
-                    "{label}　{}",
-                    value.chars().take(400).collect::<String>()
-                ));
+                rows = rows.child(row(label, value.chars().take(400).collect()));
             }
         }
         if p.encrypted {
-            lines.push("加密文档".into());
             for (label, bit) in [
-                ("打印", 4),
-                ("复制文本", 16),
-                ("批注", 32),
-                ("填写表单", 256),
+                (tr("打印"), 4),
+                (tr("复制文本"), 16),
+                (tr("批注"), 32),
+                (tr("填写表单"), 256),
             ] {
-                lines.push(format!(
-                    "{label}　{}",
+                rows = rows.child(row(
+                    label,
                     if p.permissions & bit != 0 {
-                        "允许"
+                        tr("允许")
                     } else {
-                        "受限"
+                        tr("受限")
                     }
+                    .into(),
                 ));
             }
         }
-        let response = w.prompt(
-            PromptLevel::Info,
-            "文档属性",
-            Some(&lines.join("\n")),
-            &[PromptButton::ok("确定")],
-            cx,
-        );
-        cx.spawn(async move |_, _| {
-            let _ = response.await;
-        })
-        .detach();
+        rows
     }
 }

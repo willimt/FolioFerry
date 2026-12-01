@@ -1,4 +1,5 @@
 use super::*;
+use crate::i18n::tr;
 use crate::pdf::{doc_tools::Job, selection::TextPoint};
 
 #[derive(Default)]
@@ -32,8 +33,11 @@ impl Crop {
 }
 impl Reader {
     pub(super) fn start_crop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_start_document_tool(cx) {
+            return;
+        }
         if self.properties.permissions & 16 == 0 {
-            self.message = "此 PDF 的权限限制了图片复制。".into();
+            self.message = tr("此 PDF 的权限限制了图片复制。").into();
             cx.notify();
             return;
         }
@@ -49,16 +53,34 @@ impl Reader {
             active: true,
             ..Default::default()
         };
-        self.message = "拖动选择要复制的页面区域，Esc 取消。".into();
+        self.message = tr("拖动选择要复制的页面区域，Esc 取消。").into();
         window.focus(&self.focus);
         cx.notify();
     }
+    // A single-page gesture keeps its originating sheet when crossing a gutter.
+    pub(super) fn clamped_page_point(&self, page: usize, pos: Point<Pixels>) -> Option<[f32; 2]> {
+        let sheet = self.layout.sheets.get(page)?;
+        let cursor = pos - self.scroll.bounds().origin;
+        let pan = self.scroll.offset();
+        let left = sheet.screen_left(self.viewport_width, -f32::from(pan.x));
+        Some([
+            ((f32::from(cursor.x) - left) / sheet.width).clamp(0., 1.),
+            ((f32::from(cursor.y - pan.y) - sheet.top) / sheet.height).clamp(0., 1.),
+        ])
+    }
     pub(super) fn move_crop(&mut self, point: Point<Pixels>, cx: &mut Context<Self>) {
-        if let (Some(start), Some(end)) = (self.crop.start, self.text_point(point, true))
-            && start.page == end.page
+        if let Some(start) = self.crop.start
+            && let Some([x, y]) = self.clamped_page_point(start.page, point)
         {
-            self.crop.end = Some(end);
-            cx.notify();
+            let end = TextPoint {
+                page: start.page,
+                x: x.into(),
+                y: y.into(),
+            };
+            if self.crop.end != Some(end) {
+                self.crop.end = Some(end);
+                cx.notify();
+            }
         }
     }
     pub(super) fn finish_crop(&mut self, point: Point<Pixels>, cx: &mut Context<Self>) {
@@ -70,7 +92,7 @@ impl Reader {
         {
             self.run_tool(Job::Region { page, bounds }, true, cx);
         } else {
-            self.message = "已取消区域截图。".into();
+            self.message = tr("已取消区域截图。").into();
             cx.notify();
         }
     }

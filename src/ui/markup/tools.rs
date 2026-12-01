@@ -1,349 +1,8 @@
 use super::*;
+use crate::i18n::tr;
 use std::{fs, io::Cursor};
 
 impl Reader {
-    pub(in crate::ui) fn markup_panel(
-        &self,
-        c: Colors,
-        w: &Window,
-        cx: &Context<Self>,
-    ) -> Option<Div> {
-        if !self.markup.panel {
-            return None;
-        }
-        let top = header::HEIGHT + self.tab_height() + 6.;
-        let mut body = div().flex().flex_col().gap_2().p_3().child(
-            div()
-                .flex()
-                .items_center()
-                .child(div().flex_1().text_sm().child(if self.markup.summary {
-                    "批注列表"
-                } else {
-                    "批注工具"
-                }))
-                .child(self.button(
-                    "close-ink-panel",
-                    "关闭",
-                    c,
-                    false,
-                    |r, _, cx| r.toggle_markup(cx),
-                    cx,
-                )),
-        );
-        if self.markup.summary {
-            let rows = self.summary_rows();
-            let mut filters = div().flex().gap_1();
-            for (i, label) in ["全部", "标记", "便签", "图文"].into_iter().enumerate() {
-                filters = filters.child(self.button(
-                    ["sum-all", "sum-marks", "sum-notes", "sum-graphics"][i],
-                    label,
-                    c,
-                    self.markup.filter == i as u8,
-                    move |r, _, cx| {
-                        r.markup.filter = i as u8;
-                        r.markup.summary_page = 0;
-                        cx.notify()
-                    },
-                    cx,
-                ));
-            }
-            body = body.child(filters);
-            let mut list = div().flex().flex_col();
-            let pages = rows.len().div_ceil(64);
-            let index = self.markup.summary_page.min(pages.saturating_sub(1));
-            if pages > 1 {
-                let mut navigation = div().flex().items_center().gap_2();
-                if index > 0 {
-                    navigation = navigation.child(self.button(
-                        "summary-prev",
-                        "上一组",
-                        c,
-                        false,
-                        move |r, _, cx| {
-                            r.markup.summary_page = index - 1;
-                            cx.notify()
-                        },
-                        cx,
-                    ));
-                }
-                navigation = navigation.child(format!("{} / {}", index + 1, pages));
-                if index + 1 < pages {
-                    navigation = navigation.child(self.button(
-                        "summary-next",
-                        "下一组",
-                        c,
-                        false,
-                        move |r, _, cx| {
-                            r.markup.summary_page = index + 1;
-                            cx.notify()
-                        },
-                        cx,
-                    ));
-                }
-                body = body.child(navigation);
-            }
-            for (i, (page, text)) in rows.iter().enumerate().skip(index * 64).take(64) {
-                let page = *page;
-                list = list.child(
-                    div()
-                        .id(("summary-item", i))
-                        .py_1()
-                        .text_sm()
-                        .truncate()
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(c.canvas))
-                        .child(format!("{}    {}", page + 1, text))
-                        .on_click(cx.listener(move |r, _, _, cx| r.go_to(page, cx))),
-                );
-            }
-            if self.markup.loading {
-                body = body.child(div().text_xs().child(format!(
-                    "正在读取批注  {} / {}",
-                    self.markup.scanned, self.count
-                )));
-            }
-            body = body
-                .child(if rows.is_empty() {
-                    div().text_sm().child("没有匹配的批注。")
-                } else {
-                    list
-                })
-                .child(self.button(
-                    "summary-save",
-                    "导出摘要",
-                    c,
-                    false,
-                    |r, _, cx| r.export_summary(cx),
-                    cx,
-                ))
-                .child(self.button(
-                    "summary-back",
-                    "返回工具",
-                    c,
-                    false,
-                    |r, _, cx| {
-                        r.markup.summary = false;
-                        cx.notify()
-                    },
-                    cx,
-                ));
-        } else {
-            if self.can_annotate {
-                let mut shapes = div().flex().flex_wrap().gap_1();
-                for (id, kind) in [
-                    ("draw-ink", Kind::Ink),
-                    ("draw-rect", Kind::Rectangle),
-                    ("draw-ellipse", Kind::Ellipse),
-                    ("draw-arrow", Kind::Arrow),
-                ] {
-                    shapes = shapes.child(self.button(
-                        id,
-                        kind.label(),
-                        c,
-                        self.markup.mode == Some(kind),
-                        move |r, w, cx| r.select_draw(kind, w, cx),
-                        cx,
-                    ));
-                }
-                body = body.child(shapes);
-                if self.has_selection() {
-                    let mut row = div().flex().gap_1();
-                    for (id, label, style) in [
-                        ("line-highlight", "高亮", TextStyle::Highlight),
-                        ("line-underline", "下划线", TextStyle::Underline),
-                        ("line-strike", "删除线", TextStyle::Strike),
-                    ] {
-                        row = row.child(self.button(
-                            id,
-                            label,
-                            c,
-                            false,
-                            move |r, _, cx| {
-                                r.markup.text_style = style;
-                                r.mark_selection(cx);
-                                r.markup.panel = false;
-                                cx.notify()
-                            },
-                            cx,
-                        ));
-                    }
-                    body = body.child(row);
-                }
-                let mut colors = div().flex().gap_2().items_center();
-                for (i, [r, g, b]) in INKS.into_iter().enumerate() {
-                    colors = colors.child(
-                        div()
-                            .id(("ink-color", i))
-                            .size(px(20.))
-                            .rounded_full()
-                            .border_2()
-                            .border_color(if self.prefs.pen_color == i {
-                                c.accent
-                            } else {
-                                c.panel
-                            })
-                            .bg(rgb(u32::from_be_bytes([0, r, g, b])))
-                            .cursor_pointer()
-                            .on_click(cx.listener(move |r, _, _, cx| {
-                                r.set_preference(cx, |p| p.pen_color = i)
-                            })),
-                    );
-                }
-                body = body.child(colors.child(self.button(
-                    "line-weight",
-                    if self.prefs.thick_pen {
-                        "粗线"
-                    } else {
-                        "细线"
-                    },
-                    c,
-                    false,
-                    |r, _, cx| r.set_preference(cx, |p| p.thick_pen = !p.thick_pen),
-                    cx,
-                )));
-                let row = div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_1()
-                    .child(self.button(
-                        "draw-sign",
-                        "手写签名",
-                        c,
-                        self.markup.pad,
-                        |r, _, cx| {
-                            r.markup.pad = !r.markup.pad;
-                            r.markup.text_input = None;
-                            cx.notify()
-                        },
-                        cx,
-                    ))
-                    .child(self.button(
-                        "import-sign",
-                        "图片签名",
-                        c,
-                        false,
-                        |r, w, cx| r.import_stamp(w, cx),
-                        cx,
-                    ))
-                    .child(self.button(
-                        "free-text",
-                        "文本框",
-                        c,
-                        self.markup.text_input.is_some(),
-                        |r, w, cx| {
-                            let i = cx.new(|cx| FindInput::note(String::new(), cx));
-                            w.focus(&i.focus_handle(cx));
-                            r.markup.text_input = Some(i);
-                            r.markup.pad = false;
-                            cx.notify()
-                        },
-                        cx,
-                    ));
-                body = body.child(row);
-                if self.markup.pad {
-                    body = body.child(self.signature_pad(cx)).child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .gap_1()
-                            .child(self.button(
-                                "sign-place",
-                                "放到页面",
-                                c,
-                                true,
-                                |r, w, cx| r.use_signature(w, cx),
-                                cx,
-                            ))
-                            .child(self.button(
-                                "sign-store",
-                                "存为常用",
-                                c,
-                                false,
-                                |r, _, cx| r.store_signature(cx),
-                                cx,
-                            ))
-                            .child(self.button(
-                                "sign-clear",
-                                "清空",
-                                c,
-                                false,
-                                |r, _, cx| {
-                                    r.markup.sample.clear();
-                                    cx.notify()
-                                },
-                                cx,
-                            ))
-                            .child(self.button(
-                                "sign-load",
-                                "使用常用",
-                                c,
-                                false,
-                                |r, w, cx| r.load_signature(w, cx),
-                                cx,
-                            ))
-                            .child(self.button(
-                                "sign-forget",
-                                "删除常用",
-                                c,
-                                false,
-                                |r, _, cx| r.remove_signature(cx),
-                                cx,
-                            )),
-                    );
-                }
-                if let Some(input) = &self.markup.text_input {
-                    body = body
-                        .child(
-                            div()
-                                .h(px(84.))
-                                .border_1()
-                                .border_color(c.line)
-                                .child(input.clone()),
-                        )
-                        .child(self.button(
-                            "place-text",
-                            "放置文本",
-                            c,
-                            true,
-                            |r, w, cx| r.prepare_text(w, cx),
-                            cx,
-                        ));
-                }
-            }
-            body = body.child(self.button(
-                "show-annotations",
-                "批注列表",
-                c,
-                false,
-                |r, _, cx| {
-                    r.markup.summary = true;
-                    r.load_summary(cx);
-                    cx.notify()
-                },
-                cx,
-            ));
-        }
-        Some(
-            div()
-                .absolute()
-                .right(px(8.))
-                .top(px(top))
-                .w(px(304.))
-                .border_1()
-                .border_color(c.line)
-                .rounded_md()
-                .shadow_md()
-                .bg(c.panel)
-                .occlude()
-                .child(
-                    div()
-                        .id("markup-scroll")
-                        .max_h((w.viewport_size().height - px(top + 44.)).max(px(96.)))
-                        .overflow_y_scroll()
-                        .child(body),
-                ),
-        )
-    }
     pub(crate) fn signature_pad(&self, cx: &Context<Self>) -> Stateful<Div> {
         let area = self.markup.pad_bounds.clone();
         let reader = cx.entity();
@@ -414,7 +73,7 @@ impl Reader {
                 v[1] *= dims[1];
             }
         }
-        normalize(strokes).ok_or_else(|| "请先在签名框内书写。".into())
+        normalize(strokes).ok_or_else(|| tr("请先在签名框内书写。").into())
     }
     pub(crate) fn has_saved_signature(&self) -> bool {
         signature_path(self.prefs.signature_slot).is_ok_and(|p| p.is_file())
@@ -435,7 +94,7 @@ impl Reader {
         });
         self.message = result
             .err()
-            .unwrap_or_else(|| "常用签名已保存到本机。".into());
+            .unwrap_or_else(|| tr("常用签名已保存到本机。").into());
         cx.notify();
     }
     pub(crate) fn remove_signature(&mut self, cx: &mut Context<Self>) {
@@ -446,7 +105,9 @@ impl Reader {
                 Err(e) => Err(e.to_string()),
             });
         self.markup.sample.clear();
-        self.message = result.err().unwrap_or_else(|| "已移除常用签名。".into());
+        self.message = result
+            .err()
+            .unwrap_or_else(|| tr("已移除常用签名。").into());
         cx.notify();
     }
     pub(crate) fn preview_signature(&mut self, cx: &mut Context<Self>) {
@@ -468,7 +129,7 @@ impl Reader {
         }
         cx.notify();
     }
-    fn use_signature(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn use_signature(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let data = match self.signature_data() {
             Ok(d) => d,
             Err(e) => {
@@ -486,7 +147,7 @@ impl Reader {
     }
     fn read_signature(&self) -> Result<TemplateData, String> {
         let bytes = fs::read(signature_path(self.prefs.signature_slot)?)
-            .map_err(|_| "尚未保存常用签名。".to_owned())?;
+            .map_err(|_| tr("尚未保存常用签名。").to_owned())?;
         match serde_json::from_slice::<TemplateData>(&bytes) {
             Ok(data)
                 if data.aspect.is_finite()
@@ -501,10 +162,10 @@ impl Reader {
             {
                 Ok(data)
             }
-            _ => Err("签名数据损坏。".into()),
+            _ => Err(tr("签名数据损坏。").into()),
         }
     }
-    fn load_signature(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn load_signature(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         match self.read_signature() {
             Ok(data) => {
                 self.markup.template = Some(Template {
@@ -520,12 +181,12 @@ impl Reader {
             }
         }
     }
-    fn import_stamp(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn import_stamp(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("选择 PNG 或 JPEG 签名图像".into()),
+            prompt: Some(tr("选择 PNG 或 JPEG 签名图像").into()),
         });
         cx.spawn_in(w, async move |this, cx| {
             let Some(path) = picked
@@ -567,7 +228,7 @@ impl Reader {
         })
         .detach();
     }
-    fn prepare_text(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn prepare_text(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let text = self
             .markup
             .text_input
@@ -594,11 +255,12 @@ impl Reader {
     }
 }
 impl Reader {
-    fn load_summary(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn load_summary(&mut self, cx: &mut Context<Self>) {
         if self.markup.loading || self.markup.scanned == self.count {
             return;
         }
         self.markup.loading = true;
+        self.markup.summary_error = None;
         let id = self.document_id;
         cx.spawn(async move |this, cx| {
             loop {
@@ -611,35 +273,49 @@ impl Reader {
                 }) else {
                     break;
                 };
-                let res = rx.await;
-                if this
+                let result = rx
+                    .await
+                    .unwrap_or_else(|_| Err(tr("批注读取线程已停止。").into()));
+                let more = this
                     .update(cx, |r, cx| {
                         if r.document_id != id {
-                            return;
+                            return false;
                         }
-                        if let Ok(Ok(rows)) = res {
-                            r.markup.original_rows.extend(rows);
-                        }
+                        let rows = match result {
+                            Ok(rows) => rows,
+                            Err(e) => {
+                                r.markup.summary_error = Some(crate::tr_format!(
+                                    "第 {} 页批注读取失败：{e}",
+                                    "Could not read annotations on page {}: {e}",
+                                    r.markup.scanned + 1
+                                ));
+                                return false;
+                            }
+                        };
+                        r.markup.original_rows.extend(rows);
                         r.markup.scanned += 1;
                         if r.markup.scanned % 32 == 0 {
                             cx.notify();
                         }
+                        true
                     })
-                    .is_err()
-                {
-                    return;
+                    .unwrap_or(false);
+                if !more {
+                    break;
                 }
             }
             let _ = this.update(cx, |r, cx| {
-                r.markup.loading = false;
-                cx.notify()
+                if r.document_id == id {
+                    r.markup.loading = false;
+                    cx.notify();
+                }
             });
         })
         .detach();
     }
-    fn summary_rows(&self) -> Vec<(usize, String)> {
+    pub(super) fn summary_rows(&self) -> Vec<(usize, String)> {
         let mut rows = vec![];
-        let mut add = |page: usize, label: &str, text: &str| {
+        let mut add = |page: usize, label: &'static str, text: &str| {
             let group = match label {
                 "高亮" | "下划线" | "删除线" | "波浪线" => 1,
                 "便签" => 2,
@@ -649,9 +325,9 @@ impl Reader {
                 rows.push((
                     page,
                     if text.is_empty() || text == label {
-                        label.to_owned()
+                        tr(label).to_owned()
                     } else {
-                        format!("{label}  {text}")
+                        format!("{}  {text}", tr(label))
                     },
                 ));
             }
@@ -665,11 +341,10 @@ impl Reader {
                     .unwrap_or(&entry.text),
             );
         }
-        let (marks, notes, _) = self.annotations.snapshot();
-        for mark in marks {
-            for (page, _) in mark.pages {
+        for mark in self.annotations.highlights() {
+            for (page, _) in &mark.pages {
                 add(
-                    page,
+                    *page,
                     match mark.style {
                         TextStyle::Highlight => "高亮",
                         TextStyle::Underline => "下划线",
@@ -679,7 +354,7 @@ impl Reader {
                 );
             }
         }
-        for note in notes {
+        for note in self.annotations.notes() {
             add(note.page, "便签", &note.text);
         }
         for g in self.annotations.graphics() {
@@ -688,17 +363,18 @@ impl Reader {
         rows.sort_by_key(|(page, _)| *page);
         rows
     }
-    fn export_summary(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn export_summary(&mut self, cx: &mut Context<Self>) {
         if self.markup.scanned != self.count {
-            self.message = "请等批注列表读取完成。".into();
+            self.message = tr("请等批注列表读取完成。").into();
             cx.notify();
             return;
         }
         let Some(source) = self.path.as_ref() else {
             return;
         };
-        let suggested = format!(
+        let suggested = crate::tr_format!(
             "{}-批注.txt",
+            "{}-annotations.txt",
             source.file_stem().unwrap_or_default().to_string_lossy()
         );
         let rx = cx.prompt_for_new_path(
@@ -710,7 +386,11 @@ impl Reader {
             source.file_name().unwrap_or_default().to_string_lossy()
         );
         for (page, row) in self.summary_rows() {
-            out.push_str(&format!("第 {} 页    {row}\r\n", page + 1));
+            out.push_str(&crate::tr_format!(
+                "第 {} 页    {row}\r\n",
+                "Page {}    {row}\r\n",
+                page + 1
+            ));
         }
         cx.spawn(async move |this, cx| {
             let Some(path) = rx.await.ok().and_then(Result::ok).flatten() else {
@@ -721,10 +401,10 @@ impl Reader {
                 .is_some_and(|e| e.eq_ignore_ascii_case("txt"))
             {
                 crate::preferences::write_atomic(&path, out.as_bytes())
-                    .map(|_| "批注摘要已保存。".to_owned())
+                    .map(|_| tr("批注摘要已保存。").to_owned())
                     .unwrap_or_else(|e| e.to_string())
             } else {
-                "请选择 .txt 文件名。".into()
+                tr("请选择 .txt 文件名。").into()
             };
             let _ = this.update(cx, |r, cx| {
                 r.message = result;
@@ -764,7 +444,7 @@ fn signature_path(slot: usize) -> Result<PathBuf, String> {
 }
 fn load_picture(path: PathBuf) -> Result<Picture, String> {
     if fs::metadata(&path).map_err(|e| e.to_string())?.len() > 24 * 1024 * 1024 {
-        return Err("签名图像不能超过 24 MiB。".into());
+        return Err(tr("签名图像不能超过 24 MiB。").into());
     }
     let data = fs::read(path).map_err(|e| e.to_string())?;
     let mut reader = image::ImageReader::new(Cursor::new(data))
@@ -774,7 +454,7 @@ fn load_picture(path: PathBuf) -> Result<Picture, String> {
         reader.format(),
         Some(image::ImageFormat::Png | image::ImageFormat::Jpeg)
     ) {
-        return Err("请选择 PNG 或 JPEG 图像。".into());
+        return Err(tr("请选择 PNG 或 JPEG 图像。").into());
     }
     let mut limit = image::Limits::default();
     limit.max_image_width = Some(8192);

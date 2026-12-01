@@ -1,4 +1,5 @@
 use super::*;
+use crate::i18n::tr;
 use std::collections::HashSet;
 
 enum CloseTarget {
@@ -59,11 +60,13 @@ impl Workspace {
         if !exports.is_empty() {
             let answer = window.prompt(
                 PromptLevel::Warning,
-                "文件仍在导出",
-                Some("继续导出会保留当前标签。取消导出后，将继续关闭所选文档。"),
+                tr("文件仍在导出"),
+                Some(tr(
+                    "继续导出会保留当前标签。取消导出后，将继续关闭所选文档。",
+                )),
                 &[
-                    PromptButton::cancel("继续导出"),
-                    PromptButton::new("取消导出并关闭"),
+                    PromptButton::cancel(tr("继续导出")),
+                    PromptButton::new(tr("取消导出并关闭")),
                 ],
                 cx,
             );
@@ -105,7 +108,7 @@ impl Workspace {
         {
             let reader = tab.reader.read(cx);
             if reader.saving_annotations() {
-                self.report("正在保存批注副本，请在保存完成后关闭。".into(), cx);
+                self.report(tr("正在保存批注副本，请在保存完成后关闭。").into(), cx);
                 return false;
             }
             if reader.markup.draft_cleanup_pending && !reader.annotations_dirty() {
@@ -133,23 +136,32 @@ impl Workspace {
             return true;
         };
         let title = if dirty.len() == 1 {
-            format!("保存《{name}》的批注修改？")
+            crate::tr_format!(
+                "保存《{name}》的批注修改？",
+                "Save annotation changes to “{name}”?"
+            )
         } else {
-            format!("保存 {} 份文档的批注修改？", dirty.len())
+            crate::tr_format!(
+                "保存 {} 份文档的批注修改？",
+                "Save annotation changes to {} documents?",
+                dirty.len()
+            )
         };
         let save = if dirty.len() == 1 {
-            "保存副本"
+            tr("保存副本")
         } else {
-            "逐份保存"
+            tr("逐份保存")
         };
         let answer = window.prompt(
             PromptLevel::Warning,
             &title,
-            Some("保存时可以为每份 PDF 选择副本位置。放弃后将丢失尚未保存的修改。"),
+            Some(tr(
+                "保存时可以为每份 PDF 选择副本位置。放弃后将丢失尚未保存的修改。",
+            )),
             &[
                 PromptButton::ok(save),
-                PromptButton::new("放弃修改"),
-                PromptButton::cancel("取消"),
+                PromptButton::new(tr("放弃修改")),
+                PromptButton::cancel(tr("取消")),
             ],
             cx,
         );
@@ -226,7 +238,11 @@ impl Workspace {
 
     fn finish_close(&mut self, target: &CloseTarget, window: &mut Window, cx: &mut Context<Self>) {
         match target {
-            CloseTarget::Window => self.flush_all(cx),
+            CloseTarget::Window => {
+                self.capture_placement(window);
+                self.save_placement();
+                self.flush_all(cx);
+            }
             CloseTarget::Tabs(ids) => self.remove_tabs(ids, None, window, cx),
         }
     }

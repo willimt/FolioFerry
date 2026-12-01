@@ -1,3 +1,4 @@
+use crate::i18n::tr;
 use crate::pdf::highlights::Highlight;
 use crate::pdf::links::{LinkLocation, LinkTarget};
 use crate::pdf::notes::{Note, NoteTextEdit};
@@ -51,6 +52,8 @@ pub struct Viewport {
 }
 
 impl Viewport {
+    const FULL_PAGE_EDGE: u32 = 4096;
+
     pub fn device_size(self, size: (f64, f64)) -> (u32, u32) {
         let (w, h) = self.display_size(size);
         let pixels = |v: f32| (v * self.scale).round().max(1.) as u32;
@@ -58,23 +61,22 @@ impl Viewport {
     }
     pub fn needs_tiles(self, size: (f64, f64)) -> bool {
         let (w, h) = self.device_size(size);
-        w.max(h) > 4096
+        w.max(h) > Self::FULL_PAGE_EDGE
     }
-    pub fn raster_width(self, size @ (w, h): (f64, f64)) -> u32 {
-        let (display_width, _) = self.display_size(size);
-        // Bound both texture dimensions even on large-format pages and high-DPI screens.
-        // Large pages get a cheap overview while the visible tiles render at device resolution.
-        let edge: f64 = if self.needs_tiles(size) {
-            1536.0
-        } else {
-            4096.0
+    pub fn raster_size(self, size: (f64, f64)) -> (u32, u32) {
+        let (width, height) = self.device_size(size);
+        let longest = width.max(height);
+        if longest <= Self::FULL_PAGE_EDGE {
+            return (width, height);
+        }
+        // Tiles supply native detail. Bound the overview on its long edge even
+        // when a narrow page's short edge would round to a single pixel.
+        let overview = |edge| {
+            (f64::from(edge) * 1536. / f64::from(longest))
+                .round()
+                .max(1.) as u32
         };
-        let limit = edge.min(edge * w / h);
-        (f64::from(display_width) * f64::from(self.scale))
-            .min(limit)
-            .round()
-            .min(limit.floor())
-            .max(1.0) as u32
+        (overview(width), overview(height))
     }
 
     pub fn display_size(self, (width, height): (f64, f64)) -> (f32, f32) {
@@ -97,6 +99,7 @@ impl Viewport {
 
 pub struct Page {
     pub bitmap: RenderedPage,
+    pub enhanced_text: bool,
 }
 
 pub struct OpenedDocument {
@@ -135,9 +138,9 @@ enum Command {
         Weak<()>,
         Reply<OpenedDocument>,
     ),
-    Render(u64, usize, Viewport, Reply<Page>),
+    Render(u64, usize, Viewport, bool, Reply<Page>),
     Measure(u64, std::ops::Range<usize>, Reply<Vec<Option<(f64, f64)>>>),
-    RenderTile(u64, usize, crate::pdf::RasterRegion, Reply<Vec<u8>>),
+    RenderTile(u64, usize, crate::pdf::RasterRegion, bool, Reply<Vec<u8>>),
     SelectText(u64, SelectionQuery, Reply<TextSelection>),
     ExportAnnotations(
         u64,
@@ -173,7 +176,7 @@ impl PdfService {
                         .get(&tab)
                         .filter(|(active, _)| *active == id)
                         .map(|(_, doc)| doc)
-                        .ok_or_else(|| "文档已切换".to_owned())
+                        .ok_or_else(|| tr("文档已切换").to_owned())
                 };
                 match command {
                     Command::OcrStep(step) => step(&documents, &mut exports),
@@ -224,7 +227,7 @@ impl PdfService {
                             let mut sizes = Vec::new();
                             sizes
                                 .try_reserve_exact(new_doc.page_count())
-                                .map_err(|_| "内存不足，无法载入页面尺寸")?;
+                                .map_err(|_| tr("内存不足，无法载入页面尺寸"))?;
                             let count = new_doc.page_count();
                             sizes.resize(count, first);
                             let anchor = preferred_page.min(count - 1);
@@ -261,13 +264,20 @@ impl PdfService {
                         });
                         let _ = reply.send(sizes);
                     }
-                    Command::Render(id, index, viewport, reply) if !reply.is_canceled() => {
-                        let _ =
-                            reply.send(current(id).and_then(|doc| render(doc, index, viewport)));
+                    Command::Render(id, index, viewport, enhance_text, reply)
+                        if !reply.is_canceled() =>
+                    {
+                        let _ = reply.send(
+                            current(id).and_then(|doc| render(doc, index, viewport, enhance_text)),
+                        );
                     }
-                    Command::RenderTile(id, index, region, reply) if !reply.is_canceled() => {
-                        let _ =
-                            reply.send(current(id).and_then(|doc| doc.render_tile(index, region)));
+                    Command::RenderTile(id, index, region, enhance_text, reply)
+                        if !reply.is_canceled() =>
+                    {
+                        let _ = reply.send(
+                            current(id)
+                                .and_then(|doc| doc.render_tile(index, region, enhance_text)),
+                        );
                     }
                     Command::SelectText(id, query, reply) if !reply.is_canceled() => {
                         let result = current(id)
@@ -413,8 +423,14 @@ impl PdfWorker {
         self.request(|reply| Command::Measure(id, range, reply))
     }
 
-    pub fn render(&self, id: u64, index: usize, view: Viewport) -> Receiver<Result<Page, String>> {
-        self.request(|reply| Command::Render(id, index, view, reply))
+    pub fn render(
+        &self,
+        id: u64,
+        index: usize,
+        view: Viewport,
+        enhance_text: bool,
+    ) -> Receiver<Result<Page, String>> {
+        self.request(|reply| Command::Render(id, index, view, enhance_text, reply))
     }
 
     pub fn render_tile(
@@ -422,8 +438,9 @@ impl PdfWorker {
         id: u64,
         index: usize,
         region: crate::pdf::RasterRegion,
+        enhance_text: bool,
     ) -> Receiver<Result<Vec<u8>, String>> {
-        self.request(|reply| Command::RenderTile(id, index, region, reply))
+        self.request(|reply| Command::RenderTile(id, index, region, enhance_text, reply))
     }
 
     // A single page per request lets display and word lookup work arrive between search pages.
@@ -491,10 +508,16 @@ impl PdfWorker {
     }
 }
 
-fn render(doc: &PdfDocument, index: usize, viewport: Viewport) -> Result<Page, String> {
-    let width = viewport.raster_width(doc.page_size(index)?);
+fn render(
+    doc: &PdfDocument,
+    index: usize,
+    viewport: Viewport,
+    enhance_text: bool,
+) -> Result<Page, String> {
+    let size = viewport.raster_size(doc.page_size(index)?);
     Ok(Page {
-        bitmap: doc.render(index, width)?,
+        bitmap: doc.render_for_screen(index, size, enhance_text)?,
+        enhanced_text: enhance_text,
     })
 }
 
@@ -621,6 +644,25 @@ pub(crate) mod tests {
         assert!(receive(service.new_tab().outline(1)).is_err());
         assert!(writable(&second_path));
         std::fs::remove_file(second_path).unwrap();
+    }
+
+    #[test]
+    fn screen_raster_uses_both_device_dimensions_at_fractional_dpi() {
+        let view = Viewport {
+            zoom: Zoom::Percent(100),
+            available_width: 900.,
+            scale: 1.25,
+        };
+        // Re-deriving height from the rounded width of 992 px would give 1404.
+        assert_eq!(view.raster_size((595., 842.)), (992, 1403));
+        for scale in [1., 1.25, 1.5, 1.75, 2.] {
+            let view = Viewport { scale, ..view };
+            for size in [(595.28, 841.89), (841.89, 595.28)] {
+                assert_eq!(view.raster_size(size), view.device_size(size));
+            }
+        }
+        assert_eq!(view.raster_size((1., 40_000.)), (1, 1536));
+        assert_eq!(view.raster_size((40_000., 1.)), (1536, 1));
     }
 
     #[test]

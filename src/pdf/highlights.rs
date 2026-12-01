@@ -1,5 +1,6 @@
 use super::notes::{self, Note, NoteTextEdit};
 use super::{Api, OwnedHandle, PdfDocument, Raw, SearchRect, page_point};
+use crate::i18n::tr;
 use same_file::Handle;
 use std::ffi::{c_int, c_void};
 use std::fmt::Write as _;
@@ -72,10 +73,13 @@ pub(super) fn save_document(
     };
     let ok = unsafe { (api.FPDF_SaveAsCopy)(document, &mut writer, u32::from(incremental)) };
     if let Some(error) = writer.error {
-        return Err(format!("写入 PDF 失败：{error}"));
+        return Err(crate::tr_format!(
+            "写入 PDF 失败：{error}",
+            "Could not write the PDF: {error}"
+        ));
     }
     if ok == 0 {
-        return Err("无法写入 PDF 副本".into());
+        return Err(tr("无法写入 PDF 副本").into());
     }
     Ok(())
 }
@@ -84,7 +88,10 @@ fn destination(path: &Path) -> Result<Option<Handle>, String> {
     match Handle::from_path(path) {
         Ok(file) => Ok(Some(file)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(format!("无法检查目标文件：{e}")),
+        Err(e) => Err(crate::tr_format!(
+            "无法检查目标文件：{e}",
+            "Could not inspect the destination file: {e}"
+        )),
     }
 }
 
@@ -113,7 +120,7 @@ impl PdfDocument {
         let original_target = destination(&path)?;
         for doc in open_documents {
             if crate::session::same_path(&path, &doc.path) {
-                return Err("请选择其他文件名，当前打开的 PDF 不能被覆盖".into());
+                return Err(tr("请选择其他文件名，当前打开的 PDF 不能被覆盖").into());
             }
             if let Some(target) = &original_target {
                 let source = doc
@@ -121,15 +128,24 @@ impl PdfDocument {
                     ._file
                     .try_clone()
                     .and_then(Handle::from_file)
-                    .map_err(|e| format!("无法检查源文件：{e}"))?;
+                    .map_err(|e| {
+                        crate::tr_format!(
+                            "无法检查源文件：{e}",
+                            "Could not inspect the source file: {e}"
+                        )
+                    })?;
                 if source == *target {
-                    return Err("目标与已打开的 PDF 指向同一文件，请选择其他文件名".into());
+                    return Err(tr("目标与已打开的 PDF 指向同一文件，请选择其他文件名").into());
                 }
             }
         }
-        let parent = path.parent().ok_or("目标文件路径无效")?;
-        let mut staged =
-            NamedTempFile::new_in(parent).map_err(|e| format!("无法创建临时文件：{e}"))?;
+        let parent = path.parent().ok_or(tr("目标文件路径无效"))?;
+        let mut staged = NamedTempFile::new_in(parent).map_err(|e| {
+            crate::tr_format!(
+                "无法创建临时文件：{e}",
+                "Could not create a temporary file: {e}"
+            )
+        })?;
         if highlights.is_empty() && notes.is_empty() && edits.is_empty() && graphics.is_empty() {
             let source = unsafe {
                 std::slice::from_raw_parts(
@@ -137,21 +153,21 @@ impl PdfDocument {
                     self._memory.len,
                 )
             };
-            staged
-                .write_all(source)
-                .map_err(|e| format!("写入 PDF 失败：{e}"))?;
+            staged.write_all(source).map_err(|e| {
+                crate::tr_format!("写入 PDF 失败：{e}", "Could not write the PDF: {e}")
+            })?;
         } else {
             if !self.can_annotate() {
-                return Err("此 PDF 的权限禁止添加批注".into());
+                return Err(tr("此 PDF 的权限禁止添加批注").into());
             }
             self.write_annotation_copy(staged.as_file_mut(), highlights, notes, edits, graphics)?;
         }
         staged
             .as_file()
             .sync_all()
-            .map_err(|e| format!("写入 PDF 失败：{e}"))?;
+            .map_err(|e| crate::tr_format!("写入 PDF 失败：{e}", "Could not write the PDF: {e}"))?;
         if original_target != destination(&path)? {
-            return Err("保存期间目标文件已变化，请重新选择文件名".into());
+            return Err(tr("保存期间目标文件已变化，请重新选择文件名").into());
         }
         let overwrite = original_target.is_some();
         drop(original_target);
@@ -160,9 +176,14 @@ impl PdfDocument {
         } else {
             staged.persist_noclobber(&path)
         };
-        result
-            .map(|_| ())
-            .map_err(|e| format!("无法保存到 {}：{}", path.display(), e.error))
+        result.map(|_| ()).map_err(|e| {
+            crate::tr_format!(
+                "无法保存到 {}：{}",
+                "Could not save to {}: {}",
+                path.display(),
+                e.error
+            )
+        })
     }
 
     fn write_annotation_copy(
@@ -184,7 +205,7 @@ impl PdfDocument {
             )
         };
         if raw.is_null() {
-            return Err("无法创建用于另存的 PDF 副本".into());
+            return Err(tr("无法创建用于另存的 PDF 副本").into());
         }
         let copy = OwnedHandle {
             raw,
@@ -192,11 +213,15 @@ impl PdfDocument {
         };
         let page = |index: usize| {
             if index >= self.count {
-                return Err("批注页码超出范围".to_owned());
+                return Err(tr("批注页码超出范围").to_owned());
             }
             let raw = unsafe { (api.FPDF_LoadPage)(copy.raw, index as i32) };
             if raw.is_null() {
-                return Err(format!("无法加载批注所在的第 {} 页", index + 1));
+                return Err(crate::tr_format!(
+                    "无法加载批注所在的第 {} 页",
+                    "Could not load page {} for annotation",
+                    index + 1
+                ));
             }
             Ok(OwnedHandle {
                 raw,
@@ -210,7 +235,7 @@ impl PdfDocument {
         }
         for highlight in highlights {
             if highlight.pages.is_empty() {
-                return Err("高亮缺少页面".into());
+                return Err(tr("高亮缺少页面").into());
             }
             for (index, rects) in &highlight.pages {
                 let page = page(*index)?;
@@ -234,10 +259,13 @@ impl PdfDocument {
         // FPDF_INCREMENTAL retains the source revision and its security handler.
         let saved = unsafe { (api.FPDF_SaveAsCopy)(copy.raw, &mut writer, 1) };
         if let Some(e) = writer.error {
-            return Err(format!("写入 PDF 失败：{e}"));
+            return Err(crate::tr_format!(
+                "写入 PDF 失败：{e}",
+                "Could not write the PDF: {e}"
+            ));
         }
         if saved == 0 {
-            return Err("PDF 引擎未能保存批注".into());
+            return Err(tr("PDF 引擎未能保存批注").into());
         }
         Ok(())
     }
@@ -251,7 +279,7 @@ fn write_annotation(
     style: TextStyle,
 ) -> Result<(), String> {
     if rects.is_empty() {
-        return Err("高亮缺少选区".into());
+        return Err(tr("高亮缺少选区").into());
     }
     let subtype = match style {
         TextStyle::Highlight => 9,
@@ -260,7 +288,7 @@ fn write_annotation(
     };
     let raw = unsafe { (api.FPDFPage_CreateAnnot)(page, subtype) };
     if raw.is_null() {
-        return Err("无法创建高亮批注".into());
+        return Err(tr("无法创建高亮批注").into());
     }
     let annot = OwnedHandle {
         raw,
@@ -277,7 +305,7 @@ fn write_annotation(
             && rect.top < rect.bottom
             && rect.bottom <= 1.0)
         {
-            return Err("高亮选区坐标无效".into());
+            return Err(tr("高亮选区坐标无效").into());
         }
         let (x1, y1) = page_point(api, page, rect.left.into(), rect.top.into())?;
         let (x2, y2) = page_point(api, page, rect.right.into(), rect.bottom.into())?;
@@ -288,7 +316,7 @@ fn write_annotation(
             y1.min(y2) as f32,
         );
         if left >= right || bottom >= top {
-            return Err("高亮选区面积为零".into());
+            return Err(tr("高亮选区面积为零").into());
         }
         bounds = [
             bounds[0].min(left),
@@ -299,7 +327,7 @@ fn write_annotation(
         // Acrobat/PDFium text markup uses a Z, with the top edge first, in PDF user space.
         let quad = [left, top, right, top, left, bottom, right, bottom];
         if unsafe { (api.FPDFAnnot_AppendAttachmentPoints)(annot.raw, &quad) } == 0 {
-            return Err("无法保存高亮四边形".into());
+            return Err(tr("无法保存高亮四边形").into());
         }
         if style != TextStyle::Highlight {
             let y = if style == TextStyle::Underline {
@@ -335,7 +363,7 @@ fn write_annotation(
             && (api.FPDFAnnot_SetAP)(annot.raw, 0, wide.as_ptr()) != 0
     };
     if !ok {
-        return Err("无法写入高亮批注外观".into());
+        return Err(tr("无法写入高亮批注外观").into());
     }
     Ok(())
 }

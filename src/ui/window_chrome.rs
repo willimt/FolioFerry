@@ -1,15 +1,12 @@
 use super::{Colors, Reader, tabs::HeaderTip};
+use crate::i18n::tr;
 use gpui::{prelude::*, *};
 
 const TOP_RESIZE_INSET: f32 = 4.;
 
 impl Reader {
     pub(crate) fn settings_titlebar(&self, window: &Window, cx: &Context<Self>) -> Div {
-        let system_dark = matches!(
-            window.appearance(),
-            WindowAppearance::Dark | WindowAppearance::VibrantDark
-        );
-        let colors = Colors::new(self.prefs.palette, self.prefs.uses_dark(system_dark));
+        let colors = self.colors(window);
         div()
             .h(px(34.))
             .w_full()
@@ -29,7 +26,7 @@ impl Reader {
                         .pl(px(14.))
                         .text_size(px(13.))
                         .text_color(colors.ink)
-                        .child("设置"),
+                        .child(tr("设置")),
                 ),
             )
             .child(caption_controls(colors, window, cx))
@@ -128,7 +125,11 @@ pub(super) fn caption_controls(c: Colors, window: &Window, _: &Context<Reader>) 
                         .window_control_area(area)
                         .when(!native_hover, |d| {
                             d.tooltip(move |_, cx| {
-                                let label = if is_close { "关闭" } else { "最小化" };
+                                let label = if is_close {
+                                    tr("关闭")
+                                } else {
+                                    tr("最小化")
+                                };
                                 cx.new(|_| HeaderTip(label.into(), c)).into()
                             })
                         }),

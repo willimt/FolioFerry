@@ -151,6 +151,7 @@ mod tests {
         Field {
             index,
             kind,
+            multiline: false,
             value: value.into(),
             option: option.into(),
             radio_unison: false,

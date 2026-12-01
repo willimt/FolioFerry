@@ -64,17 +64,15 @@ impl AnnotationEditor {
         &self,
         page: usize,
     ) -> impl Iterator<Item = &crate::pdf::graphics::Graphic> {
-        self.graphics_by_page
+        let indices = self
+            .graphics_by_page
             .get(&page)
-            .into_iter()
-            .flatten()
-            .take_while(|&&i| i < self.cursor)
-            .filter_map(|&i| {
-                if let Edit::Graphic(g) = &self.history[i] {
-                    Some(g)
-                } else {
-                    None
-                }
+            .map_or(&[][..], Vec::as_slice);
+        indices[..indices.partition_point(|&i| i < self.cursor)]
+            .iter()
+            .map(|&i| match &self.history[i] {
+                Edit::Graphic(g) => g,
+                _ => unreachable!("graphic page index"),
             })
     }
     pub(super) fn recovery_edits(&self) -> Vec<Edit> {
@@ -157,14 +155,21 @@ impl AnnotationEditor {
         self.embedded_text.get(&(page, index)).map(String::as_str)
     }
 
-    pub(in crate::ui) fn snapshot(&self) -> (Vec<Highlight>, Vec<Note>, Vec<NoteTextEdit>) {
-        let highlights = self.history[..self.cursor]
+    pub(in crate::ui) fn notes(&self) -> impl Iterator<Item = &Note> {
+        self.notes.values()
+    }
+
+    pub(in crate::ui) fn highlights(&self) -> impl Iterator<Item = &Highlight> {
+        self.history[..self.cursor]
             .iter()
             .filter_map(|edit| match edit {
-                Edit::Highlight(mark) => Some(mark.clone()),
+                Edit::Highlight(mark) => Some(mark),
                 _ => None,
             })
-            .collect();
+    }
+
+    pub(in crate::ui) fn snapshot(&self) -> (Vec<Highlight>, Vec<Note>, Vec<NoteTextEdit>) {
+        let highlights = self.highlights().cloned().collect();
         let edits = self
             .embedded_text
             .iter()

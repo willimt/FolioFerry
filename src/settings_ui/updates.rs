@@ -1,5 +1,8 @@
 use super::*;
-use crate::{find_input::FindInput, update};
+use crate::{
+    find_input::{FindInput, QueryChanged},
+    update,
+};
 use gpui::{App, AppContext, Entity, Focusable, Global};
 use std::{
     fs,
@@ -11,7 +14,8 @@ struct State {
     url: Entity<FindInput>,
     next: Option<update::Release>,
     busy: bool,
-    message: String,
+    status: UpdateStatus,
+    input_error: Option<InputError>,
     staged_version: Option<String>,
     feed: String,
     automatic: bool,
@@ -21,9 +25,66 @@ struct State {
 struct Center(Entity<State>);
 impl Global for Center {}
 
+enum InputError {
+    InvalidUrl,
+    Save(String),
+    Unchecked,
+}
+
+enum UpdateStatus {
+    Idle,
+    Checking,
+    Available(String),
+    Current,
+    Prepared(String, Option<u64>),
+    CheckFailed(String),
+    Installing,
+    InstallFailed(String),
+}
+
+impl UpdateStatus {
+    fn label(&self) -> String {
+        match self {
+            Self::Idle => String::new(),
+            Self::Checking => tr("正在检查版本…").into(),
+            Self::Available(version) => {
+                crate::tr_format!("可安装 {version}", "Version {version} is available.")
+            }
+            Self::Current => tr("当前已是最新版本。").into(),
+            Self::Prepared(version, None) => crate::tr_format!(
+                "已准备 {version}，下次启动时生效。",
+                "Version {version} is ready. Restart PaperRipple to apply it."
+            ),
+            Self::Prepared(version, Some(bytes)) => crate::tr_format!(
+                "已准备 {version}，实际下载 {:.2} MiB。下次启动时生效。",
+                "Version {version} is ready ({:.2} MiB downloaded). Restart PaperRipple to apply it.",
+                *bytes as f64 / 1_048_576.
+            ),
+            Self::CheckFailed(error) => crate::tr_format!(
+                "无法检查更新：{error}。可更改更新源或稍后重试。",
+                "Could not check for updates: {error}. Check the URL or try again later."
+            ),
+            Self::Installing => tr("正在校验本机文件并下载差异分块…").into(),
+            Self::InstallFailed(error) => crate::tr_format!(
+                "安装失败：{error}。当前版本仍可使用。",
+                "Could not install the update: {error}. The current version is still available."
+            ),
+        }
+    }
+}
+
 pub(super) fn is_composing(window: &Window, cx: &App) -> bool {
     let input = cx.global::<Center>().0.read(cx).url.read(cx);
     input.focus_handle(cx).is_focused(window) && input.is_composing()
+}
+
+pub(super) fn check_from_input(window: &Window, cx: &mut App) -> bool {
+    let state = cx.global::<Center>().0.clone();
+    if !state.read(cx).url.focus_handle(cx).is_focused(window) {
+        return false;
+    }
+    state.update(cx, |s, cx| s.check(true, cx));
+    true
 }
 
 fn now() -> u64 {
@@ -41,16 +102,25 @@ pub(crate) fn init(cx: &mut App) {
         .and_then(|text| text.trim().parse::<u64>().ok())
         .unwrap_or(0)
         .min(now());
-    let state = cx.new(|cx| State {
-        url: cx.new(|cx| FindInput::field(feed.clone(), "HTTPS 更新清单地址", false, cx)),
-        next: None,
-        busy: false,
-        message: String::new(),
-        staged_version: None,
-        feed,
-        automatic: prefs.auto_check_updates,
-        last_check,
-        timer: None,
+    let state = cx.new(|cx: &mut Context<State>| {
+        let url = cx.new(|cx| FindInput::field(feed.clone(), "HTTPS 更新清单地址", false, cx));
+        cx.subscribe(&url, |state, _, _: &QueryChanged, cx| {
+            state.input_error = None;
+            cx.notify();
+        })
+        .detach();
+        State {
+            url,
+            next: None,
+            busy: false,
+            status: UpdateStatus::Idle,
+            input_error: None,
+            staged_version: None,
+            feed,
+            automatic: prefs.auto_check_updates,
+            last_check,
+            timer: None,
+        }
     });
     cx.set_global(Center(state.clone()));
     state.update(cx, |s, cx| s.schedule(cx));
@@ -118,17 +188,22 @@ impl State {
         } else {
             self.feed.clone()
         };
-        self.next = None;
         if let Err(e) = update::feed_url(&value) {
-            self.message = e;
+            if save {
+                self.input_error = Some(InputError::InvalidUrl);
+            } else {
+                self.status = UpdateStatus::CheckFailed(e);
+            }
             cx.notify();
             return;
         }
         if save && let Err(e) = Preferences::update(|p| p.update_feed = value.clone()) {
-            self.message = e;
+            self.input_error = Some(InputError::Save(e));
             cx.notify();
             return;
         }
+        self.input_error = None;
+        self.next = None;
         self.feed = value.clone();
         self.timer = None;
         let checked_at = now();
@@ -138,7 +213,7 @@ impl State {
             .clone()
             .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned());
         self.busy = true;
-        self.message = "正在检查版本…".into();
+        self.status = UpdateStatus::Checking;
         cx.notify();
         cx.spawn(async move |state, cx| {
             let result = cx
@@ -157,16 +232,18 @@ impl State {
                 s.busy = false;
                 match result {
                     Ok(Some(release)) => {
-                        s.message = format!("可安装 {}", release.version());
+                        s.status = UpdateStatus::Available(release.version().to_string());
                         s.next = Some(release);
                     }
                     Ok(None) => {
-                        s.message = s.staged_version.as_ref().map_or_else(
-                            || "当前已是最新版本。".into(),
-                            |version| format!("已准备 {version}，下次启动时生效。"),
-                        )
+                        s.status = s
+                            .staged_version
+                            .as_ref()
+                            .map_or(UpdateStatus::Current, |v| {
+                                UpdateStatus::Prepared(v.clone(), None)
+                            })
                     }
-                    Err(e) => s.message = format!("无法检查更新：{e}。可更改更新源或稍后重试。"),
+                    Err(e) => s.status = UpdateStatus::CheckFailed(e),
                 }
                 s.schedule(cx);
                 cx.notify();
@@ -179,8 +256,7 @@ impl State {
             return;
         }
         if self.url.read(cx).value().trim() != self.feed {
-            self.next = None;
-            self.message = "请先检查新地址的版本。".into();
+            self.input_error = Some(InputError::Unchecked);
             cx.notify();
             return;
         }
@@ -189,27 +265,24 @@ impl State {
         };
         self.timer = None;
         self.busy = true;
-        self.message = "正在校验本机文件并下载差异分块…".into();
+        self.status = UpdateStatus::Installing;
         cx.notify();
         cx.spawn(async move |state, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move {
                     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-                    update::install(release, exe.parent().ok_or("无法定位程序目录")?)
+                    update::install(release, exe.parent().ok_or(tr("无法定位程序目录"))?)
                 })
                 .await;
             let _ = state.update(cx, |s, cx| {
                 s.busy = false;
-                s.message = match result {
+                s.status = match result {
                     Ok((version, n)) => {
                         s.staged_version = Some(version.clone());
-                        format!(
-                            "已准备 {version}，实际下载 {:.2} MiB。下次启动时生效。",
-                            n as f64 / 1048576.
-                        )
+                        UpdateStatus::Prepared(version, Some(n))
                     }
-                    Err(e) => format!("安装失败：{e}。当前版本仍可使用。"),
+                    Err(e) => UpdateStatus::InstallFailed(e),
                 };
                 s.schedule(cx);
                 cx.notify();
@@ -218,12 +291,17 @@ impl State {
         .detach();
     }
 }
-pub(super) fn section(c: Colors, auto_check: bool, cx: &Context<Reader>) -> Div {
+pub(super) fn section(c: Colors, auto_check: bool, window: &Window, cx: &Context<Reader>) -> Div {
     let center = cx.global::<Center>().0.clone();
     let s = center.read(cx);
-    let mut box_ = div()
+    let edited = s.url.read(cx).value().trim() != s.feed;
+    let input_focused = s.url.focus_handle(cx).is_focused(window);
+    let mut section = div()
+        .w_full()
+        .flex_none()
         .flex()
         .flex_col()
+        .child(section_label("版本更新", c))
         .child(toggle(
             c,
             "自动检查更新",
@@ -237,52 +315,88 @@ pub(super) fn section(c: Colors, auto_check: bool, cx: &Context<Reader>) -> Div 
             div()
                 .pt_3()
                 .pb_1()
-                .text_size(px(14.))
+                .text_size(px(13.))
                 .font_weight(FontWeight::MEDIUM)
-                .child("更新清单地址"),
+                .child(tr("更新清单地址")),
         )
         .child(
             div()
                 .px_2()
+                .py(px(2.))
+                .bg(rgb(c.panel))
                 .border_1()
                 .rounded(px(4.))
-                .border_color(rgb(c.line))
+                .border_color(rgb(if input_focused { c.accent } else { c.line }))
                 .text_size(px(13.))
                 .child(s.url.clone()),
         );
     let check = center.clone();
-    let mut actions = div().flex().flex_wrap().items_center().gap_2().py_2();
     if !s.busy {
-        actions = actions.child(button("检查更新", false, c, cx, move |_, cx| {
-            check.update(cx, |s, cx| s.check(true, cx))
-        }));
-        if s.next.is_some() {
+        let mut actions = div()
+            .w_full()
+            .flex_none()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(8.))
+            .pt(px(9.))
+            .child(
+                button_style("检查更新", false, c).on_click(move |_, window, cx| {
+                    window.focus(&check.read(cx).url.focus_handle(cx));
+                    check.update(cx, |s, cx| s.check(true, cx));
+                }),
+            );
+        if s.next.is_some() && !edited {
             let apply = center.clone();
-            actions = actions.child(button("安装增量更新", true, c, cx, move |_, cx| {
-                apply.update(cx, |s, cx| s.install(cx))
-            }));
+            actions = actions.child(button_style("安装增量更新", true, c).on_click(
+                move |_, window, cx| {
+                    window.focus(&apply.read(cx).url.focus_handle(cx));
+                    apply.update(cx, |s, cx| s.install(cx));
+                },
+            ));
         }
+        section = section.child(actions);
     }
-    box_ = box_.child(actions);
-    if !s.message.is_empty() {
-        box_ = box_.child(
+    let validation = match &s.input_error {
+        Some(InputError::InvalidUrl) => update::feed_url(s.url.read(cx).value()).err(),
+        Some(InputError::Save(error)) => Some(error.clone()),
+        Some(InputError::Unchecked) => Some(tr("请先检查新地址的版本。").to_owned()),
+        None => None,
+    };
+    let message = validation.unwrap_or_else(|| {
+        if edited && s.busy {
+            tr("正在处理上一个更新源，完成后可检查新地址。").into()
+        } else if edited {
+            tr("点击「检查更新」验证并保存此地址。").into()
+        } else {
+            s.status.label()
+        }
+    });
+    if !message.is_empty() {
+        section = section.child(
             div()
-                .text_sm()
+                .pt(px(6.))
+                .w_full()
+                .flex_none()
+                .min_w_0()
+                .text_size(px(12.))
                 .text_color(rgb(c.muted))
-                .child(s.message.clone()),
+                .child(message),
         );
     }
+    section
+}
+
+pub(super) fn licenses(c: Colors, cx: &Context<Reader>) -> Div {
     let path = std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(|d| d.join("licenses")))
         .unwrap_or_else(|| PathBuf::from("licenses"));
-    box_.child(
-        row(c, "第三方许可", "PDFium、Rust 依赖与词典数据的来源和授权。").child(button(
-            "查看许可",
-            false,
-            c,
-            cx,
-            move |_, cx| cx.open_with_system(&path),
-        )),
-    )
+    row(c, "第三方许可", "PDFium、Rust 依赖与词典数据的来源和授权。").child(button(
+        "查看许可",
+        false,
+        c,
+        cx,
+        move |_, cx| cx.open_with_system(&path),
+    ))
 }
