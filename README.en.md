@@ -8,7 +8,7 @@ PaperSail is a native Windows x64 PDF reader built with Rust, GPUI, and PDFiumâ€
 
 ![Page 2 of River Atlas on the left, with the river diagram it cites from page 1 pinned on the right](docs/design/reference-reading.png)
 
-> **What's new in v1.6.0:** Release artifacts now share the `PaperSail-*` naming; the offline SumatraDict pack is externalized into `dictionaries/sumatra-text-v1.pack.gz` backed by a compact sorted index; incremental updates support concurrent block downloads with live progress/cancellation, old-version pruning, and optional ECDSA P-256 manifest signature verification via Windows CNG; and DPAPI-encrypted annotation drafts automatically prune entries older than 90 days (plus manual cleanup in Privacy settings). [View v1.6.0 release notes](https://github.com/willimt/PaperSail/releases/tag/v1.6.0).
+> **What's new in v1.6.1:** Adds a right-edge draggable document scrollbar with live page indicator, mouse Back/Forward side-button support for jump history, and a clear-interior region capture overlayâ€”building on v1.6.0's externalized compact dictionary (`dictionaries/sumatra-text-v1.pack.gz`), concurrent/signed incremental updates, 90-day DPAPI draft cleanup, and Zed-aligned UI polish. [View v1.6.1 release notes](https://github.com/willimt/PaperSail/releases/tag/v1.6.1).
 
 ## Install on Windows
 
@@ -16,8 +16,8 @@ PaperSail targets **64-bit Windows 10 and 11** and runs locally with zero runtim
 
 | Package | Details |
 | --- | --- |
-| [Installer (`PaperSail-windows-x64-setup.exe`, v1.6.0)](https://github.com/willimt/PaperSail/releases/download/v1.6.0/PaperSail-windows-x64-setup.exe) | Guided setup with customizable install location, Start menu shortcut, Windows **Installed apps** uninstall support, and `/VERYSILENT` unattended installation. |
-| [Portable ZIP (`PaperSail-windows-x64.zip`, v1.6.0)](https://github.com/willimt/PaperSail/releases/download/v1.6.0/PaperSail-windows-x64.zip) | Extract the archive and launch `PaperSail.exe`. Keep `pdfium.dll`, `dictionaries\`, and `licenses\` alongside the executable. |
+| [Installer (`PaperSail-windows-x64-setup.exe`, v1.6.1)](https://github.com/willimt/PaperSail/releases/download/v1.6.1/PaperSail-windows-x64-setup.exe) | Guided setup with customizable install location, Start menu shortcut, Windows **Installed apps** uninstall support, and `/VERYSILENT` unattended installation. |
+| [Portable ZIP (`PaperSail-windows-x64.zip`, v1.6.1)](https://github.com/willimt/PaperSail/releases/download/v1.6.1/PaperSail-windows-x64.zip) | Extract the archive and launch `PaperSail.exe`. Keep `pdfium.dll`, `dictionaries\`, and `licenses\` alongside the executable. |
 
 ## Key capabilities
 

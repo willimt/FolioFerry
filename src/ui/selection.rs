@@ -268,6 +268,16 @@ impl Reader {
                 cx.stop_propagation();
                 return;
             }
+            if r.scrollbar_drag.is_some() {
+                if event.pressed_button == Some(MouseButton::Left) {
+                    r.drag_scrollbar(event.position.y, false, cx);
+                } else {
+                    r.scrollbar_drag = None;
+                    cx.notify();
+                }
+                cx.stop_propagation();
+                return;
+            }
             if event.pressed_button == Some(MouseButton::Left) {
                 if r.markup_move(event.position, cx) {
                     return;
@@ -286,6 +296,11 @@ impl Reader {
             }
             if event.button == MouseButton::Left && r.sidebar_drag.is_some() {
                 r.resize_sidebar(event.position.x, w, true, cx);
+                cx.stop_propagation();
+                return;
+            }
+            if event.button == MouseButton::Left && r.scrollbar_drag.is_some() {
+                r.drag_scrollbar(event.position.y, true, cx);
                 cx.stop_propagation();
                 return;
             }

@@ -14,10 +14,10 @@ PaperSail 是一个面向 Windows x64 的原生 PDF 阅读器，基于 Rust、GP
 
 | 获取方式 | 说明与下载地址 |
 | --- | --- |
-| 安装版（推荐） | [下载 `PaperSail-windows-x64-setup.exe`（v1.6.0）](https://github.com/willimt/PaperSail/releases/download/v1.6.0/PaperSail-windows-x64-setup.exe)。运行向导可选择安装目录，安装后支持从开始菜单启动及在 Windows「已安装的应用」中卸载，并支持 `/VERYSILENT` 静默安装。 |
-| 便携版 | [下载 `PaperSail-windows-x64.zip`（v1.6.0）](https://github.com/willimt/PaperSail/releases/download/v1.6.0/PaperSail-windows-x64.zip)。完整解压后运行 `PaperSail.exe`；请保留同目录下的 `pdfium.dll`、`dictionaries\` 与 `licenses\`。 |
+| 安装版（推荐） | [下载 `PaperSail-windows-x64-setup.exe`（v1.6.1）](https://github.com/willimt/PaperSail/releases/download/v1.6.1/PaperSail-windows-x64-setup.exe)。运行向导可选择安装目录，安装后支持从开始菜单启动及在 Windows「已安装的应用」中卸载，并支持 `/VERYSILENT` 静默安装。 |
+| 便携版 | [下载 `PaperSail-windows-x64.zip`（v1.6.1）](https://github.com/willimt/PaperSail/releases/download/v1.6.1/PaperSail-windows-x64.zip)。完整解压后运行 `PaperSail.exe`；请保留同目录下的 `pdfium.dll`、`dictionaries\` 与 `licenses\`。 |
 
-> **v1.6.0 主要演进**：安装包与便携包均已统一采用 `PaperSail-*` 命名；内置离线词典外置为 `dictionaries/sumatra-text-v1.pack.gz` 并改为紧凑有序索引，显著降低二进制体积与常驻内存；支持增量更新分块并发下载、实时进度与取消、旧版本自动清理以及可选 ECDSA P-256 清单签名校验；支持 90 天未修改批注草稿自动清理与设置页手动清理。[查看 v1.6.0 发行说明](https://github.com/willimt/PaperSail/releases/tag/v1.6.0)
+> **v1.6.1 更新亮点**：新增阅读区右侧可拖拽垂直进度滚动条（支持点击跳转与实时页码指示）、支持鼠标左侧前进/后退侧键切换跳转历史，并优化区域截图遮罩使选区内部内容清晰无遮挡（延续 v1.6.0 外置紧凑词典、CNG 更新验签、Zed 风格界面打磨等全部改进）。[查看 v1.6.1 发行说明](https://github.com/willimt/PaperSail/releases/tag/v1.6.1)
 
 ## 核心能力
 

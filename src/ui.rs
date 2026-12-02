@@ -38,6 +38,7 @@ mod reading_modes;
 mod reference;
 mod render_cache;
 use render_cache::{Raster, raster_bounds, raster_layer};
+mod scrollbar;
 mod search;
 mod selection;
 mod sidebar;
@@ -195,6 +196,7 @@ pub(crate) struct Reader {
     pages_open: bool,
     workspace_sidebar_width: Rc<Cell<Option<u16>>>,
     sidebar_drag: Option<sidebar::Resize>,
+    scrollbar_drag: Option<scrollbar::Drag>,
     palette: commands::CommandPalette,
     library: library::Library,
     markup: markup::MarkupTool,
@@ -326,6 +328,7 @@ impl Reader {
             pages_open: window.viewport_size().width >= px(820.),
             workspace_sidebar_width,
             sidebar_drag: None,
+            scrollbar_drag: None,
             palette: commands::CommandPalette::new(cx),
             library: Default::default(),
             markup: Default::default(),
@@ -922,10 +925,29 @@ impl Reader {
         self.close_bookmark_menu();
         self.clear_selected_mark();
         self.sidebar_drag = None;
+        self.scrollbar_drag = None;
         self.selection.end_gesture();
         self.interaction_generation += 1;
         self.page_interaction_task = None;
         self.definition = None;
+    }
+
+    fn handle_navigation_button(
+        &mut self,
+        forward: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.count == 0
+            || self.opening
+            || self.unlock.is_some()
+            || self.palette.open
+            || self.snapshot.is_some()
+        {
+            return false;
+        }
+        self.step_link_history(forward, window, cx);
+        true
     }
 
     fn open_settings(&mut self, section: Option<usize>, cx: &mut Context<Self>) {
@@ -1204,28 +1226,35 @@ impl Reader {
             extent = extent.child(self.snapshot_overlay(c, cx));
         }
         div()
-            .id("document-scroll")
+            .relative()
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .overflow_scroll()
-            .track_scroll(&self.scroll)
-            .on_mouse_down(MouseButton::Left, cx.listener(Self::selection_down))
-            .on_mouse_down(MouseButton::Right, cx.listener(Self::selection_right_click))
-            .on_scroll_wheel(cx.listener(|r, _, _, cx| {
-                if r.navigation_target.take().is_some() {
-                    r.outline.clicked = None;
-                    cx.notify();
-                }
-                if r.definition.is_some()
-                    || r.selection.has_lookup_interaction()
-                    || r.page_interaction_task.is_some()
-                {
-                    r.cancel_page_interaction();
-                    cx.notify();
-                }
-            }))
-            .child(extent)
+            .flex()
+            .child(
+                div()
+                    .id("document-scroll")
+                    .size_full()
+                    .overflow_scroll()
+                    .track_scroll(&self.scroll)
+                    .on_mouse_down(MouseButton::Left, cx.listener(Self::selection_down))
+                    .on_mouse_down(MouseButton::Right, cx.listener(Self::selection_right_click))
+                    .on_scroll_wheel(cx.listener(|r, _, _, cx| {
+                        if r.navigation_target.take().is_some() {
+                            r.outline.clicked = None;
+                            cx.notify();
+                        }
+                        if r.definition.is_some()
+                            || r.selection.has_lookup_interaction()
+                            || r.page_interaction_task.is_some()
+                        {
+                            r.cancel_page_interaction();
+                            cx.notify();
+                        }
+                    }))
+                    .child(extent),
+            )
+            .when_some(self.document_scrollbar(c, cx), |d, bar| d.child(bar))
             .into_any_element()
     }
 
@@ -1279,6 +1308,22 @@ impl Render for Reader {
             .bg(c.canvas)
             .text_color(c.ink)
             .on_key_down(cx.listener(Self::key))
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Back),
+                cx.listener(|r, _, w, cx| {
+                    if r.handle_navigation_button(false, w, cx) {
+                        cx.stop_propagation();
+                    }
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Forward),
+                cx.listener(|r, _, w, cx| {
+                    if r.handle_navigation_button(true, w, cx) {
+                        cx.stop_propagation();
+                    }
+                }),
+            )
             .when(!self.focus_mode, |r| r.child(self.title_bar(c, window, cx)))
             .when(self.zen_mode, |r| {
                 r.child(self.zen_title_bar(c, window, cx))

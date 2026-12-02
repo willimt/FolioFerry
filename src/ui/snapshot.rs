@@ -120,19 +120,85 @@ impl Reader {
             .when_some(region, |overlay, region| {
                 let sheet = self.layout.sheets[region.page];
                 let [left, top, right, bottom] = region.bounds();
-                overlay.child(
+                let sheet_left = sheet.screen_left(self.viewport_width, pan) + pan;
+                let sel_x = left * sheet.width;
+                let sel_y = top * sheet.height;
+                let sel_w = (right - left) * sheet.width;
+                let sel_h = (bottom - top) * sheet.height;
+                let mask_color = black().opacity(0.22);
+                let corner = |cx_pos: f32, cy_pos: f32| {
                     div()
                         .absolute()
-                        .left(px(sheet.screen_left(self.viewport_width, pan)
-                            + pan
-                            + left * sheet.width))
-                        .top(px(sheet.top + top * sheet.height))
-                        .w(px((right - left) * sheet.width))
-                        .h(px((bottom - top) * sheet.height))
+                        .left(px(cx_pos - 3.))
+                        .top(px(cy_pos - 3.))
+                        .size(px(6.))
+                        .rounded_xs()
+                        .bg(c.accent)
                         .border_1()
-                        .border_color(c.accent)
-                        .bg(c.selection_background(0.17)),
-                )
+                        .border_color(white())
+                };
+                overlay
+                    .when(sel_y > 0., |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .left(px(sheet_left))
+                                .top(px(sheet.top))
+                                .w(px(sheet.width))
+                                .h(px(sel_y))
+                                .bg(mask_color),
+                        )
+                    })
+                    .when(sheet.height - (sel_y + sel_h) > 0., |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .left(px(sheet_left))
+                                .top(px(sheet.top + sel_y + sel_h))
+                                .w(px(sheet.width))
+                                .h(px((sheet.height - (sel_y + sel_h)).max(0.)))
+                                .bg(mask_color),
+                        )
+                    })
+                    .when(sel_x > 0., |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .left(px(sheet_left))
+                                .top(px(sheet.top + sel_y))
+                                .w(px(sel_x))
+                                .h(px(sel_h))
+                                .bg(mask_color),
+                        )
+                    })
+                    .when(sheet.width - (sel_x + sel_w) > 0., |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .left(px(sheet_left + sel_x + sel_w))
+                                .top(px(sheet.top + sel_y))
+                                .w(px((sheet.width - (sel_x + sel_w)).max(0.)))
+                                .h(px(sel_h))
+                                .bg(mask_color),
+                        )
+                    })
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(sheet_left + sel_x))
+                            .top(px(sheet.top + sel_y))
+                            .w(px(sel_w))
+                            .h(px(sel_h))
+                            .border_2()
+                            .border_color(c.accent),
+                    )
+                    .child(corner(sheet_left + sel_x, sheet.top + sel_y))
+                    .child(corner(sheet_left + sel_x + sel_w, sheet.top + sel_y))
+                    .child(corner(sheet_left + sel_x, sheet.top + sel_y + sel_h))
+                    .child(corner(
+                        sheet_left + sel_x + sel_w,
+                        sheet.top + sel_y + sel_h,
+                    ))
             })
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(
