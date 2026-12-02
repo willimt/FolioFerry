@@ -82,39 +82,60 @@ struct FormPage<'a> {
     api: &'a Api,
     raw: Raw,
     page: Raw,
-    _callbacks: Box<FormInfo>,
+}
+pub(in crate::pdf) struct FormEnv {
+    raw: Raw,
+    exit: unsafe extern "system" fn(Raw),
+    callbacks: Box<std::cell::UnsafeCell<FormInfo>>,
+}
+impl Drop for FormEnv {
+    fn drop(&mut self) {
+        unsafe {
+            (self.exit)(self.raw);
+        }
+    }
 }
 impl Drop for FormPage<'_> {
     fn drop(&mut self) {
         unsafe {
             (self.api.FORM_OnBeforeClosePage)(self.page, self.raw);
-            (self.api.FPDFDOC_ExitFormFillEnvironment)(self.raw);
         }
     }
 }
 impl<'a> FormPage<'a> {
     fn open(doc: &'a PdfDocument, page: Raw, index: i32) -> Option<Self> {
         let api = &doc.runtime.api;
-        let mut info = Box::new(FormInfo {
-            version: 1,
-            slots: [0; 16],
-            page,
-            index,
-        });
-        info.slots[8] = get_page as *const () as usize;
-        info.slots[9] = current as *const () as usize;
-        let raw = unsafe { (api.FPDFDOC_InitFormFillEnvironment)(doc.handle.raw, &mut *info) };
-        if raw.is_null() {
-            return None;
+        let mut slot = doc.form_env.borrow_mut();
+        if slot.is_none() {
+            let mut info = Box::new(std::cell::UnsafeCell::new(FormInfo {
+                version: 1,
+                slots: [0; 16],
+                page,
+                index,
+            }));
+            info.get_mut().slots[8] = get_page as *const () as usize;
+            info.get_mut().slots[9] = current as *const () as usize;
+            let raw = unsafe { (api.FPDFDOC_InitFormFillEnvironment)(doc.handle.raw, info.get()) };
+            if raw.is_null() {
+                return None;
+            }
+            *slot = Some(FormEnv {
+                raw,
+                exit: api.FPDFDOC_ExitFormFillEnvironment,
+                callbacks: info,
+            });
         }
+        let env = slot.as_ref().unwrap();
         unsafe {
-            (api.FORM_OnAfterLoadPage)(page, raw);
+            let info = &mut *env.callbacks.get();
+            info.page = page;
+            info.index = index;
+            (api.FORM_OnAfterLoadPage)(page, env.raw);
         }
         Some(Self {
             api,
-            raw,
+            raw: env.raw,
             page,
-            _callbacks: info,
         })
     }
 }
@@ -149,7 +170,7 @@ pub(in crate::pdf) fn draw(
 }
 fn read_string(f: impl Fn(*mut u16, u32) -> u32) -> String {
     let bytes = f(ptr::null_mut(), 0);
-    if !(2..=2 * 1024 * 1024).contains(&bytes) || bytes % 2 != 0 {
+    if !(2..=2 * 1024 * 1024).contains(&bytes) || !bytes.is_multiple_of(2) {
         return String::new();
     }
     let mut buf = vec![0u16; (bytes / 2) as usize];

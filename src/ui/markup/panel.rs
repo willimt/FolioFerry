@@ -151,7 +151,7 @@ impl Reader {
                 .min(w.viewport_size().width - px(16.)))
                 .child(tabs)
                 .on_mouse_down_out(cx.listener(|r, event: &MouseDownEvent, w, cx| {
-                    if r.focus_mode || !r.markup_anchor.get().contains(&event.position) {
+                    if r.focus_mode || !r.anchors.markup.get().contains(&event.position) {
                         r.markup.close_panel();
                         w.focus(&r.focus);
                         cx.notify();

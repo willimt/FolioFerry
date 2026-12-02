@@ -150,14 +150,18 @@ pub fn data_dir() -> Result<PathBuf, String> {
     Ok(DIRECTORY.get_or_init(|| dir).clone())
 }
 
-const USER_FILES: [&str; 6] = [
+const USER_FILES: &[&str] = &[
     "session.json",
     "preferences.json",
     "window-state.json",
-    "dictionary.tsv",
-    "dictionary.local",
     "bookmarks.json",
 ];
+const AUXILIARY_FILES: &[&str] = &[
+    "last-update-check",
+    "ecdict-en-zh-v1.tsv",
+    "session.invalid.json",
+];
+const CUSTOM_DICTIONARIES: [&str; 2] = ["dictionary.local", "dictionary.tsv"];
 pub(crate) const SIGNATURE_FILES: [&str; 3] = [
     "handwritten-signature.json",
     "handwritten-signature-2.json",
@@ -166,6 +170,10 @@ pub(crate) const SIGNATURE_FILES: [&str; 3] = [
 // These migration markers are persisted across releases and are shared with older clients.
 const FALLBACK_MARKER: &str = ".paperripple-fallback";
 const PROFILE_VERSION: &[u8] = b"2";
+const FALLBACK_PENDING: &str = ".paperripple-migration-pending";
+const BRAND_MARKER: &str = ".papersail-profile-migration";
+const FOLIO_MARKER: &str = ".folioferry-profile-migration";
+const BRAND_COMPLETE: &[u8] = b"1";
 
 #[cfg(windows)]
 fn shell_folder(
@@ -184,30 +192,132 @@ fn shell_folder(
 }
 
 #[cfg(windows)]
-fn portable_directory(exe_dir: &Path) -> Option<PathBuf> {
+fn portable_directory(exe_dir: &Path) -> Option<ProfileDirectory> {
     crate::update::launcher_at(exe_dir)?;
     let sid = current_user_sid()?;
-    Some(existing_profile(
-        exe_dir.join("FolioFerryData").join(&sid),
-        exe_dir.join("PaperRippleData").join(&sid),
-    ))
+    Some(ProfileDirectory {
+        current: exe_dir.join("PaperSailData").join(&sid),
+        previous: exe_dir.join("FolioFerryData").join(&sid),
+        original: exe_dir.join("PaperRippleData").join(&sid),
+    })
 }
 
-fn existing_profile(current: PathBuf, legacy: PathBuf) -> PathBuf {
-    // Reuse a previous profile in place, including downloaded dictionaries and pending drafts.
-    if !has_data(&current) && legacy.is_dir() {
-        legacy
-    } else {
-        current
+#[derive(PartialEq, Eq)]
+struct ProfileDirectory {
+    current: PathBuf,
+    previous: PathBuf,
+    original: PathBuf,
+}
+
+impl ProfileDirectory {
+    fn stored(&self) -> &Path {
+        if self.current.is_dir()
+            && (has_data(&self.current) || self.migration_complete().unwrap_or(false))
+        {
+            return &self.current;
+        }
+        let Ok(sources) = self.predecessors() else {
+            // Keep a partially migrated profile visible so the selected location can report the error.
+            return if has_profile(&self.previous) {
+                &self.previous
+            } else {
+                &self.current
+            };
+        };
+        Self::active_predecessor(&sources).unwrap_or(&self.current)
+    }
+
+    fn active_predecessor<'a>(sources: &[&'a Path]) -> Option<&'a Path> {
+        sources
+            .iter()
+            .copied()
+            .find(|path| has_data(path))
+            .or_else(|| sources.first().copied())
+    }
+
+    fn predecessors(&self) -> io::Result<Vec<&Path>> {
+        let mut sources = Vec::new();
+        if has_profile(&self.previous) {
+            sources.push(self.previous.as_path());
+        }
+        // Once FolioFerry imported PaperRipple, files deleted there must stay deleted.
+        match fs::read(self.previous.join(FOLIO_MARKER)) {
+            Ok(state) if state == BRAND_COMPLETE => return Ok(sources),
+            Ok(_) if !self.original.try_exists()? => {
+                return Err(io::Error::other(tr("数据迁移尚未完成，源目录暂时不可用。")));
+            }
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            _ => (),
+        }
+        if has_profile(&self.original) {
+            sources.push(self.original.as_path());
+        }
+        Ok(sources)
+    }
+
+    fn migration_complete(&self) -> io::Result<bool> {
+        match fs::read(self.current.join(BRAND_MARKER)) {
+            Ok(state) => Ok(state == BRAND_COMPLETE),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn migrate_name(&self) -> io::Result<()> {
+        let marker = self.current.join(BRAND_MARKER);
+        if self.migration_complete()? {
+            return Ok(());
+        }
+        let sources = self.predecessors()?;
+        if !marker.is_file() && sources.is_empty() {
+            return Ok(());
+        }
+        let _guard = lock_data_file(&self.current.join("migration.lock"))?;
+        if self.migration_complete()? {
+            return Ok(());
+        }
+        if sources.is_empty() {
+            return Err(io::Error::other(tr("数据迁移尚未完成，源目录暂时不可用。")));
+        }
+        // Fallback state belongs to the active profile. Other predecessors may
+        // contribute missing user files, but not their unfinished migrations.
+        if !has_data(&self.current)
+            && let Some(source) = Self::active_predecessor(&sources)
+        {
+            for name in [FALLBACK_MARKER, FALLBACK_PENDING] {
+                copy_if_absent(&source.join(name), &self.current.join(name))?;
+            }
+        }
+        write_atomic(&marker, b"pending")?;
+        for source in sources {
+            migrate_user_data(source, &self.current, false)?;
+        }
+        write_atomic(&marker, BRAND_COMPLETE)
+    }
+
+    fn copy_to_fallback(&self, target: &Path, backfill: bool) -> io::Result<()> {
+        migrate_user_data(&self.current, target, backfill)?;
+        if !self.migration_complete()? {
+            for source in self.predecessors()? {
+                migrate_user_data(source, target, backfill)?;
+            }
+        }
+        Ok(())
     }
 }
 
-fn profile_directory(root: PathBuf) -> PathBuf {
-    existing_profile(root.join("FolioFerry"), root.join("PaperRipple"))
+fn profile_directory(root: PathBuf) -> ProfileDirectory {
+    ProfileDirectory {
+        current: root.join("PaperSail"),
+        previous: root.join("FolioFerry"),
+        original: root.join("PaperRipple"),
+    }
 }
 
 pub(crate) fn data_dir_override() -> Option<std::ffi::OsString> {
-    env::var_os("FOLIOFERRY_DATA_DIR").or_else(|| env::var_os("PAPERRIPPLE_DATA_DIR"))
+    env::var_os("PAPERSAIL_DATA_DIR")
+        .or_else(|| env::var_os("FOLIOFERRY_DATA_DIR"))
+        .or_else(|| env::var_os("PAPERRIPPLE_DATA_DIR"))
 }
 
 #[cfg(windows)]
@@ -264,7 +374,7 @@ fn resolve_data_dir() -> Result<PathBuf, String> {
         return path
             .is_absolute()
             .then_some(path)
-            .ok_or_else(|| tr("FOLIOFERRY_DATA_DIR 必须为绝对路径。").to_string());
+            .ok_or_else(|| tr("PAPERSAIL_DATA_DIR 必须为绝对路径。").to_string());
     }
     let mut directories = Vec::new();
     #[cfg(windows)]
@@ -285,7 +395,7 @@ fn resolve_data_dir() -> Result<PathBuf, String> {
                 .map(PathBuf::from)
                 .filter(|path| profile.as_ref().is_some_and(|p| path.starts_with(p)))
                 .map(profile_directory)
-                .filter(|dir| has_data(dir))
+                .filter(|dir| has_profile(dir.stored()))
             {
                 directories.push(legacy);
             }
@@ -321,8 +431,9 @@ fn resolve_data_dir() -> Result<PathBuf, String> {
         .ok()
         .and_then(|exe| portable_directory(crate::update::install_root(exe.parent()?)));
     #[cfg(not(windows))]
-    let portable: Option<PathBuf> = None;
-    select_data_dir(&directories, portable.as_deref(), can_write)
+    let portable: Option<ProfileDirectory> = None;
+    directories.extend(portable);
+    select_data_dir(&directories, can_write)
         .map_err(|e| {
             crate::tr_format!(
                 "无法迁移阅读器数据：{e}",
@@ -335,15 +446,38 @@ fn resolve_data_dir() -> Result<PathBuf, String> {
 fn has_data(dir: &Path) -> bool {
     USER_FILES
         .iter()
+        .chain(&CUSTOM_DICTIONARIES)
         .chain(&SIGNATURE_FILES)
         .any(|name| dir.join(name).is_file())
         || dir.join("drafts").is_dir()
 }
 
+fn has_profile(dir: &Path) -> bool {
+    // Most candidate locations never existed. A directory probe avoids a
+    // separate filesystem lookup for every possible data file at each one.
+    dir.is_dir()
+        && (has_data(dir)
+            || dir.join(BRAND_MARKER).is_file()
+            || dir.join(FOLIO_MARKER).is_file()
+            || AUXILIARY_FILES.iter().any(|file| dir.join(file).is_file()))
+}
+
 fn migrate_user_data(source: &Path, target: &Path, backfill: bool) -> io::Result<()> {
     if !backfill {
-        for name in USER_FILES {
+        for name in USER_FILES.iter().chain(AUXILIARY_FILES) {
             copy_if_absent(&source.join(name), &target.join(name))?;
+        }
+        // The reader prefers dictionary.local over dictionary.tsv. A dictionary
+        // already in the destination must win regardless of its storage format.
+        if !target.join("dictionary.local").try_exists()?
+            && !target.join("dictionary.tsv").try_exists()?
+        {
+            for name in CUSTOM_DICTIONARIES {
+                if source.join(name).try_exists()? {
+                    copy_if_absent(&source.join(name), &target.join(name))?;
+                    break;
+                }
+            }
         }
     }
     for name in SIGNATURE_FILES {
@@ -367,53 +501,52 @@ fn migrate_user_data(source: &Path, target: &Path, backfill: bool) -> io::Result
 }
 
 fn select_data_dir(
-    profiles: &[PathBuf],
-    portable: Option<&Path>,
+    candidates: &[ProfileDirectory],
     writable: impl Fn(&Path) -> bool,
 ) -> io::Result<Option<PathBuf>> {
-    let candidates: Vec<&Path> = profiles
-        .iter()
-        .map(PathBuf::as_path)
-        .chain(portable)
-        .collect();
     // Once a fallback has actual records, keep it even if an older copy becomes writable again.
     // Keep readable state available when every candidate is read-only.
     let mut with_data: Vec<_> = candidates
         .iter()
-        .copied()
-        .filter(|dir| has_data(dir))
+        .filter(|dir| has_profile(dir.stored()))
         .collect();
-    with_data.sort_by_key(|p| {
-        std::cmp::Reverse(
-            fs::metadata(p.join(FALLBACK_MARKER))
+    with_data.sort_by_cached_key(|p| {
+        let source = p.stored();
+        std::cmp::Reverse((
+            has_data(source),
+            fs::metadata(source.join(FALLBACK_MARKER))
                 .and_then(|m| m.modified())
                 .ok(),
-        )
+        ))
     });
-    let chosen = with_data.iter().copied().find(|p| writable(p)).or_else(|| {
-        candidates
-            .iter()
-            .copied()
-            .find(|p| !with_data.contains(p) && writable(p))
-    });
+    let chosen = with_data
+        .iter()
+        .copied()
+        .find(|p| writable(&p.current))
+        .or_else(|| {
+            candidates
+                .iter()
+                .find(|p| !with_data.contains(p) && writable(&p.current))
+        });
     let Some(target) = chosen else {
         return Ok(with_data
             .first()
+            .copied()
             .or(candidates.first())
-            .map(|p| p.to_path_buf()));
+            .map(|p| p.stored().to_path_buf()));
     };
+    target.migrate_name()?;
+    let donor = with_data.iter().copied().find(|p| *p != target);
+    let primary = candidates.first() == Some(target);
+    let target = target.current.as_path();
     let selected = Some(target.to_owned());
     let marker = target.join(FALLBACK_MARKER);
-    let pending = target.join(".paperripple-migration-pending");
+    let pending = target.join(FALLBACK_PENDING);
     let legacy = marker.is_file() && fs::read(&marker)? != PROFILE_VERSION;
     if has_data(target) && !legacy && !pending.is_file() {
         return Ok(selected);
     }
-    let donor = with_data.iter().copied().find(|p| *p != target);
-    if donor.is_none()
-        && !pending.is_file()
-        && (legacy || candidates.first().copied() == Some(target))
-    {
+    if donor.is_none() && !pending.is_file() && (legacy || primary) {
         // An older fallback can still be used while the original profile is unavailable.
         return Ok(selected);
     }
@@ -421,7 +554,7 @@ fn select_data_dir(
     if !marker.is_file() || fs::read(&marker)? != PROFILE_VERSION {
         if let Some(source) = donor {
             fs::File::create(&pending)?;
-            migrate_user_data(source, target, legacy)?;
+            source.copy_to_fallback(target, legacy)?;
         } else if pending.is_file() {
             return Err(io::Error::other(tr("数据迁移尚未完成，源目录暂时不可用。")));
         }
@@ -625,6 +758,14 @@ mod tests {
                 "https://raw.githubusercontent.com/willimt/PaperRipple/updates/folioferry.json",
                 default_feed,
             ),
+            (
+                "https://raw.githubusercontent.com/willimt/FolioFerry/updates/folioferry.json",
+                default_feed,
+            ),
+            (
+                "https://raw.githubusercontent.com/willimt/FolioFerry/updates/manifest.json",
+                default_feed,
+            ),
             (custom_feed, custom_feed),
         ] {
             let prefs = serde_json::json!({ "update_feed": configured });
@@ -638,7 +779,7 @@ mod tests {
 
     #[test]
     fn windows_editing_different_preferences_keep_both_changes() {
-        let directory = env::temp_dir().join(format!("folioferry-settings-{}", std::process::id()));
+        let directory = env::temp_dir().join(format!("papersail-settings-{}", std::process::id()));
         Preferences::update_at(&directory, |p| *p = Preferences::default()).unwrap();
         let start = std::sync::Barrier::new(2);
         std::thread::scope(|threads| {
@@ -674,19 +815,22 @@ mod tests {
 
     #[test]
     fn read_only_records_follow_the_writable_fallback_without_overwriting_new_progress() {
-        let root = env::temp_dir().join(format!("folioferry-location-{}", std::process::id()));
-        let profile = root.join("profile");
-        let portable = root.join("portable");
+        let root = env::temp_dir().join(format!("papersail-location-{}", std::process::id()));
+        let profiles = [
+            profile_directory(root.join("profile")),
+            profile_directory(root.join("portable")),
+        ];
+        let profile = profiles[0].current.clone();
+        let portable = profiles[1].current.clone();
         fs::create_dir_all(&profile).unwrap();
         fs::create_dir_all(&portable).unwrap();
-        let profiles = [profile.clone()];
         fs::write(profile.join("session.json"), b"original").unwrap();
         fs::write(profile.join("dictionary.tsv"), b"private word").unwrap();
         assert_eq!(
-            select_data_dir(&profiles, Some(&portable), |_| false).unwrap(),
+            select_data_dir(&profiles, |_| false).unwrap(),
             Some(profile.clone())
         );
-        let picked = select_data_dir(&profiles, Some(&portable), |p| p == portable).unwrap();
+        let picked = select_data_dir(&profiles, |p| p == portable).unwrap();
         assert_eq!(picked.as_deref(), Some(portable.as_path()));
         assert_eq!(
             fs::read(portable.join("session.json")).unwrap(),
@@ -698,7 +842,7 @@ mod tests {
         );
         fs::write(portable.join("session.json"), b"new progress").unwrap();
         assert_eq!(
-            select_data_dir(&profiles, Some(&portable), |_| true).unwrap(),
+            select_data_dir(&profiles, |_| true).unwrap(),
             Some(portable.clone())
         );
         copy_if_absent(
@@ -716,19 +860,20 @@ mod tests {
 
     #[test]
     fn low_integrity_uses_the_accounts_low_folder_before_the_portable_drive() {
-        let root = env::temp_dir().join(format!("folioferry-locallow-{}", std::process::id()));
-        let profile = root.join("Local");
-        let low = root.join("LocalLow");
-        let portable = root.join("Portable");
-        let profiles = [profile.clone(), low.clone()];
+        let root = env::temp_dir().join(format!("papersail-locallow-{}", std::process::id()));
+        let profiles =
+            ["Local", "LocalLow", "Portable"].map(|base| profile_directory(root.join(base)));
+        let profile = profiles[0].current.clone();
+        let low = profiles[1].current.clone();
+        let portable = profiles[2].current.clone();
         fs::create_dir_all(&profile).unwrap();
         fs::write(profile.join("session.json"), b"saved position").unwrap();
         assert_eq!(
-            select_data_dir(&profiles, Some(&portable), |_| true).unwrap(),
+            select_data_dir(&profiles, |_| true).unwrap(),
             Some(profile.clone())
         );
         assert_eq!(
-            select_data_dir(&profiles, Some(&portable), |p| p != profile && can_write(p)).unwrap(),
+            select_data_dir(&profiles, |p| p != profile && can_write(p)).unwrap(),
             Some(low.clone())
         );
         assert_eq!(
@@ -736,10 +881,7 @@ mod tests {
             b"saved position"
         );
         assert!(!portable.exists());
-        assert_eq!(
-            select_data_dir(&profiles, Some(&portable), |_| true).unwrap(),
-            Some(low)
-        );
+        assert_eq!(select_data_dir(&profiles, |_| true).unwrap(), Some(low));
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -747,8 +889,9 @@ mod tests {
     fn fallback_copies_drafts_and_signatures_once_and_retries_incomplete_migrations() {
         for legacy in [false, true] {
             let root = tempfile::tempdir().unwrap();
-            let old = root.path().join("old");
-            let new = root.path().join("new");
+            let profiles = ["old", "new"].map(|base| profile_directory(root.path().join(base)));
+            let old = profiles[0].current.clone();
+            let new = profiles[1].current.clone();
             fs::create_dir_all(old.join("drafts")).unwrap();
             fs::write(old.join("drafts/notes"), b"draft").unwrap();
             fs::write(old.join(SIGNATURE_FILES[2]), b"signature").unwrap();
@@ -758,7 +901,7 @@ mod tests {
                 fs::write(new.join(FALLBACK_MARKER), b"").unwrap();
                 fs::write(new.join("session.json"), b"edited").unwrap();
             }
-            let choose = || select_data_dir(std::slice::from_ref(&old), Some(&new), |p| p == new);
+            let choose = || select_data_dir(&profiles, |p| p == new);
             fs::write(new.join("drafts"), b"conflicting file").unwrap();
             assert!(choose().is_err());
             assert_ne!(
@@ -817,17 +960,162 @@ mod tests {
     }
 
     #[test]
-    fn clean_installs_use_the_new_profile_and_existing_installs_keep_their_files() {
+    fn imports_both_previous_profiles_and_respects_the_folioferry_migration_marker() {
+        for folio_complete in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let profile = profile_directory(dir.path().to_owned());
+            fs::create_dir_all(&profile.previous).unwrap();
+            fs::create_dir_all(&profile.original).unwrap();
+            fs::write(profile.previous.join("session.json"), b"current tabs").unwrap();
+            fs::write(profile.original.join("session.json"), b"older tabs").unwrap();
+            fs::write(profile.original.join("dictionary.tsv"), b"old dictionary").unwrap();
+            if folio_complete {
+                fs::write(profile.previous.join(FOLIO_MARKER), BRAND_COMPLETE).unwrap();
+            }
+            profile.migrate_name().unwrap();
+            assert_eq!(
+                fs::read(profile.current.join("session.json")).unwrap(),
+                b"current tabs"
+            );
+            assert_eq!(
+                profile.current.join("dictionary.tsv").is_file(),
+                !folio_complete
+            );
+            assert!(profile.original.join("dictionary.tsv").is_file());
+        }
+    }
+
+    #[test]
+    fn stale_original_fallback_state_does_not_block_the_active_folio_profile() {
+        let root = tempfile::tempdir().unwrap();
+        let location = profile_directory(root.path().to_owned());
+        fs::create_dir_all(&location.original).unwrap();
+        fs::create_dir_all(&location.previous).unwrap();
+        fs::write(location.original.join("bookmarks.json"), b"bookmark").unwrap();
+        fs::write(location.original.join(FALLBACK_PENDING), []).unwrap();
+        fs::write(location.previous.join("session.json"), b"newer progress").unwrap();
+
+        let chosen = select_data_dir(std::slice::from_ref(&location), can_write).unwrap();
+        assert_eq!(chosen.as_ref(), Some(&location.current));
+        assert_eq!(
+            fs::read(location.current.join("session.json")).unwrap(),
+            b"newer progress"
+        );
+        assert_eq!(
+            fs::read(location.current.join("bookmarks.json")).unwrap(),
+            b"bookmark"
+        );
+        assert!(!location.current.join(FALLBACK_PENDING).exists());
+    }
+
+    #[test]
+    fn branded_profile_inherits_missing_files_once_and_keeps_the_active_location() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-        let new = root.join("FolioFerry");
-        let old = root.join("PaperRipple");
-        assert_eq!(profile_directory(root.to_path_buf()), new);
-        fs::create_dir_all(&old).unwrap();
-        fs::write(old.join("session.json"), b"old tabs").unwrap();
-        assert_eq!(profile_directory(root.to_path_buf()), old);
-        fs::create_dir_all(&new).unwrap();
-        fs::write(new.join("session.json"), b"current tabs").unwrap();
-        assert_eq!(profile_directory(root.to_path_buf()), new);
+        let locations = ["Local", "LocalLow"].map(|base| profile_directory(dir.path().join(base)));
+        let choose = || select_data_dir(&locations, can_write);
+        assert_eq!(choose().unwrap().as_ref(), Some(&locations[0].current));
+        fs::write(locations[0].current.join("last-update-check"), b"123").unwrap();
+        let ProfileDirectory {
+            current, previous, ..
+        } = &locations[1];
+        fs::create_dir_all(previous.join("drafts")).unwrap();
+        for name in [
+            "session.json",
+            "drafts/note",
+            SIGNATURE_FILES[2],
+            "bookmarks.json",
+            "dictionary.local",
+            "ecdict-en-zh-v1.tsv",
+            "last-update-check",
+            "session.invalid.json",
+        ] {
+            fs::write(previous.join(name), b"old").unwrap();
+        }
+        fs::create_dir_all(current).unwrap();
+        fs::write(current.join("session.json"), b"new tabs").unwrap();
+        fs::write(current.join("dictionary.tsv"), b"new dictionary").unwrap();
+        assert_eq!(choose().unwrap().as_ref(), Some(current));
+        assert_eq!(fs::read(current.join("session.json")).unwrap(), b"new tabs");
+        assert!(!current.join("dictionary.local").exists());
+        assert_eq!(
+            fs::read(current.join("dictionary.tsv")).unwrap(),
+            b"new dictionary"
+        );
+        for name in [
+            "bookmarks.json",
+            "drafts/note",
+            SIGNATURE_FILES[2],
+            "ecdict-en-zh-v1.tsv",
+            "last-update-check",
+            "session.invalid.json",
+        ] {
+            assert_eq!(fs::read(current.join(name)).unwrap(), b"old", "{name}");
+        }
+        fs::remove_file(current.join("drafts/note")).unwrap();
+        fs::remove_file(current.join("dictionary.tsv")).unwrap();
+        assert_eq!(choose().unwrap().as_ref(), Some(current));
+        assert!(!current.join("drafts/note").exists());
+        assert!(!current.join("dictionary.local").exists());
+        assert_eq!(fs::read(previous.join("drafts/note")).unwrap(), b"old");
+    }
+
+    #[test]
+    fn a_read_only_renamed_profile_supplies_both_directories_to_a_writable_fallback() {
+        let root = tempfile::tempdir().unwrap();
+        let locations = ["Local", "LocalLow"].map(|base| profile_directory(root.path().join(base)));
+        let ProfileDirectory {
+            current, previous, ..
+        } = &locations[0];
+        fs::create_dir_all(current).unwrap();
+        fs::write(current.join("session.json"), b"current").unwrap();
+        fs::create_dir_all(previous).unwrap();
+        fs::write(previous.join("session.json"), b"legacy").unwrap();
+        fs::write(previous.join("bookmarks.json"), b"bookmark").unwrap();
+        let fallback = &locations[1].current;
+        let choose = || select_data_dir(&locations, |dir| dir == fallback && can_write(dir));
+        assert_eq!(choose().unwrap().as_ref(), Some(fallback));
+        assert_eq!(fs::read(fallback.join("session.json")).unwrap(), b"current");
+        assert_eq!(
+            fs::read(fallback.join("bookmarks.json")).unwrap(),
+            b"bookmark"
+        );
+        assert!(!current.join(BRAND_MARKER).exists());
+    }
+
+    #[test]
+    fn brand_migration_keeps_fallback_precedence_and_retries_interrupted_copy() {
+        let root = tempfile::tempdir().unwrap();
+        let locations = ["Local", "LocalLow"].map(|base| profile_directory(root.path().join(base)));
+        let ProfileDirectory {
+            current, previous, ..
+        } = &locations[1];
+        fs::create_dir_all(&locations[0].current).unwrap();
+        fs::write(locations[0].current.join("session.json"), b"stale").unwrap();
+        fs::create_dir_all(previous.join("drafts")).unwrap();
+        fs::write(previous.join("session.json"), b"latest").unwrap();
+        fs::write(previous.join(FALLBACK_MARKER), PROFILE_VERSION).unwrap();
+        fs::write(previous.join("drafts/notes"), b"draft").unwrap();
+        fs::write(previous.join("dictionary.tsv"), b"obsolete dictionary").unwrap();
+        fs::write(previous.join("dictionary.local"), b"active dictionary").unwrap();
+        fs::create_dir_all(current).unwrap();
+        fs::write(current.join("drafts"), b"conflict").unwrap();
+        // A process can exit just after starting the copy, before even the first
+        // record is published. The LocalLow donor must still outrank stale Local.
+        fs::write(current.join(BRAND_MARKER), b"pending").unwrap();
+        let choose = || select_data_dir(&locations, can_write);
+        assert!(choose().is_err());
+        assert_ne!(
+            fs::read(current.join(BRAND_MARKER)).unwrap(),
+            BRAND_COMPLETE
+        );
+        fs::remove_file(current.join("drafts")).unwrap();
+        assert_eq!(choose().unwrap().as_ref(), Some(current));
+        assert_eq!(fs::read(current.join("session.json")).unwrap(), b"latest");
+        assert_eq!(fs::read(current.join("drafts/notes")).unwrap(), b"draft");
+        assert_eq!(
+            fs::read(current.join("dictionary.local")).unwrap(),
+            b"active dictionary"
+        );
+        assert_eq!(choose().unwrap().as_ref(), Some(current));
     }
 }

@@ -93,12 +93,12 @@ impl Reader {
                         if let Some(position) = r.link_position(location) {
                             let destination = LinkOrigin { position, chapter };
                             if origin != destination {
-                                r.link_forward.clear();
-                                if r.link_history.back() != Some(&origin) {
-                                    if r.link_history.len() == 64 {
-                                        r.link_history.pop_front();
+                                r.links.forward.clear();
+                                if r.links.back.back() != Some(&origin) {
+                                    if r.links.back.len() == 64 {
+                                        r.links.back.pop_front();
                                     }
-                                    r.link_history.push_back(origin);
+                                    r.links.back.push_back(origin);
                                 }
                             }
                             r.set_link_position(destination);
@@ -169,15 +169,15 @@ impl Reader {
             return;
         };
         let target = if forward {
-            self.link_forward.pop()
+            self.links.forward.pop()
         } else {
-            self.link_history.pop_back()
+            self.links.back.pop_back()
         };
         let Some(target) = target else { return };
         if forward {
-            self.link_history.push_back(current);
+            self.links.back.push_back(current);
         } else {
-            self.link_forward.push(current);
+            self.links.forward.push(current);
         }
         self.cancel_page_interaction();
         window.focus(&self.focus);

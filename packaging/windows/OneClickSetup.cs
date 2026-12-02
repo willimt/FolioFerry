@@ -48,7 +48,7 @@ internal static class OneClickSetup
             foreach (string root in roots)
             {
                 if (String.IsNullOrEmpty(root)) continue;
-                string work = Path.Combine(root, "FolioFerry-setup-" + Guid.NewGuid().ToString("N"));
+                string work = Path.Combine(root, "PaperSail-setup-" + Guid.NewGuid().ToString("N"));
                 string engine = Path.Combine(work, "installer.exe");
                 bool created = false;
                 bool started = false;
@@ -56,7 +56,7 @@ internal static class OneClickSetup
                 {
                     CreatePrivateDirectory(work);
                     created = true;
-                    using (var source = assembly.GetManifestResourceStream("FolioFerry.Setup"))
+                    using (var source = assembly.GetManifestResourceStream("PaperSail.Setup"))
                     using (var dest = new FileStream(engine, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                         source.CopyTo(dest);
                     var start = new ProcessStartInfo(engine, String.Join(" ", options)) {
@@ -64,10 +64,10 @@ internal static class OneClickSetup
                     };
                     start.EnvironmentVariables["TMP"] = work;
                     start.EnvironmentVariables["TEMP"] = work;
-                    start.EnvironmentVariables["FOLIOFERRY_SETUP_WORK"] = work;
-                    start.EnvironmentVariables["FOLIOFERRY_SETUP_SOURCE_DIR"] = Path.GetDirectoryName(assembly.Location);
-                    start.EnvironmentVariables["FOLIOFERRY_PARENT_TMP"] = Environment.GetEnvironmentVariable("TMP") ?? "";
-                    start.EnvironmentVariables["FOLIOFERRY_PARENT_TEMP"] = Environment.GetEnvironmentVariable("TEMP") ?? "";
+                    start.EnvironmentVariables["PAPERSAIL_SETUP_WORK"] = work;
+                    start.EnvironmentVariables["PAPERSAIL_SETUP_SOURCE_DIR"] = Path.GetDirectoryName(assembly.Location);
+                    start.EnvironmentVariables["PAPERSAIL_PARENT_TMP"] = Environment.GetEnvironmentVariable("TMP") ?? "";
+                    start.EnvironmentVariables["PAPERSAIL_PARENT_TEMP"] = Environment.GetEnvironmentVariable("TEMP") ?? "";
                     using (var child = Process.Start(start))
                     {
                         started = true;
@@ -104,7 +104,7 @@ internal static class OneClickSetup
         }
         catch (Exception e)
         {
-            if (!unattended) MessageBox.Show(e.Message, Text("页渡安装", "FolioFerry Setup"),
+            if (!unattended) MessageBox.Show(e.Message, Text("PaperSail 安装", "PaperSail Setup"),
                 MessageBoxButtons.OK, MessageBoxIcon.Error);
             return 1;
         }

@@ -1,44 +1,53 @@
-# 页渡仓库维护指南
+# PaperSail 仓库维护指南
 
-安装说明、阅读技巧和常用快捷键见[中文首页](../README.md)与[英文首页](../README.en.md)。各模块的开发顺序、界面约定、验收样本和性能目标记录在[开发计划](开发计划.md)。
+安装说明、阅读技巧和常用快捷键见[中文首页](../README.md)与[英文首页](../README.en.md)。各模块的设计约定、验收样本和演进计划记录在[开发计划](开发计划.md)。
 
 ## 按功能查找源码
 
 | 要维护的功能 | 源码入口 |
 | --- | --- |
-| 启动、打开文件与恢复工作区 | [应用入口](../src/main.rs)创建窗口，[标签管理](../src/ui/tabs.rs)处理文档切换，[会话](../src/session.rs)保存阅读进度和打开记录。 |
-| 页面绘制与阅读布局 | [PDF 工作线程](../src/reader.rs)接收渲染请求并调用 [PDFium 后端](../src/pdf.rs)。从[视口计算](../src/viewport.rs)查看页组与可见区域，从[分块绘制](../src/ui/tiles.rs)查看高倍率下的页面细节。 |
-| 对照阅读与查找 | [参考页](../src/ui/reference.rs)维护独立的缩放和滚动位置。[查找界面](../src/ui/search.rs)组织查询与命中结果，[PDF 搜索](../src/pdf/search.rs)处理文本匹配。 |
-| 文字标记、文本框与区域截图 | [文字标记](../src/ui/highlights.rs)和[文本框编辑](../src/ui/markup/text_box.rs)处理页内交互。[截图工具](../src/ui/snapshot.rs)收集选区，[PDF 区域渲染](../src/pdf/snapshot.rs)生成输出图像。 |
-| 页序、表单和打印 | [文档工具面板](../src/ui/doc_tools/panel.rs)提供页面整理与打印入口。[PDF 文档工具](../src/pdf/doc_tools.rs)及其[子模块](../src/pdf/doc_tools/)处理页面、表单数据与打印输出。 |
-| 设置、语言和快捷键 | [设置窗口](../src/settings_ui.rs)与[偏好存储](../src/preferences.rs)管理选项。修改按键时，可从[阅读器](../src/ui.rs)或相应工具的事件处理核对实际行为，并同步[中英文快捷键目录](../src/settings_ui/shortcuts/catalog.rs)。 |
-| 离线词典 | [词典加载与查词](../src/dictionary.rs)处理内置和自定义词表。[词库资源](../assets/dictionary/)附有来源说明，SumatraDict 格式由[词典索引](../src/dictionary/sumatra.rs)解析。 |
+| 启动、窗口与持久化 | [应用入口](../src/main.rs)创建窗口，[标签管理](../src/ui/tabs.rs)处理文档切换，[会话](../src/session.rs)与[后台持久化队列](../src/persistence.rs)异步合并写入阅读进度、标签会话与窗口状态。 |
+| 界面主架构与分模块 | [阅读器 UI](../src/ui.rs)统筹文档视图状态；[渲染缓存](../src/ui/render_cache.rs)、[键盘分发](../src/ui/keyboard.rs)、[底部页码条](../src/ui/footer.rs)与 [UI 子模块](../src/ui/)拆分职责。 |
+| 页面绘制与优先级调度 | [PDF 工作线程](../src/reader.rs)使用 3 级优先级队列调度渲染与文档任务并调用 [PDFium 后端](../src/pdf.rs)。见[视口计算](../src/viewport.rs)与[分块绘制](../src/ui/tiles.rs)。 |
+| 对照阅读与查找 | [参考页](../src/ui/reference.rs)维护独立缩放与滚动。[查找界面](../src/ui/search.rs)组织命中结果，[PDF 搜索](../src/pdf/search.rs)处理文本匹配。 |
+| 文字标记、文本框与草稿清理 | [文字标记](../src/ui/highlights.rs)、[DPAPI 草稿与清理](../src/ui/highlights/draft.rs)与[文本框编辑](../src/ui/markup/text_box.rs)处理页内交互；[截图工具](../src/ui/snapshot.rs)与[区域渲染](../src/pdf/snapshot.rs)导出图像。 |
+| 页序、表单与非阻塞打印 | [文档工具面板](../src/ui/doc_tools/panel.rs)提供页面整理与打印入口；[PDF 文档工具](../src/pdf/doc_tools.rs)及其[打印子模块](../src/pdf/doc_tools/print.rs)在独立系统线程打开打印对话框后提交作业。 |
+| 设置窗口与语言包 | [设置窗口](../src/settings_ui.rs)按分类拆分为 `appearance`/`reading`/`annotations`/`lookup`/`privacy`/`updates`/`shortcuts` 等[子模块](../src/settings_ui/)，配合[偏好存储](../src/preferences.rs)与[多语言字典](../src/i18n.rs)。 |
+| 离线词典 | [词典加载与查词](../src/dictionary.rs)从外置 `dictionaries/sumatra-text-v1.pack.gz`（或 `PAPERSAIL_DICTIONARY_PACK`）加载数据，由[词典索引](../src/dictionary/sumatra.rs)以紧凑有序索引执行二分查找。[词库说明](../assets/dictionary/)附有来源与许可文件。 |
+| 增量更新与签名校验 | [更新客户端](../src/update.rs)与[签名模块](../src/update/signature.rs)实现并发分块下载、`.verified` 快速校验、旧版本清理以及基于 Windows CNG 的可选 ECDSA P-256 清单验签。 |
 
-当前阅读器从 [SumatraDict 快照](../assets/dictionary/SumatraDict-NOTICE.txt)加载内置词典。仓库还保留了 [ECDICT 数据的出处和校验信息](../assets/dictionary/ECDICT-NOTICE.txt)及其[生成脚本](../scripts/prepare-ecdict.py)。旧版客户端按固定 URL 获取 `assets/dictionary/ecdict-en-zh-v1.tsv.gz`，整理资源时应保留该路径。
+当前阅读器使用外置的 [SumatraDict 词库](../assets/dictionary/SumatraDict-NOTICE.txt)（`dictionaries/sumatra-text-v1.pack.gz`）。仓库保留 [ECDICT 出处与许可](../assets/dictionary/ECDICT-NOTICE.txt)及[预处理脚本](../scripts/prepare-ecdict.py)，供维护词表工具链参考（原静态编译与废弃短语包代码已移除）。
 
-## 本地验证
+## 本地验证与 CI
 
-在 Windows x64 上安装 Rust stable 的 MSVC 工具链、Visual Studio 的「使用 C++ 的桌面开发」工作负载和 Windows SDK。从仓库根目录运行以下 PowerShell 命令。
+在 Windows x64 上安装 Rust stable（MSVC 工具链）、Visual Studio「使用 C++ 的桌面开发」工作负载和 Windows SDK。从仓库根目录运行：
 
 ```powershell
 .\scripts\get-pdfium.ps1
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 cargo run --locked
 ```
 
-第一条命令会校验固定版本的 PDFium 归档，并将 DLL 和许可文件放到 `vendor/pdfium/`。调试和测试构建可直接从这里加载 PDFium。PDF 相关回归用例使用[测试样本](../src/pdf/fixtures/)和测试代码生成的小文档。若要单独验证从真实 Sumatra PDF Plus 目录导入中英文词典，将 `FOLIOFERRY_TEST_SUMATRA_DIR` 设为该 `dict` 目录的绝对路径，再运行以下测试。
+仓库已配置 [GitHub Actions CI 工作流](../.github/workflows/ci.yml)，在每次推送 `main` 与 Pull Request 时于 `windows-latest` 自动执行格式检查、`clippy -- -D warnings` 与全量测试。
+
+- **PDF 测试样本**：位于 [测试样本目录](../src/pdf/fixtures/)。
+- **真实词典回归测试**（可选）：将 `PAPERSAIL_TEST_SUMATRA_DIR` 设为 Sumatra PDF Plus 的 `dict` 目录绝对路径后运行：
 
 ```powershell
 cargo test --locked real_sumatra_english_and_chinese_dictionaries -- --ignored
 ```
 
-## Windows 打包与更新
+## Windows 打包与更新源
 
-| 产物 | 构建入口与输入 |
+日常构建运行 [build-release.ps1](../scripts/build-release.ps1)。安装版与便携版共用 `%LOCALAPPDATA%\PaperSail\Releases\Current`。
+
+| 产物 | 构建入口与说明 |
 | --- | --- |
-| 便携版 | [打包脚本](../scripts/build-portable.ps1)运行 Release 构建，将程序、运行库和许可文件整理到 `dist/FolioFerry/`，并生成 `dist/FolioFerry-windows-x64.zip`。已有 Cargo 依赖缓存和 PDFium 时可传 `-Offline`。 |
-| 安装版 | 先生成便携版，再运行[安装包脚本](../scripts/build-installer.ps1)。它读取便携目录中的程序版本，使用 Inno Setup 6.5 或更高版本和 [Windows 安装资源](../packaging/windows/)生成安装包，最终路径以脚本输出为准。 |
-| 增量更新 | [更新清单脚本](../scripts/build-update-feed.ps1)从便携目录生成清单与分块。发布稳定版本时，[GitHub 工作流](../.github/workflows/update-feed.yml)读取该 Release 的便携 ZIP，核对程序版本后将清单与分块发布到 `updates` 分支。 |
-| MSIX | [MSIX 脚本](../scripts/package-msix.ps1)从便携目录生成 MSIX 和 App Installer 文件，使用 Windows SDK 的 MakeAppx。版本、发布者和更新地址由参数指定。 |
+| 便携版 | [打包脚本](../scripts/build-portable.ps1)运行 Release 构建，将 `PaperSail.exe`、`pdfium.dll`、`dictionaries\sumatra-text-v1.pack.gz` 与 `licenses\` 整理到 `PaperSail/` 并输出 `PaperSail-windows-x64.zip`（支持 `-Offline`）。 |
+| 安装版 | 先生成便携版，再运行[安装包脚本](../scripts/build-installer.ps1)，使用 Inno Setup 6.5+ 与 [Windows 安装配置](../packaging/windows/)生成 `PaperSail-windows-x64-setup.exe`。 |
+| 增量更新源 | [更新清单脚本](../scripts/build-update-feed.ps1)（由 [UpdateFeedSigner.cs](../scripts/UpdateFeedSigner.cs) 负责清单签名）生成 `papersail.json`（含 `dictionaries/sumatra-text-v1.pack.gz`）及兼容旧版清单与分块。支持 `-PruneUnusedBlocks` 清理孤立块，以及 `-SigningKeyBase64` 生成 `.sig` 清单签名（客户端可在编译期通过 `PAPERSAIL_UPDATE_PUBKEY` 注入对应 P-256 公钥）。推送 `v*.*.*` 标签时由[自动发布工作流](../.github/workflows/release.yml)构建并发布 Release 与 `updates` 分支，手动发布 Release 时也可触发[更新源工作流](../.github/workflows/update-feed.yml)。 |
+| MSIX | [MSIX 脚本](../scripts/package-msix.ps1)使用 Windows SDK `MakeAppx` 将便携目录与 `dictionaries\` 打包为 MSIX 与 `.appinstaller`。 |
 
-下载的 PDFium 位于 `vendor/pdfium/`，准备与验证过程使用 `.build/`。Cargo 默认写入 `target/`，打包脚本默认写入 `dist/`。这四个目录均由 Git 忽略。[查看忽略规则](../.gitignore)
+下载的 PDFium 位于 `vendor/pdfium/`，准备与验证过程可使用 `.build/`；Cargo 输出至 `target/`，更新源与 MSIX 默认输出至 `dist/update-site/` 与 `dist/msix/`，均已列入 [`.gitignore`](../.gitignore)。

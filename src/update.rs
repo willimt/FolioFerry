@@ -1,5 +1,6 @@
 use crate::i18n::tr;
 pub(crate) mod http;
+mod signature;
 #[cfg(test)]
 mod tests;
 
@@ -7,11 +8,17 @@ use semver::Version;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     fs::{self, File},
     io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     process::Command,
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+        mpsc,
+    },
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use url::Url;
 
@@ -26,11 +33,18 @@ struct ReleaseLayout {
 }
 
 const CURRENT: ReleaseLayout = ReleaseLayout {
+    product: "PaperSail",
+    executable: "PaperSail.exe",
+    marker: "PaperSail.portable",
+    store: "PaperSailVersions",
+    feed: "https://raw.githubusercontent.com/willimt/PaperSail/updates/papersail.json",
+};
+const FOLIO: ReleaseLayout = ReleaseLayout {
     product: "FolioFerry",
     executable: "FolioFerry.exe",
     marker: "FolioFerry.portable",
     store: "FolioFerryVersions",
-    feed: "https://raw.githubusercontent.com/willimt/FolioFerry/updates/folioferry.json",
+    feed: "https://raw.githubusercontent.com/willimt/PaperSail/updates/folioferry.json",
 };
 // Existing root launchers validate the original product, filenames and version store.
 const LEGACY: ReleaseLayout = ReleaseLayout {
@@ -38,11 +52,13 @@ const LEGACY: ReleaseLayout = ReleaseLayout {
     executable: "PaperRipple.exe",
     marker: "PaperRipple.portable",
     store: "PaperRippleVersions",
-    feed: "https://raw.githubusercontent.com/willimt/FolioFerry/updates/manifest.json",
+    feed: "https://raw.githubusercontent.com/willimt/PaperSail/updates/manifest.json",
 };
 
+const LAYOUTS: [&ReleaseLayout; 3] = [&CURRENT, &FOLIO, &LEGACY];
+
 fn installed_layout(root: &Path) -> Option<&'static ReleaseLayout> {
-    [&CURRENT, &LEGACY]
+    LAYOUTS
         .into_iter()
         .find(|layout| root.join(layout.marker).is_file())
 }
@@ -60,12 +76,13 @@ pub(crate) fn default_feed() -> &'static str {
 }
 
 pub(crate) fn is_official_feed(feed: &str) -> bool {
-    feed == LEGACY.feed
-        || feed == CURRENT.feed
+    LAYOUTS.iter().any(|layout| layout.feed == feed)
         || matches!(
             feed,
             "https://raw.githubusercontent.com/willimt/PaperRipple/updates/manifest.json"
                 | "https://raw.githubusercontent.com/willimt/PaperRipple/updates/folioferry.json"
+                | "https://raw.githubusercontent.com/willimt/FolioFerry/updates/folioferry.json"
+                | "https://raw.githubusercontent.com/willimt/FolioFerry/updates/manifest.json"
         )
 }
 
@@ -87,6 +104,7 @@ struct Manifest {
 }
 pub(crate) struct Release {
     source: Url,
+    route: Route,
     manifest: Manifest,
     bytes: Vec<u8>,
 }
@@ -129,7 +147,10 @@ pub fn feed_url(input: &str) -> Result<Url, String> {
 fn allowed_path(path: &str, layout: &ReleaseLayout) -> bool {
     if path == layout.executable
         || path == layout.marker
-        || matches!(path, "pdfium.dll" | "vcruntime140.dll")
+        || matches!(
+            path,
+            "pdfium.dll" | "vcruntime140.dll" | "dictionaries/sumatra-text-v1.pack.gz"
+        )
     {
         return true;
     }
@@ -156,7 +177,7 @@ fn parse(bytes: &[u8]) -> Result<Manifest, String> {
             "Could not read the update manifest: {e}"
         )
     })?;
-    let layout = [&CURRENT, &LEGACY]
+    let layout = LAYOUTS
         .into_iter()
         .find(|l| l.product == m.product)
         .ok_or(tr("更新清单与此版本不兼容"))?;
@@ -195,17 +216,137 @@ fn parse(bytes: &[u8]) -> Result<Manifest, String> {
     }
     Ok(m)
 }
-pub fn check(feed: &str, current: &str) -> Result<Option<Release>, String> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Route {
+    System,
+    Direct,
+}
+
+#[derive(Debug)]
+pub(crate) struct CheckError {
+    message: String,
+    retry_direct: bool,
+    http_status: Option<u32>,
+}
+
+impl CheckError {
+    pub(crate) fn can_retry_direct(&self) -> bool {
+        self.retry_direct
+    }
+}
+
+impl std::fmt::Display for CheckError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl From<String> for CheckError {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            retry_direct: false,
+            http_status: None,
+        }
+    }
+}
+
+impl From<CheckError> for String {
+    fn from(error: CheckError) -> Self {
+        error.message
+    }
+}
+
+pub(crate) fn check_with_route(
+    feed: &str,
+    current: &str,
+    route: Route,
+) -> Result<Option<Release>, CheckError> {
     let source = feed_url(feed)?;
-    let bytes = http::Client::new(&source)?.get(&source, MANIFEST_LIMIT)?;
+    let official = is_official_feed(source.as_str());
+    if route == Route::Direct && !official {
+        return Err(tr("仅官方更新源支持直连重试。").to_owned().into());
+    }
+    http::Client::new(&source, route)
+        .and_then(|client| {
+            read_release(source, current, route, |url| {
+                client.get(url, MANIFEST_LIMIT)
+            })
+        })
+        .map_err(|mut error| {
+            error.retry_direct &= official && route == Route::System;
+            error
+        })
+}
+
+fn read_release(
+    source: Url,
+    current: &str,
+    route: Route,
+    get: impl Fn(&Url) -> Result<Vec<u8>, CheckError>,
+) -> Result<Option<Release>, CheckError> {
+    read_release_with_key(
+        source,
+        current,
+        route,
+        signature::configured_public_key(),
+        get,
+    )
+}
+
+fn verify_signed_bytes(
+    manifest_url: &Url,
+    manifest_bytes: &[u8],
+    public_key: Option<&str>,
+    get: &impl Fn(&Url) -> Result<Vec<u8>, CheckError>,
+) -> Result<(), CheckError> {
+    let Some(key) = public_key else {
+        return Ok(());
+    };
+    let mut sig_url = manifest_url.clone();
+    sig_url.set_path(&format!("{}.sig", manifest_url.path()));
+    let sig_bytes = get(&sig_url)?;
+    if sig_bytes.len() > 512 {
+        return Err(tr("更新签名格式无效").to_owned().into());
+    }
+    signature::verify_manifest(manifest_bytes, &sig_bytes, key).map_err(CheckError::from)
+}
+
+fn read_release_with_key(
+    source: Url,
+    current: &str,
+    route: Route,
+    public_key: Option<&str>,
+    get: impl Fn(&Url) -> Result<Vec<u8>, CheckError>,
+) -> Result<Option<Release>, CheckError> {
+    let current = Version::parse(current).map_err(|e| e.to_string())?;
+    let bytes = match get(&source) {
+        Ok(bytes) => bytes,
+        // Before the first PaperSail release the published feed still uses the
+        // previous filename. It can confirm the version, but its payload names
+        // belong to the old launcher and must never be offered for installation.
+        Err(error) if error.http_status == Some(404) && source.as_str() == CURRENT.feed => {
+            let folio_url = feed_url(FOLIO.feed)?;
+            let folio_bytes = get(&folio_url)?;
+            verify_signed_bytes(&folio_url, &folio_bytes, public_key, &get)?;
+            let previous = parse(&folio_bytes)?;
+            if previous.product == FOLIO.product
+                && Version::parse(&previous.version).unwrap() <= current
+            {
+                return Ok(None);
+            }
+            return Err(error);
+        }
+        Err(error) => return Err(error),
+    };
+    verify_signed_bytes(&source, &bytes, public_key, &get)?;
     let manifest = parse(&bytes)?;
-    if Version::parse(&manifest.version).unwrap()
-        <= Version::parse(current).map_err(|e| e.to_string())?
-    {
+    if Version::parse(&manifest.version).unwrap() <= current {
         return Ok(None);
     }
     Ok(Some(Release {
         source,
+        route,
         manifest,
         bytes,
     }))
@@ -218,7 +359,7 @@ pub(crate) fn install_root(binary_dir: &Path) -> &Path {
         .is_some_and(valid_hash)
         && let Some(store) = binary_dir.parent()
         && let Some(root) = store.parent()
-        && [&CURRENT, &LEGACY].into_iter().any(|layout| {
+        && LAYOUTS.into_iter().any(|layout| {
             store.file_name().is_some_and(|s| s == layout.store)
                 && root.join(layout.marker).is_file()
         })
@@ -281,9 +422,97 @@ fn publish_rebuilt(stage: &Path, destination: &Path) -> Result<(), String> {
     Ok(())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct InstallProgress {
+    pub completed_blocks: usize,
+    pub total_blocks: usize,
+    pub downloaded_bytes: u64,
+}
+
+#[derive(Deserialize, Serialize)]
+struct VerifiedFile {
+    path: String,
+    size: u64,
+    mtime_secs: u64,
+    mtime_nanos: u32,
+}
+
+#[derive(Deserialize, Serialize)]
+struct VerificationStamp {
+    revision: String,
+    files: Vec<VerifiedFile>,
+}
+
+fn file_mtime(path: &Path, expected_size: u64) -> Option<(u64, u32)> {
+    let meta = fs::metadata(path).ok()?;
+    if meta.len() != expected_size {
+        return None;
+    }
+    let duration = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
+    Some((duration.as_secs(), duration.subsec_nanos()))
+}
+
+fn write_verification_stamp(dir: &Path, revision: &str, m: &Manifest) -> Result<(), String> {
+    let mut files = Vec::with_capacity(m.files.len());
+    for f in &m.files {
+        let (mtime_secs, mtime_nanos) =
+            file_mtime(&dir.join(&f.path), f.size).ok_or_else(|| {
+                crate::tr_format!("文件校验失败：{}", "File verification failed: {}", f.path)
+            })?;
+        files.push(VerifiedFile {
+            path: f.path.clone(),
+            size: f.size,
+            mtime_secs,
+            mtime_nanos,
+        });
+    }
+    let bytes = serde_json::to_vec(&VerificationStamp {
+        revision: revision.to_owned(),
+        files,
+    })
+    .map_err(|e| e.to_string())?;
+    crate::preferences::write_atomic(&dir.join(".verified"), &bytes).map_err(|e| e.to_string())
+}
+
+fn fast_verify(dir: &Path, revision: &str, m: &Manifest) -> bool {
+    let Ok(bytes) = fs::read(dir.join(".verified")) else {
+        return false;
+    };
+    let Ok(stamp) = serde_json::from_slice::<VerificationStamp>(&bytes) else {
+        return false;
+    };
+    stamp.revision == revision
+        && stamp.files.len() == m.files.len()
+        && m.files.iter().zip(&stamp.files).all(|(f, s)| {
+            f.path == s.path
+                && f.size == s.size
+                && file_mtime(&dir.join(&f.path), f.size) == Some((s.mtime_secs, s.mtime_nanos))
+        })
+}
+
+fn verify_for_launch(dir: &Path, revision: &str, m: &Manifest) -> Result<(), String> {
+    if fast_verify(dir, revision, m) {
+        return Ok(());
+    }
+    verify(dir, m)?;
+    let _ = write_verification_stamp(dir, revision, m);
+    Ok(())
+}
+
 /// Prepare a complete immutable version alongside the running program. Only the
 /// final pointer swap affects the next launch. PDF and profile files are outside this store.
+#[cfg(test)]
 pub fn install(release: Release, running: &Path) -> Result<(String, u64), String> {
+    install_with_progress(release, running, &AtomicBool::new(false), |_| {})
+}
+
+pub(crate) fn install_with_progress(
+    release: Release,
+    running: &Path,
+    cancel: &AtomicBool,
+    mut on_progress: impl FnMut(InstallProgress),
+) -> Result<(String, u64), String> {
+    const MAX_WORKERS: usize = 4;
     let root = install_root(running);
     let layout = installed_layout(root).ok_or(tr("请从应用目录运行更新。"))?;
     if release.manifest.product != layout.product {
@@ -359,8 +588,134 @@ pub fn install(release: Release, running: &Path) -> Result<(String, u64), String
                 offset += n as u64;
             }
         }
-        let client = http::Client::new(&release.source)?;
+
+        let mut missing_lengths = HashMap::<String, usize>::new();
+        let mut missing = Vec::<(String, usize)>::new();
         for f in &release.manifest.files {
+            for (i, key) in f.blocks.iter().enumerate() {
+                let offset = (i * BLOCK) as u64;
+                let len = (f.size - offset).min(BLOCK as u64) as usize;
+                if local.get(key).is_some_and(|(_, _, n)| *n == len) {
+                    continue;
+                }
+                if let Some(&prev_len) = missing_lengths.get(key) {
+                    if prev_len != len {
+                        return Err(tr("更新文件路径、大小或校验信息无效").into());
+                    }
+                    continue;
+                }
+                missing_lengths.insert(key.clone(), len);
+                missing.push((key.clone(), len));
+            }
+        }
+
+        let block_dir = stage.path().join(".blocks");
+        if !missing.is_empty() {
+            fs::create_dir_all(&block_dir).map_err(|e| e.to_string())?;
+            let total_blocks = missing.len();
+            on_progress(InstallProgress {
+                completed_blocks: 0,
+                total_blocks,
+                downloaded_bytes: 0,
+            });
+            let queue = Mutex::new(VecDeque::from(missing));
+            let compressed = release.manifest.format == 2;
+            let workers = MAX_WORKERS.min(total_blocks);
+            let completed = AtomicUsize::new(0);
+            let total_wire = AtomicU64::new(0);
+            let worker_failed = Mutex::new(None::<String>);
+            let aborted = AtomicBool::new(false);
+            let (prog_tx, prog_rx) = mpsc::channel::<u64>();
+            std::thread::scope(|scope| {
+                for _ in 0..workers {
+                    let queue = &queue;
+                    let release_source = &release.source;
+                    let route = release.route;
+                    let block_dir = &block_dir;
+                    let prog_tx = prog_tx.clone();
+                    let worker_cancel = cancel;
+                    let aborted = &aborted;
+                    let worker_failed = &worker_failed;
+                    scope.spawn(move || {
+                        let run = || -> Result<(), String> {
+                            let client = http::Client::new(release_source, route)
+                                .map_err(|e| e.to_string())?;
+                            loop {
+                                if worker_cancel.load(Ordering::Relaxed)
+                                    || aborted.load(Ordering::Relaxed)
+                                {
+                                    return Ok(());
+                                }
+                                let next = { queue.lock().unwrap().pop_front() };
+                                let Some((key, len)) = next else {
+                                    return Ok(());
+                                };
+                                let extension = if compressed { ".gz" } else { "" };
+                                let url = release_source
+                                    .join(&format!("blocks/{key}{extension}"))
+                                    .map_err(|e| e.to_string())?;
+                                let wire = client
+                                    .get(&url, if compressed { len + 1024 } else { len })
+                                    .map_err(|e| e.to_string())?;
+                                let wire_len = wire.len() as u64;
+                                let b = if compressed {
+                                    let mut bytes = Vec::with_capacity(len);
+                                    flate2::read::GzDecoder::new(wire.as_slice())
+                                        .take(len as u64 + 1)
+                                        .read_to_end(&mut bytes)
+                                        .map_err(|e| {
+                                            crate::tr_format!(
+                                                "更新分块解压失败：{e}",
+                                                "Could not decompress an update block: {e}"
+                                            )
+                                        })?;
+                                    bytes
+                                } else {
+                                    wire
+                                };
+                                if b.len() != len || hash(&b) != *key {
+                                    return Err(tr("更新分块校验失败，请稍后重试。").into());
+                                }
+                                fs::write(block_dir.join(&key), &b).map_err(|e| e.to_string())?;
+                                let _ = prog_tx.send(wire_len);
+                            }
+                        };
+                        if let Err(err) = run() {
+                            aborted.store(true, Ordering::Relaxed);
+                            let mut slot = worker_failed.lock().unwrap();
+                            if slot.is_none() {
+                                *slot = Some(err);
+                            }
+                        }
+                    });
+                }
+                drop(prog_tx);
+                for wire_len in prog_rx {
+                    let done = completed.fetch_add(1, Ordering::Relaxed) + 1;
+                    let bytes = total_wire.fetch_add(wire_len, Ordering::Relaxed) + wire_len;
+                    on_progress(InstallProgress {
+                        completed_blocks: done,
+                        total_blocks,
+                        downloaded_bytes: bytes,
+                    });
+                }
+            });
+            if cancel.load(Ordering::Relaxed) {
+                return Err(tr("已取消安装增量更新").into());
+            }
+            if let Some(err) = worker_failed.into_inner().unwrap() {
+                return Err(err);
+            }
+            downloaded = total_wire.load(Ordering::Relaxed);
+        }
+
+        // Verify all needed blocks arrived (if any worker exited early with an error, re-download or surface error).
+        // Re-check explicitly by running a tight loop if any missing block wasn't written:
+        let mut open_sources = HashMap::<PathBuf, File>::new();
+        for f in &release.manifest.files {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(tr("已取消安装增量更新").into());
+            }
             let dest = stage.path().join(&f.path);
             fs::create_dir_all(dest.parent().unwrap()).map_err(|e| e.to_string())?;
             let mut out = File::create(&dest).map_err(|e| e.to_string())?;
@@ -372,47 +727,31 @@ pub fn install(release: Release, running: &Path) -> Result<(String, u64), String
                     .get(key)
                     .filter(|(_, _, n)| *n == len)
                     .and_then(|(p, pos, n)| {
-                        File::open(p)
-                            .and_then(|mut file| read_block(&mut file, *pos, *n))
-                            .ok()
+                        let file = match open_sources.entry(p.clone()) {
+                            std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+                            std::collections::hash_map::Entry::Vacant(e) => {
+                                e.insert(File::open(p).ok()?)
+                            }
+                        };
+                        read_block(file, *pos, *n).ok()
                     })
                     .filter(|b| hash(b) == *key);
                 let bytes = if let Some(b) = existing {
                     b
                 } else {
-                    let compressed = release.manifest.format == 2;
-                    let extension = if compressed { ".gz" } else { "" };
-                    let url = release
-                        .source
-                        .join(&format!("blocks/{key}{extension}"))
-                        .map_err(|e| e.to_string())?;
-                    let wire = client.get(&url, if compressed { len + 1024 } else { len })?;
-                    downloaded += wire.len() as u64;
-                    let b = if compressed {
-                        let mut bytes = Vec::with_capacity(len);
-                        flate2::read::GzDecoder::new(wire.as_slice())
-                            .take(len as u64 + 1)
-                            .read_to_end(&mut bytes)
-                            .map_err(|e| {
-                                crate::tr_format!(
-                                    "更新分块解压失败：{e}",
-                                    "Could not decompress an update block: {e}"
-                                )
-                            })?;
-                        bytes
-                    } else {
-                        wire
-                    };
-                    if b.len() != len || hash(&b) != *key {
+                    let cached_path = block_dir.join(key);
+                    let cached = fs::read(&cached_path)
+                        .map_err(|_| tr("更新分块下载失败，请检查网络后重试。").to_owned())?;
+                    if cached.len() != len || hash(&cached) != *key {
                         return Err(tr("更新分块校验失败，请稍后重试。").into());
                     }
-                    b
+                    cached
                 };
                 digest.update(&bytes);
                 out.write_all(&bytes).map_err(|e| e.to_string())?;
-                local
-                    .entry(key.clone())
-                    .or_insert_with(|| (dest.clone(), offset, len));
+                if !local.contains_key(key) {
+                    local.insert(key.clone(), (dest.clone(), offset, len));
+                }
             }
             if format!("{:x}", digest.finalize()) != f.sha256 {
                 return Err(crate::tr_format!(
@@ -423,18 +762,106 @@ pub fn install(release: Release, running: &Path) -> Result<(String, u64), String
             }
             out.sync_all().map_err(|e| e.to_string())?;
         }
+        drop(open_sources);
+        if block_dir.exists() {
+            let _ = fs::remove_dir_all(&block_dir);
+        }
         crate::preferences::write_atomic(&stage.path().join("release.json"), &release.bytes)
             .map_err(|e| e.to_string())?;
+        write_verification_stamp(stage.path(), &revision, &release.manifest)?;
         publish_rebuilt(stage.path(), &version_dir)?;
-    } else if file_hash(&version_dir.join("release.json")).as_deref() != Ok(revision.as_str()) {
-        // The payload already matches. Restore missing or damaged metadata
-        // without replacing binaries that might be in use.
-        crate::preferences::write_atomic(&version_dir.join("release.json"), &release.bytes)
-            .map_err(|e| e.to_string())?;
+    } else {
+        if file_hash(&version_dir.join("release.json")).as_deref() != Ok(revision.as_str()) {
+            // The payload already matches. Restore missing or damaged metadata
+            // without replacing binaries that might be in use.
+            crate::preferences::write_atomic(&version_dir.join("release.json"), &release.bytes)
+                .map_err(|e| e.to_string())?;
+        }
+        if !fast_verify(&version_dir, &revision, &release.manifest) {
+            let _ = write_verification_stamp(&version_dir, &revision, &release.manifest);
+        }
     }
     crate::preferences::write_atomic(&store.join("active"), revision.as_bytes())
         .map_err(|e| e.to_string())?;
+    drop(lock);
+    prune_old_versions(root, running);
     Ok((release.manifest.version, downloaded))
+}
+
+pub(crate) fn prune_old_versions(root: &Path, running: &Path) {
+    const KEEP_EXTRA_ROLLBACK: usize = 1;
+    let Some(layout) = installed_layout(root) else {
+        return;
+    };
+    let store = root.join(layout.store);
+    if !store.is_dir() {
+        return;
+    }
+    let Ok(lock) = File::options()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(store.join("install.lock"))
+    else {
+        return;
+    };
+    if lock.try_lock().is_err() {
+        return;
+    }
+    let active_name = fs::read_to_string(store.join("active"))
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| valid_hash(s));
+    let running_name = running
+        .parent()
+        .is_some_and(|p| p == store)
+        .then(|| {
+            running
+                .file_name()
+                .and_then(|s| s.to_str())
+                .map(str::to_owned)
+        })
+        .flatten();
+    let Ok(entries) = fs::read_dir(&store) else {
+        return;
+    };
+    let mut extras: Vec<(SystemTime, PathBuf)> = Vec::new();
+    let now = SystemTime::now();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !entry.file_type().is_ok_and(|t| t.is_dir()) {
+            continue;
+        }
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if valid_hash(&name) {
+            if active_name.as_deref() == Some(name.as_str())
+                || running_name.as_deref() == Some(name.as_str())
+            {
+                continue;
+            }
+            let modified = entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .unwrap_or(UNIX_EPOCH);
+            extras.push((modified, path));
+        } else if name.starts_with(".tmp")
+            && entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| now.duration_since(t).ok())
+                .is_some_and(|age| age > Duration::from_secs(3600))
+        {
+            let _ = fs::remove_dir_all(path);
+        }
+    }
+    extras.sort_by_key(|item| std::cmp::Reverse(item.0));
+    for (_, old_dir) in extras.into_iter().skip(KEEP_EXTRA_ROLLBACK) {
+        let _ = fs::remove_dir_all(old_dir);
+    }
 }
 
 fn active_version(root: &Path) -> Result<(PathBuf, Manifest), String> {
@@ -483,8 +910,11 @@ pub fn launch_active() -> bool {
     let Ok((path, m)) = active_version(root) else {
         return false;
     };
+    let Some(rev) = path.file_name().and_then(|s| s.to_str()) else {
+        return false;
+    };
     if Version::parse(&m.version).unwrap() <= Version::parse(env!("CARGO_PKG_VERSION")).unwrap()
-        || verify(&path, &m).is_err()
+        || verify_for_launch(&path, rev, &m).is_err()
     {
         return false;
     }

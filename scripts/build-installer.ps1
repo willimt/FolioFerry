@@ -1,29 +1,21 @@
 [CmdletBinding()]
 param(
-    [string]$InputDirectory = (Join-Path $PSScriptRoot '../dist/FolioFerry'),
-    [string]$OutputDirectory,
+    [string]$InputDirectory = (Join-Path (& (Join-Path $PSScriptRoot 'get-release-directory.ps1')) 'PaperSail'),
+    [string]$OutputDirectory = (& (Join-Path $PSScriptRoot 'get-release-directory.ps1')),
     [string]$Compiler
 )
 
 $ErrorActionPreference = 'Stop'
 $payload = (Get-Item -LiteralPath $InputDirectory).FullName.TrimEnd('\')
-$exe = Get-Item -LiteralPath (Join-Path $payload 'FolioFerry.exe')
+$exe = Get-Item -LiteralPath (Join-Path $payload 'PaperSail.exe')
 $version = $exe.VersionInfo.ProductVersion
 if ($version -notmatch '^\d+\.\d+\.\d+$') {
-    throw "Expected a release version in FolioFerry.exe. Found '$version'."
+    throw "Expected a release version in PaperSail.exe. Found '$version'."
 }
 if (-not ('InstallerFileIntegrity' -as [type])) {
     Add-Type -Path (Join-Path $PSScriptRoot 'InstallerFileIntegrity.cs')
 }
-$setupName = "FolioFerry-$version-windows-x64-setup.exe"
-if (!$OutputDirectory) {
-    $OutputDirectory = Split-Path $payload -Parent
-    $existing = Join-Path $OutputDirectory $setupName
-    if ([InstallerFileIntegrity]::IsBelowMedium($OutputDirectory) -or
-        ((Test-Path -LiteralPath $existing -PathType Leaf) -and [InstallerFileIntegrity]::IsBelowMedium($existing))) {
-        $OutputDirectory = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'FolioFerry\Releases'
-    }
-}
+$setupName = 'PaperSail-windows-x64-setup.exe'
 $out = [IO.Path]::GetFullPath($OutputDirectory).TrimEnd('\')
 if ($out -eq $payload -or $out.StartsWith($payload + '\', [StringComparison]::OrdinalIgnoreCase)) {
     throw 'OutputDirectory must be outside the input payload.'
@@ -59,13 +51,13 @@ using System.Reflection;
 [assembly: AssemblyVersion("$version.0")]
 [assembly: AssemblyFileVersion("$version.0")]
 [assembly: AssemblyInformationalVersion("$version")]
-[assembly: AssemblyProduct("页渡 · FolioFerry")]
+[assembly: AssemblyProduct("PaperSail")]
 [assembly: AssemblyCompany("willimt")]
-[assembly: AssemblyTitle("FolioFerry Setup")]
+[assembly: AssemblyTitle("PaperSail Setup")]
 "@ | Set-Content -LiteralPath $metadata -Encoding UTF8
-    $icon = Join-Path $PSScriptRoot '../assets/icons/FolioFerry.ico'
+    $icon = Join-Path $PSScriptRoot '../assets/icons/PaperSail.ico'
     $source = Join-Path $PSScriptRoot '../packaging/windows/OneClickSetup.cs'
-    & $csc /nologo /optimize+ /target:winexe /platform:x64 /codepage:65001 "/win32icon:$icon" "/resource:$engine,FolioFerry.Setup" "/out:$bootstrap" $metadata $source
+    & $csc /nologo /optimize+ /target:winexe /platform:x64 /codepage:65001 "/win32icon:$icon" "/resource:$engine,PaperSail.Setup" "/out:$bootstrap" $metadata $source
     if ($LASTEXITCODE -ne 0) { throw "Installer launcher compiler failed ($LASTEXITCODE)." }
     if ([InstallerFileIntegrity]::IsBelowMedium($bootstrap)) {
         throw 'The compiled installer has a low integrity label. Build from a normal user session and release folder.'

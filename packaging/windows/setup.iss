@@ -4,12 +4,12 @@ AppId={{1B3F31BE-3689-41AC-9BD4-59590382803A}
 AppName={cm:ProductName}
 AppVersion={#AppVersion}
 AppPublisher=willimt
-AppPublisherURL=https://github.com/willimt/FolioFerry
-AppSupportURL=https://github.com/willimt/FolioFerry/issues
+AppPublisherURL=https://github.com/willimt/PaperSail
+AppSupportURL=https://github.com/willimt/PaperSail/issues
 DefaultDirName={code:DefaultInstallDirectory}
 DisableDirPage=no
 DisableReadyPage=no
-DefaultGroupName=FolioFerry
+DefaultGroupName=PaperSail
 UsePreviousGroup=no
 DisableProgramGroupPage=yes
 AllowNoIcons=yes
@@ -18,16 +18,16 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
 WizardStyle=modern
-SetupIconFile=..\..\assets\icons\FolioFerry.ico
-UninstallDisplayIcon={app}\FolioFerry.exe
+SetupIconFile=..\..\assets\icons\PaperSail.ico
+UninstallDisplayIcon={app}\PaperSail.exe
 CreateUninstallRegKey=CanRegisterUninstall
 Compression=lzma2
 SolidCompression=yes
-OutputBaseFilename=FolioFerry-{#AppVersion}-windows-x64-setup
+OutputBaseFilename=PaperSail-windows-x64-setup
 VersionInfoVersion={#AppVersion}.0
 VersionInfoCompany=willimt
-VersionInfoProductName=页渡 · FolioFerry
-VersionInfoDescription=FolioFerry Setup
+VersionInfoProductName=PaperSail
+VersionInfoDescription=PaperSail Setup
 ChangesAssociations=yes
 
 [Languages]
@@ -35,46 +35,47 @@ Name: "en"; MessagesFile: "compiler:Default.isl"
 Name: "zh"; MessagesFile: "ChineseSimplified.isl"
 
 [CustomMessages]
-en.ProductName=FolioFerry
-zh.ProductName=页渡 · FolioFerry
+en.ProductName=PaperSail
+zh.ProductName=PaperSail
 en.ChooseWritableDir=Setup cannot write to this folder:%n%n%1%n%nChoose a different installation folder.
 zh.ChooseWritableDir=安装程序无法写入这个文件夹：%n%n%1%n%n请另外选择一个可写的安装位置。
 en.LocalUninstall=Windows does not allow an Installed apps entry here. To uninstall, run the uninstaller (unins*.exe) in the installation folder.
 zh.LocalUninstall=当前权限无法添加「已安装的应用」条目。卸载时请打开安装目录中的卸载程序（unins*.exe）。
-en.LocalLaunch=The Start menu is read-only. Open FolioFerry.exe in the installation folder to launch the reader.
-zh.LocalLaunch=开始菜单不可写。以后可在安装目录中双击 FolioFerry.exe 启动页渡。
+en.LocalLaunch=The Start menu is read-only. Open PaperSail.exe in the installation folder to launch the reader.
+zh.LocalLaunch=开始菜单不可写。以后可在安装目录中双击 PaperSail.exe 启动 PaperSail。
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked; Check: CanWriteInstallDirectory(ExpandConstant('{userdesktop}'))
 
 [Files]
-Source: "{#PayloadDir}\FolioFerry.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#PayloadDir}\PaperSail.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PayloadDir}\pdfium.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PayloadDir}\vcruntime140.dll"; DestDir: "{app}"; Flags: ignoreversion
 ; This marker enables the reader's existing per-user incremental updater.
-Source: "{#PayloadDir}\FolioFerry.portable"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#PayloadDir}\PaperSail.portable"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#PayloadDir}\dictionaries\sumatra-text-v1.pack.gz"; DestDir: "{app}\dictionaries"; Flags: ignoreversion
 Source: "{#PayloadDir}\licenses\*"; DestDir: "{app}\licenses"; Flags: ignoreversion recursesubdirs
 
 [Icons]
-Name: "{group}\{cm:ProductName}"; Filename: "{app}\FolioFerry.exe"; Check: CanCreateStartMenuShortcut
-Name: "{userdesktop}\{cm:ProductName}"; Filename: "{app}\FolioFerry.exe"; Tasks: desktopicon
+Name: "{group}\{cm:ProductName}"; Filename: "{app}\PaperSail.exe"; Check: CanCreateStartMenuShortcut
+Name: "{userdesktop}\{cm:ProductName}"; Filename: "{app}\PaperSail.exe"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\FolioFerry.exe"; Description: "{cm:LaunchProgram,{cm:ProductName}}"; Flags: nowait postinstall skipifsilent runascurrentuser; BeforeInstall: RestoreReaderTemp; AfterInstall: RestoreSetupTemp
+Filename: "{app}\PaperSail.exe"; Description: "{cm:LaunchProgram,{cm:ProductName}}"; Flags: nowait postinstall skipifsilent runascurrentuser; BeforeInstall: RestoreReaderTemp; AfterInstall: RestoreSetupTemp
 
 [INI]
-Filename: "{app}\FolioFerry.install.ini"; Section: "Setup"; Key: "Language"; String: "{language}"
+Filename: "{app}\PaperSail.install.ini"; Section: "Setup"; Key: "Language"; String: "{language}"
 
 [UninstallDelete]
-Type: files; Name: "{app}\FolioFerry.install.ini"
+Type: files; Name: "{app}\PaperSail.install.ini"
 ; Only remove the updater's managed store. The reader's profile and fallback
-; FolioFerryData directory can contain the user's notes and reading history.
+; PaperSailData directory can contain the user's notes and reading history.
+Type: filesandordirs; Name: "{app}\PaperSailVersions"
 Type: filesandordirs; Name: "{app}\FolioFerryVersions"
 Type: filesandordirs; Name: "{app}\PaperRippleVersions"
 
 [Code]
 var
-  LegacyUpgrade: Boolean;
   SuggestedDirectory: String;
   CheckedUninstallKey, CanWriteUninstallKey: Boolean;
 
@@ -112,13 +113,13 @@ begin
   if SuggestedDirectory = '' then
   begin
     SetArrayLength(Locations, 3);
-    Locations[0] := ExpandConstant('{localappdata}\Programs\FolioFerry');
-    Locations[1] := ExpandConstant('{localappdata}\Apps\FolioFerry');
-    Locations[2] := ExpandConstant('{%USERPROFILE}\Applications\FolioFerry');
-    if GetEnv('FOLIOFERRY_SETUP_SOURCE_DIR') <> '' then
+    Locations[0] := ExpandConstant('{localappdata}\Programs\PaperSail');
+    Locations[1] := ExpandConstant('{localappdata}\Apps\PaperSail');
+    Locations[2] := ExpandConstant('{%USERPROFILE}\Applications\PaperSail');
+    if GetEnv('PAPERSAIL_SETUP_SOURCE_DIR') <> '' then
     begin
       SetArrayLength(Locations, 4);
-      Locations[3] := AddBackslash(GetEnv('FOLIOFERRY_SETUP_SOURCE_DIR')) + 'Applications\FolioFerry';
+      Locations[3] := AddBackslash(GetEnv('PAPERSAIL_SETUP_SOURCE_DIR')) + 'Applications\PaperSail';
     end;
     SuggestedDirectory := Locations[0];
     for I := 0 to GetArrayLength(Locations) - 1 do
@@ -152,7 +153,7 @@ var
 begin
   if not CheckedUninstallKey then
   begin
-    Probe := 'Software\Microsoft\Windows\CurrentVersion\Uninstall\FolioFerry-check-' +
+    Probe := 'Software\Microsoft\Windows\CurrentVersion\Uninstall\PaperSail-check-' +
       ExtractFileName(ExpandConstant('{tmp}'));
     if not RegKeyExists(HKCU64, Probe) then
     begin
@@ -183,16 +184,16 @@ function SetEnv(Name, Value: String): Boolean;
 
 procedure RestoreReaderTemp;
 begin
-  if GetEnv('FOLIOFERRY_SETUP_WORK') = '' then Exit;
-  SetEnv('TMP', GetEnv('FOLIOFERRY_PARENT_TMP'));
-  SetEnv('TEMP', GetEnv('FOLIOFERRY_PARENT_TEMP'));
+  if GetEnv('PAPERSAIL_SETUP_WORK') = '' then Exit;
+  SetEnv('TMP', GetEnv('PAPERSAIL_PARENT_TMP'));
+  SetEnv('TEMP', GetEnv('PAPERSAIL_PARENT_TEMP'));
 end;
 
 procedure RestoreSetupTemp;
 var
   Work: String;
 begin
-  Work := GetEnv('FOLIOFERRY_SETUP_WORK');
+  Work := GetEnv('PAPERSAIL_SETUP_WORK');
   if Work = '' then Exit;
   SetEnv('TMP', Work);
   SetEnv('TEMP', Work);
@@ -217,56 +218,117 @@ begin
     RegDeleteValue(HKCU, 'Software\RegisteredApplications', Brand);
 end;
 
+function InstalledHere(const Brand: String): Boolean;
+begin
+  Result := FileExists(ExpandConstant('{app}\') + Brand + '.exe')
+    and FileExists(ExpandConstant('{app}\') + Brand + '.install.ini');
+end;
+
+procedure RemoveShortcutTo(const LinkPath, Launcher: String);
+var
+  Shell, Link: Variant;
+  Target: String;
+begin
+  if not FileExists(LinkPath) then Exit;
+  try
+    Shell := CreateOleObject('WScript.Shell');
+    Link := Shell.CreateShortcut(LinkPath);
+    Target := Link.TargetPath;
+    if CompareText(Target, Launcher) = 0 then DeleteFile(LinkPath);
+  except
+    Log('Cannot read shortcut ' + LinkPath + ': ' + GetExceptionMessage);
+  end;
+end;
+
+procedure RemoveOldLauncher(const Brand, LocalizedName: String);
+var
+  Group, Launcher: String;
+begin
+  Group := ExpandConstant('{userprograms}\') + Brand;
+  Launcher := ExpandConstant('{app}\') + Brand + '.exe';
+  RemoveShortcutTo(Group + '\' + Brand + '.lnk', Launcher);
+  RemoveShortcutTo(ExpandConstant('{userdesktop}\') + Brand + '.lnk', Launcher);
+  if LocalizedName <> Brand then
+  begin
+    RemoveShortcutTo(Group + '\' + LocalizedName + '.lnk', Launcher);
+    RemoveShortcutTo(ExpandConstant('{userdesktop}\') + LocalizedName + '.lnk', Launcher);
+  end;
+  RemoveDir(Group);
+  DeleteFile(ExpandConstant('{app}\') + Brand + '.exe');
+  DeleteFile(ExpandConstant('{app}\') + Brand + '.portable');
+  DeleteFile(ExpandConstant('{app}\') + Brand + '.install.ini');
+end;
+
+procedure WriteHandler(const Brand, Command, Icon: String);
+var
+  Key: String;
+begin
+  Key := 'Software\Classes\' + Brand + '.PDF';
+  RegWriteStringValue(HKCU, Key + '\shell\open\command', '', Command);
+  RegWriteStringValue(HKCU, Key + '\DefaultIcon', '', Icon);
+end;
+
 procedure CurStepChanged(Step: TSetupStep);
 var
-  Launcher, Command, Icon, Caps: String;
-  OldHandler, NewHandler: Boolean;
+  Launcher, Command, Icon, Caps, Brand: String;
+  LegacyBrands: TArrayOfString;
+  I: Integer;
+  HasRipple, HasFerry, WasRegistered, RegisterNew, Owned: Boolean;
 begin
-  if Step = ssInstall then
-    LegacyUpgrade := FileExists(ExpandConstant('{app}\PaperRipple.exe'))
-      and FileExists(ExpandConstant('{app}\PaperRipple.install.ini'));
-  if (Step <> ssPostInstall) or not LegacyUpgrade then Exit;
-  { Remove obsolete installer-owned files only after the new launcher is in place. }
-  DeleteFile(ExpandConstant('{userprograms}\PaperRipple\PaperRipple.lnk'));
-  RemoveDir(ExpandConstant('{userprograms}\PaperRipple'));
-  DeleteFile(ExpandConstant('{userdesktop}\PaperRipple.lnk'));
-  DeleteFile(ExpandConstant('{app}\PaperRipple.exe'));
-  DeleteFile(ExpandConstant('{app}\PaperRipple.portable'));
-  DeleteFile(ExpandConstant('{app}\PaperRipple.install.ini'));
-  OldHandler := OwnsAssociation('PaperRipple', 'PaperRipple.exe');
-  { An incrementally updated reader may have registered the new ProgID from the old root. }
-  NewHandler := OwnsAssociation('FolioFerry', 'PaperRipple.exe') or
-    (OldHandler and not RegKeyExists(HKCU, 'Software\Classes\FolioFerry.PDF'));
-  Launcher := ExpandConstant('{app}\FolioFerry.exe');
+  if Step <> ssPostInstall then Exit;
+  HasRipple := InstalledHere('PaperRipple');
+  HasFerry := InstalledHere('FolioFerry');
+  if not (HasRipple or HasFerry) then Exit;
+  Launcher := ExpandConstant('{app}\PaperSail.exe');
   Command := '"' + Launcher + '" "%1"';
   Icon := '"' + Launcher + '",0';
-  if OldHandler then
+  SetArrayLength(LegacyBrands, 2);
+  LegacyBrands[0] := 'PaperRipple';
+  LegacyBrands[1] := 'FolioFerry';
+  WasRegistered := False;
+  for I := 0 to GetArrayLength(LegacyBrands) - 1 do
   begin
-    { Windows may retain a UserChoice for the old ProgID. Keep it functional. }
-    RegWriteStringValue(HKCU, 'Software\Classes\PaperRipple.PDF\shell\open\command', '', Command);
-    RegWriteStringValue(HKCU, 'Software\Classes\PaperRipple.PDF\DefaultIcon', '', Icon);
-    RemoveCapabilities('PaperRipple');
+    Brand := LegacyBrands[I];
+    { Windows can retain either prior ProgID. Incremental updates can register
+      either one for either old launcher. Preserve other installations' handlers. }
+    Owned := (HasRipple and OwnsAssociation(Brand, 'PaperRipple.exe'))
+      or (HasFerry and OwnsAssociation(Brand, 'FolioFerry.exe'));
+    if Owned then
+    begin
+      WriteHandler(Brand, Command, Icon);
+      RemoveCapabilities(Brand);
+      WasRegistered := True;
+    end;
   end;
-  if not NewHandler then Exit;
-  RegWriteStringValue(HKCU, 'Software\Classes\FolioFerry.PDF', '', 'PDF');
-  RegWriteStringValue(HKCU, 'Software\Classes\FolioFerry.PDF\shell\open\command', '', Command);
-  RegWriteStringValue(HKCU, 'Software\Classes\FolioFerry.PDF\DefaultIcon', '', Icon);
-  Caps := 'Software\FolioFerry\Capabilities';
-  RegWriteStringValue(HKCU, Caps, 'ApplicationName', CustomMessage('ProductName'));
-  RegWriteStringValue(HKCU, Caps, 'ApplicationDescription', CustomMessage('ProductName') + ' PDF');
-  RegWriteStringValue(HKCU, Caps, 'ApplicationIcon', Icon);
-  RegWriteStringValue(HKCU, Caps + '\FileAssociations', '.pdf', 'FolioFerry.PDF');
-  RegWriteStringValue(HKCU, 'Software\RegisteredApplications', 'FolioFerry', Caps);
+  RegisterNew := (HasRipple and OwnsAssociation('PaperSail', 'PaperRipple.exe'))
+    or (HasFerry and OwnsAssociation('PaperSail', 'FolioFerry.exe'))
+    or (WasRegistered and not RegKeyExists(HKCU, 'Software\Classes\PaperSail.PDF'));
+  if RegisterNew then
+  begin
+    RegWriteStringValue(HKCU, 'Software\Classes\PaperSail.PDF', '', 'PDF');
+    WriteHandler('PaperSail', Command, Icon);
+    Caps := 'Software\PaperSail\Capabilities';
+    RegWriteStringValue(HKCU, Caps, 'ApplicationName', 'PaperSail');
+    RegWriteStringValue(HKCU, Caps, 'ApplicationDescription', 'PaperSail PDF');
+    RegWriteStringValue(HKCU, Caps, 'ApplicationIcon', Icon);
+    RegWriteStringValue(HKCU, Caps + '\FileAssociations', '.pdf', 'PaperSail.PDF');
+    RegWriteStringValue(HKCU, 'Software\RegisteredApplications', 'PaperSail', Caps);
+  end;
+  { Only remove files created by old installers after the new launcher is in place. }
+  if HasRipple then RemoveOldLauncher('PaperRipple', 'PaperRipple');
+  if HasFerry then RemoveOldLauncher('FolioFerry', '页渡 · FolioFerry');
 end;
 
 procedure CurUninstallStepChanged(Step: TUninstallStep);
 begin
   if Step <> usPostUninstall then Exit;
-  if OwnsAssociation('FolioFerry', 'FolioFerry.exe') then
+  if OwnsAssociation('PaperSail', 'PaperSail.exe') then
   begin
-    RegDeleteKeyIncludingSubkeys(HKCU, 'Software\Classes\FolioFerry.PDF');
-    RemoveCapabilities('FolioFerry');
+    RegDeleteKeyIncludingSubkeys(HKCU, 'Software\Classes\PaperSail.PDF');
+    RemoveCapabilities('PaperSail');
   end;
-  if OwnsAssociation('PaperRipple', 'FolioFerry.exe') then
+  if OwnsAssociation('FolioFerry', 'PaperSail.exe') then
+    RegDeleteKeyIncludingSubkeys(HKCU, 'Software\Classes\FolioFerry.PDF');
+  if OwnsAssociation('PaperRipple', 'PaperSail.exe') then
     RegDeleteKeyIncludingSubkeys(HKCU, 'Software\Classes\PaperRipple.PDF');
 end;

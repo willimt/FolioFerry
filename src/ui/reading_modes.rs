@@ -63,7 +63,7 @@ impl Reader {
         w: &Window,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        let anchor = self.reading_mode_anchor.get();
+        let anchor = self.anchors.reading_mode.get();
         let available = w.viewport_size().width;
         let width = (w.rem_size() * 19.).min(available - px(16.));
         let left = anchor.right().min(available - px(8.)) - width;
@@ -82,7 +82,7 @@ impl Reader {
             .occlude()
             .shadow_md()
             .on_mouse_down_out(cx.listener(|r, e: &MouseDownEvent, _, cx| {
-                if !r.reading_mode_anchor.get().contains(&e.position) {
+                if !r.anchors.reading_mode.get().contains(&e.position) {
                     r.reading_mode_cursor = None;
                     cx.notify();
                 }

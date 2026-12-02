@@ -15,6 +15,15 @@ pub(crate) use embedded::{EmbeddedMark, MarkEdit};
 
 pub(crate) const HIGHLIGHT_ALPHA: u8 = 80;
 
+#[derive(Default)]
+pub(crate) struct MarkupSlice<'a> {
+    pub(crate) highlights: &'a [Highlight],
+    pub(crate) notes: &'a [Note],
+    pub(crate) edits: &'a [NoteTextEdit],
+    pub(crate) graphics: &'a [super::graphics::Graphic],
+    pub(crate) mark_edits: &'a [MarkEdit],
+}
+
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
 pub(crate) struct Highlight {
     pub style: TextStyle,
@@ -179,18 +188,30 @@ impl PdfDocument {
         edits: &[NoteTextEdit],
         open_documents: impl Iterator<Item = &'a PdfDocument>,
     ) -> Result<(), String> {
-        self.export_markup(path, highlights, notes, edits, &[], &[], open_documents)
+        self.export_markup(
+            path,
+            MarkupSlice {
+                highlights,
+                notes,
+                edits,
+                ..Default::default()
+            },
+            open_documents,
+        )
     }
     pub(crate) fn export_markup<'a>(
         &self,
         path: &Path,
-        highlights: &[Highlight],
-        notes: &[Note],
-        edits: &[NoteTextEdit],
-        graphics: &[super::graphics::Graphic],
-        mark_edits: &[MarkEdit],
+        markup: MarkupSlice<'_>,
         open_documents: impl Iterator<Item = &'a PdfDocument>,
     ) -> Result<(), String> {
+        let MarkupSlice {
+            highlights,
+            notes,
+            edits,
+            graphics,
+            mark_edits,
+        } = markup;
         let path = std::path::absolute(path).map_err(|e| e.to_string())?;
         let original_target = destination(&path)?;
         for doc in open_documents {
@@ -620,8 +641,10 @@ pub(super) fn check_export(engine: &super::PdfEngine, doc: &PdfDocument, source:
         let mut outside = 0;
         for (i, (a, b)) in clean
             .bgra
-            .chunks_exact(4)
-            .zip(marked.bgra.chunks_exact(4))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(marked.bgra.as_chunks::<4>().0.iter())
             .enumerate()
         {
             if a == b {
@@ -683,8 +706,10 @@ pub(super) fn check_export(engine: &super::PdfEngine, doc: &PdfDocument, source:
             let mut extents = [f32::MAX, f32::MIN];
             for (i, (p, original)) in render
                 .bgra
-                .chunks_exact(4)
-                .zip(clean.bgra.chunks_exact(4))
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(clean.bgra.as_chunks::<4>().0.iter())
                 .enumerate()
             {
                 let x = (i % render.width as usize) as f32 / render.width as f32;
@@ -751,8 +776,15 @@ pub(super) fn check_export(engine: &super::PdfEngine, doc: &PdfDocument, source:
             color: Some(color),
         },
     ];
-    two.export_markup(&changed, &[], &[], &[], &[], &edits, std::iter::once(&two))
-        .unwrap();
+    two.export_markup(
+        &changed,
+        MarkupSlice {
+            mark_edits: &edits,
+            ..Default::default()
+        },
+        std::iter::once(&two),
+    )
+    .unwrap();
     let changed = engine.open(&changed, None).unwrap();
     let result = changed.render(0, 200).unwrap();
     assert_eq!(result.marks.len(), 1);
@@ -767,7 +799,9 @@ pub(super) fn check_export(engine: &super::PdfEngine, doc: &PdfDocument, source:
     assert!(
         combined
             .bgra
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .any(|p| p[2] > p[1] && p[1] > p[0])
     );
     drop(two);

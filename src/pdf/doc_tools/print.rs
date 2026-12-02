@@ -27,15 +27,20 @@ impl Drop for PrintDialog {
     }
 }
 
-pub(super) fn print(
-    doc: &PdfDocument,
-    title: &str,
-    actual: bool,
-    annotations: bool,
+pub(crate) struct PreparedPrint {
+    dialog: PrintDialog,
+    pages: std::ops::Range<usize>,
+}
+
+// PrintDialog owns unique GDI and global-memory handles returned by PrintDlgW and is
+// moved exclusively to the PDF worker thread without concurrent access.
+unsafe impl Send for PreparedPrint {}
+
+pub(crate) fn choose_print(
+    page_count: usize,
     owner: usize,
-    canceled: &impl Fn() -> bool,
-) -> Result<String, String> {
-    if doc.count > u16::MAX as usize {
+) -> Result<Option<PreparedPrint>, String> {
+    if page_count > u16::MAX as usize {
         return Err(tr("系统打印对话框最多处理 65535 页，请先提取需要的页面。").into());
     }
     let mut dialog = PrintDialog(PRINTDLGW {
@@ -45,14 +50,14 @@ pub(super) fn print(
         nCopies: 1,
         nMinPage: 1,
         nFromPage: 1,
-        nMaxPage: doc.count as u16,
-        nToPage: doc.count as u16,
+        nMaxPage: page_count as u16,
+        nToPage: page_count as u16,
         ..Default::default()
     });
     if !unsafe { PrintDlgW(&mut dialog.0) }.as_bool() {
         let err = unsafe { CommDlgExtendedError() }.0;
         return if err == 0 {
-            Ok(tr("已取消打印").into())
+            Ok(None)
         } else {
             Err(crate::tr_format!(
                 "无法打开系统打印对话框（{err}）",
@@ -60,22 +65,44 @@ pub(super) fn print(
             ))
         };
     }
-    let dc = dialog.0.hDC;
     let (first, last) = if (dialog.0.Flags & PD_PAGENUMS) == PD_PAGENUMS {
         (
             dialog.0.nFromPage.max(1) as usize - 1,
-            usize::from(dialog.0.nToPage).min(doc.count),
+            usize::from(dialog.0.nToPage).min(page_count),
         )
     } else {
-        (0, doc.count)
+        (0, page_count)
     };
+    Ok(Some(PreparedPrint {
+        dialog,
+        pages: first..last,
+    }))
+}
+
+pub(super) fn print_prepared(
+    doc: &PdfDocument,
+    prepared: PreparedPrint,
+    title: &str,
+    actual: bool,
+    annotations: bool,
+    canceled: &impl Fn() -> bool,
+) -> Result<String, String> {
+    let dc = prepared.dialog.0.hDC;
     let name = HSTRING::from(title);
     let info = DOCINFOW {
         cbSize: std::mem::size_of::<DOCINFOW>() as i32,
         lpszDocName: PCWSTR(name.as_ptr()),
         ..Default::default()
     };
-    spool(doc, dc, &info, first..last, actual, annotations, canceled)
+    spool(
+        doc,
+        dc,
+        &info,
+        prepared.pages,
+        actual,
+        annotations,
+        canceled,
+    )
 }
 
 fn spool(
@@ -123,14 +150,16 @@ fn spool(
                 .safe_bitmap_width(i, 4096)?
                 .min((w * quality / 72.).ceil().max(1.) as u32);
             let img = doc.render_with_flags(i, width, 0x800 | i32::from(annotations))?;
-            let mut bmi = BITMAPINFO::default();
-            bmi.bmiHeader = BITMAPINFOHEADER {
-                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: img.width as i32,
-                biHeight: -(img.height as i32),
-                biPlanes: 1,
-                biBitCount: 32,
-                biCompression: BI_RGB.0,
+            let bmi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: img.width as i32,
+                    biHeight: -(img.height as i32),
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
                 ..Default::default()
             };
             unsafe {
@@ -198,7 +227,7 @@ pub(super) fn check_virtual(doc: &PdfDocument, file: &std::path::Path) {
     let path = HSTRING::from(file.as_os_str());
     let info = DOCINFOW {
         cbSize: std::mem::size_of::<DOCINFOW>() as i32,
-        lpszDocName: w!("FolioFerry QA"),
+        lpszDocName: w!("PaperSail QA"),
         lpszOutput: PCWSTR(path.as_ptr()),
         ..Default::default()
     };

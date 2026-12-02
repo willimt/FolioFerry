@@ -5,7 +5,7 @@ use std::io;
 use tempfile::NamedTempFile;
 pub(crate) mod forms;
 mod outlines;
-mod print;
+pub(crate) mod print;
 use outlines::{OutputOutline, SourceOutline};
 
 pub(crate) enum Job {
@@ -17,7 +17,7 @@ pub(crate) enum Job {
         actual_size: bool,
         annotations: bool,
         title: String,
-        owner: usize,
+        prepared: print::PreparedPrint,
     },
     Assemble {
         pages: Vec<usize>,
@@ -249,10 +249,10 @@ impl PdfDocument {
                 actual_size,
                 annotations,
                 title,
-                owner,
+                prepared,
             } => {
                 doc.permission(4, tr("文档权限不允许打印"))?;
-                print::print(doc, &title, actual_size, annotations, owner, &canceled)
+                print::print_prepared(doc, prepared, &title, actual_size, annotations, &canceled)
             }
             Job::Assemble {
                 pages,
@@ -535,7 +535,7 @@ pub(super) fn check_workflows(engine: &PdfEngine, source: &PdfDocument) {
         );
         assert!(forms::fields(&shared, page).unwrap()[0].1.value.is_empty());
     }
-    if std::env::var_os("FOLIOFERRY_TEST_PRINT").is_some() {
+    if std::env::var_os("PAPERSAIL_TEST_PRINT").is_some() {
         let output = tmp.path().join("virtual-printer.pdf");
         print::check_virtual(&filled, &output);
         let printed = engine.open(&output, None).unwrap();
@@ -543,7 +543,9 @@ pub(super) fn check_workflows(engine: &PdfEngine, source: &PdfDocument) {
         let bits = printed.render(0, 700).unwrap();
         assert!(
             bits.bgra
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .filter(|p| p[0] < 100 && p[1] < 100 && p[2] < 100)
                 .count()
                 > 100

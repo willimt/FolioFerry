@@ -22,7 +22,7 @@ pub(super) fn english(source: &str) -> Option<&'static str> {
         "最近打开" => "Recent documents",
         "页面像素数据不完整。" => "The page image is incomplete.",
         "PDF 工作线程已停止，请重新启动阅读器。" => {
-            "The PDF worker stopped. Restart FolioFerry to continue."
+            "The PDF worker stopped. Restart PaperSail to continue."
         }
         "PDF 中没有可显示的页面。" => "This PDF has no pages to display.",
         "文件选择窗口已断开。" => "The file picker closed unexpectedly.",

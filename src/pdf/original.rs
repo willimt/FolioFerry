@@ -154,8 +154,15 @@ pub(super) fn check_original(engine: &PdfEngine, doc: &PdfDocument) {
         y: 0.3,
         text: "原文件测试".into(),
     };
-    edit.export_markup(&staged, &[], &[note], &[], &[], &[], std::iter::once(&edit))
-        .unwrap();
+    edit.export_markup(
+        &staged,
+        super::highlights::MarkupSlice {
+            notes: &[note],
+            ..Default::default()
+        },
+        std::iter::once(&edit),
+    )
+    .unwrap();
     let reopened = edit
         .replace_original(&staged, std::iter::once(&edit))
         .unwrap();
@@ -180,7 +187,11 @@ pub(super) fn check_original(engine: &PdfEngine, doc: &PdfDocument) {
     let next = tempfile::tempdir_in(folder.path()).unwrap();
     let stage = next.path().join("new.pdf");
     reopened
-        .export_markup(&stage, &[], &[], &[], &[], &[], std::iter::once(&reopened))
+        .export_markup(
+            &stage,
+            super::highlights::MarkupSlice::default(),
+            std::iter::once(&reopened),
+        )
         .unwrap();
     let bytes = fs::read(&source).unwrap();
     assert!(

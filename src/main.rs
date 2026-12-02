@@ -6,6 +6,7 @@ mod find_input;
 mod i18n;
 mod instance;
 mod pdf;
+mod persistence;
 mod preferences;
 mod reader;
 mod session;
@@ -28,20 +29,21 @@ fn show_error(message: String) {
         MessageBoxW(
             None,
             &HSTRING::from(message),
-            &HSTRING::from(i18n::tr("页渡 · FolioFerry")),
+            &HSTRING::from("PaperSail"),
             MB_OK | MB_ICONERROR,
         );
     }
 }
 
 fn main() {
-    let prefs = preferences::Preferences::load().unwrap_or_default();
-    i18n::set_language(prefs.language);
     let paths: Vec<_> = std::env::args_os().skip(1).map(PathBuf::from).collect();
     let requests = match instance::connect(&paths, update::launch_active) {
         Ok(Some(requests)) => requests,
         Ok(None) => return,
         Err(error) => {
+            if let Ok(exe) = std::env::current_exe() {
+                i18n::set_language(i18n::Language::installation_default(&exe));
+            }
             show_error(crate::tr_format!(
                 "无法连接到阅读窗口：{error}",
                 "Could not connect to the reader window: {error}"
@@ -49,6 +51,9 @@ fn main() {
             return;
         }
     };
+    // A launch forwarded to an older running reader must not migrate its live profile.
+    let prefs = preferences::Preferences::load().unwrap_or_default();
+    i18n::set_language(prefs.language);
     Application::new().run(move |cx: &mut App| {
         settings_ui::updates::init(&prefs, cx);
         cx.on_window_closed(|cx| {
@@ -69,7 +74,7 @@ fn main() {
             ))),
             window_min_size: Some(size(px(550.), px(400.))),
             titlebar: Some(TitlebarOptions {
-                title: Some(i18n::tr("页渡 · FolioFerry").into()),
+                title: Some("PaperSail".into()),
                 appears_transparent: true,
                 ..Default::default()
             }),
@@ -109,8 +114,8 @@ fn main() {
             }
             Err(err) => {
                 show_error(crate::tr_format!(
-                    "无法创建页渡 · FolioFerry 窗口：{err}",
-                    "Could not create the FolioFerry window: {err}"
+                    "无法创建 PaperSail 窗口：{err}",
+                    "Could not create the PaperSail window: {err}"
                 ));
                 cx.quit();
             }

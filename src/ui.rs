@@ -20,8 +20,11 @@ use std::{
 mod commands;
 mod definition;
 mod doc_tools;
+mod footer;
 mod header;
 mod highlights;
+pub(crate) use highlights::draft::{draft_summary, prune_stale_drafts};
+mod keyboard;
 mod library;
 mod links;
 pub(super) mod markup;
@@ -29,9 +32,12 @@ mod notes;
 mod outline_panel;
 mod page_number;
 mod page_sizes;
+mod page_wheel;
 mod properties;
 mod reading_modes;
 mod reference;
+mod render_cache;
+use render_cache::{Raster, raster_bounds, raster_layer};
 mod search;
 mod selection;
 mod sidebar;
@@ -51,6 +57,7 @@ use viewport::{Layout, WheelAnchor};
 
 #[derive(Clone, Copy)]
 struct Colors {
+    dark: bool,
     chrome: Hsla,
     paper: Hsla,
     panel: Hsla,
@@ -85,6 +92,7 @@ impl Colors {
     fn new(prefs: &Preferences, dark: bool) -> Self {
         let colors = prefs.palette.resolve(&prefs.custom_theme, dark);
         Self {
+            dark,
             chrome: rgb(colors.chrome).into(),
             paper: rgb(colors.paper).into(),
             panel: rgb(colors.panel).into(),
@@ -105,93 +113,19 @@ impl Colors {
     }
 }
 
-struct Raster {
-    label: String,
-    image: Arc<RenderImage>,
-    enhanced_text: bool,
-    links: Rc<[PageLink]>,
-    notes: Vec<crate::pdf::notes::EmbeddedNote>,
-    marks: Vec<crate::pdf::highlights::EmbeddedMark>,
-    text_boxes: Vec<crate::pdf::graphics::Graphic>,
-    hidden_text_boxes: Vec<usize>,
-    bytes: usize,
+#[derive(Default)]
+struct OverlayAnchors {
+    recent: Rc<Cell<Bounds<Pixels>>>,
+    reading_mode: Rc<Cell<Bounds<Pixels>>>,
+    palette: Rc<Cell<Bounds<Pixels>>>,
+    markup: Rc<Cell<Bounds<Pixels>>>,
+    tools: Rc<Cell<Bounds<Pixels>>>,
 }
 
-// GPUI's image painter floors the device origin and ceils the device extent.
-// Use points inside those rounding intervals so fractional DPI round trips do
-// not stretch a bitmap by a pixel or open seams between adjacent tiles.
-fn raster_bounds(
-    origin: Point<Pixels>,
-    offset: Point<u32>,
-    extent: Size<u32>,
-    scale: f32,
-) -> Bounds<Pixels> {
-    let position = |v: Pixels, offset: u32| {
-        px(((f32::from(v) * scale).round() + offset as f32 + 0.25) / scale)
-    };
-    Bounds::new(
-        point(position(origin.x, offset.x), position(origin.y, offset.y)),
-        extent.map(|v| px((v as f32 - 0.25) / scale)),
-    )
-}
-
-fn raster_layer(image: Arc<RenderImage>, display_size: Size<f32>) -> impl IntoElement {
-    canvas(
-        |_, _, _| (),
-        move |bounds, _, window, _| {
-            let scale = window.scale_factor();
-            let extent = display_size.map(|v| (v * scale).round().max(1.) as u32);
-            let target = raster_bounds(bounds.origin, point(0, 0), extent, scale);
-            let _ = window.paint_image(target, Default::default(), image, 0, false);
-        },
-    )
-    .size_full()
-}
-
-impl Raster {
-    fn make_image(width: u32, height: u32, bgra: Vec<u8>) -> Result<Arc<RenderImage>, String> {
-        // PDFium and GPUI both use BGRA. RgbaImage is GPUI's byte container.
-        let buffer = image::RgbaImage::from_raw(width, height, bgra)
-            .ok_or_else(|| tr("页面像素数据不完整。").to_string())?;
-        Ok(Arc::new(RenderImage::new([image::Frame::new(buffer)])))
-    }
-    fn new(page: Page, hidden_text_boxes: Vec<usize>) -> Result<Self, String> {
-        let bitmap = page.bitmap;
-        let bytes = bitmap.bgra.len()
-            + bitmap
-                .marks
-                .iter()
-                .map(|m| {
-                    size_of_val(m)
-                        + m.rects.capacity() * size_of::<crate::pdf::SearchRect>()
-                        + m.quads.capacity() * size_of::<[[f32; 2]; 4]>()
-                })
-                .sum::<usize>()
-            + bitmap
-                .text_boxes
-                .iter()
-                .map(|g| {
-                    size_of_val(g)
-                        + g.caption.as_ref().map_or(0, String::capacity)
-                        + g.paths.capacity() * size_of::<Vec<crate::pdf::graphics::Vertex>>()
-                        + g.paths
-                            .iter()
-                            .map(|path| path.capacity() * size_of::<crate::pdf::graphics::Vertex>())
-                            .sum::<usize>()
-                })
-                .sum::<usize>();
-        Ok(Self {
-            label: bitmap.label,
-            image: Self::make_image(bitmap.width, bitmap.height, bitmap.bgra)?,
-            enhanced_text: page.enhanced_text,
-            links: bitmap.links.into(),
-            notes: bitmap.notes,
-            marks: bitmap.marks,
-            text_boxes: bitmap.text_boxes,
-            hidden_text_boxes,
-            bytes,
-        })
-    }
+#[derive(Default)]
+struct LinkHistory {
+    back: VecDeque<links::LinkOrigin>,
+    forward: Vec<links::LinkOrigin>,
 }
 
 use definition::Definition;
@@ -222,11 +156,11 @@ pub(crate) struct Reader {
     page: usize,
     page_entry: Option<page_number::PageEntry>,
     navigation_target: Option<usize>,
-    link_history: VecDeque<links::LinkOrigin>,
-    link_forward: Vec<links::LinkOrigin>,
+    links: LinkHistory,
     count: usize,
     zoom: Zoom,
     opening: bool,
+    restoring_session_tab: bool,
     busy_picker: bool,
     render_task: Option<(usize, Task<()>)>,
     page_interaction_task: Option<Task<()>>,
@@ -245,6 +179,7 @@ pub(crate) struct Reader {
     viewport_width: f32,
     viewport_height: f32,
     wheel_remainder: f32,
+    page_wheel: page_wheel::PageWheel,
     wheel_anchor: Option<(Zoom, WheelAnchor)>,
     definition: Option<Definition>,
     selection: selection::Selection,
@@ -253,14 +188,10 @@ pub(crate) struct Reader {
     can_annotate: bool,
     search: SearchState,
     recent_open: bool,
-    recent_anchor: Rc<Cell<Bounds<Pixels>>>,
     recent_selected: usize,
     recent_scroll: ScrollHandle,
     reading_mode_cursor: Option<usize>,
-    reading_mode_anchor: Rc<Cell<Bounds<Pixels>>>,
-    palette_anchor: Rc<Cell<Bounds<Pixels>>>,
-    markup_anchor: Rc<Cell<Bounds<Pixels>>>,
-    tools_anchor: Rc<Cell<Bounds<Pixels>>>,
+    anchors: OverlayAnchors,
     pages_open: bool,
     workspace_sidebar_width: Rc<Cell<Option<u16>>>,
     sidebar_drag: Option<sidebar::Resize>,
@@ -316,7 +247,7 @@ impl Reader {
             });
             let icon = Arc::new(Image::from_bytes(
                 ImageFormat::Png,
-                include_bytes!("../assets/icons/FolioFerry.png").to_vec(),
+                include_bytes!("../assets/icons/PaperSail.png").to_vec(),
             ));
             (prefs, session, icon)
         };
@@ -355,6 +286,7 @@ impl Reader {
             viewport_height: 0.,
             viewport_width: 0.,
             wheel_remainder: 0.,
+            page_wheel: Default::default(),
             wheel_anchor: None,
             layout: Layout::default(),
             sizes: Vec::new(),
@@ -367,10 +299,10 @@ impl Reader {
             page: 0,
             page_entry: None,
             navigation_target: None,
-            link_history: VecDeque::new(),
-            link_forward: Vec::new(),
+            links: LinkHistory::default(),
             count: 0,
             opening: false,
+            restoring_session_tab: false,
             busy_picker: false,
             render_task: None,
             page_interaction_task: None,
@@ -387,14 +319,10 @@ impl Reader {
             can_annotate: false,
             search: SearchState::new(cx),
             recent_open: false,
-            recent_anchor: Default::default(),
             recent_selected: 0,
             recent_scroll: ScrollHandle::new(),
             reading_mode_cursor: None,
-            reading_mode_anchor: Default::default(),
-            palette_anchor: Default::default(),
-            markup_anchor: Default::default(),
-            tools_anchor: Default::default(),
+            anchors: OverlayAnchors::default(),
             pages_open: window.viewport_size().width >= px(820.),
             workspace_sidebar_width,
             sidebar_drag: None,
@@ -477,11 +405,17 @@ impl Reader {
                         r.flush_position();
                         r.reset_images(None, cx);
                         r.reference = None;
-                        if r.remember_open_file
-                            && let Err(e) = r.session.opened(&path)
-                        {
-                            r.message = e;
+                        if r.remember_open_file {
+                            let history = if r.restoring_session_tab {
+                                r.session.restored(&path)
+                            } else {
+                                r.session.opened(&path)
+                            };
+                            if let Err(e) = history {
+                                r.message = e;
+                            }
                         }
+                        r.restoring_session_tab = false;
                         let remembered = r
                             .prefs
                             .remember_position
@@ -506,12 +440,13 @@ impl Reader {
                         r.page_sizes = page_sizes::PageSizeLoader::new(r.count, opened.measured);
                         r.restore_markup_draft(draft, cx);
                         r.wheel_remainder = 0.;
+                        r.page_wheel = Default::default();
                         r.wheel_anchor = None;
                         r.outline = Default::default();
                         r.page = position.page.min(r.count - 1);
                         r.navigation_target = initial.map(|_| r.page);
-                        r.link_history.clear();
-                        r.link_forward.clear();
+                        r.links.back.clear();
+                        r.links.forward.clear();
                         r.zoom = position.zoom_mode(r.prefs.default_zoom);
                         r.view_mode = position.view_mode.unwrap_or(r.prefs.default_view);
                         r.fit_page = position.fit_page;
@@ -665,23 +600,6 @@ impl Reader {
         }
     }
 
-    fn cancel_renders(&mut self, mut window: Option<&mut Window>, cx: &mut Context<Self>) {
-        if let Some(reference) = &mut self.reference {
-            reference.tiles.clear(window.as_deref_mut(), cx);
-        }
-        self.tiles.clear(window, cx);
-        self.generation += 1;
-        self.render_task = None;
-        self.failed.clear();
-    }
-
-    fn reset_images(&mut self, mut window: Option<&mut Window>, cx: &mut Context<Self>) {
-        self.cancel_renders(window.as_deref_mut(), cx);
-        for (_, old) in self.cache.drain() {
-            cx.drop_image(old.image, window.as_deref_mut());
-        }
-    }
-
     pub(crate) fn apply_preferences(&mut self, prefs: Preferences, cx: &mut Context<Self>) {
         if self.prefs.enhance_text != prefs.enhance_text {
             // Keep the visible page in place until its replacement is ready.
@@ -740,10 +658,8 @@ impl Reader {
         if let (Some(path), Some(position)) = (&self.path, self.current_position()) {
             // Avoid rewriting progress when the view has not moved.
             if self.last_saved_position != Some(position) {
-                match self.session.update_position(path, position) {
-                    Ok(()) => self.last_saved_position = Some(position),
-                    Err(error) => self.message = error,
-                }
+                self.last_saved_position = Some(position);
+                crate::persistence::save_position(path.clone(), position);
             }
         }
     }
@@ -784,6 +700,9 @@ impl Reader {
             }
     }
     fn prepare_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.layout.mode != self.view_mode {
+            self.page_wheel = Default::default();
+        }
         let width = self.reading_width(window);
         let height = (f32::from(window.viewport_size().height) - self.chrome_height()).max(1.);
         let single = self
@@ -910,105 +829,6 @@ impl Reader {
         self.measure_page_sizes(cx);
     }
 
-    fn prepare_rasters(&mut self, view: Viewport, window: &mut Window, cx: &mut Context<Self>) {
-        let visible = self.visible.clone();
-        let nearby = visible.start.saturating_sub(1)..(visible.end + 1).min(self.count);
-        let sizes = &self.sizes;
-        let enhance_text = self.prefs.enhance_text;
-        let is_current = |index: usize, raster: &Raster| {
-            let actual = raster.image.size(0);
-            raster.enhanced_text == enhance_text
-                && (u32::from(actual.width), u32::from(actual.height))
-                    == view.raster_size(sizes[index])
-        };
-        self.cache.retain(|i, raster| {
-            if visible.contains(i) || (nearby.contains(i) && is_current(*i, raster)) {
-                return true;
-            }
-            cx.drop_image(raster.image.clone(), Some(window));
-            false
-        });
-        if !self.failed.is_empty() {
-            let mut failed = std::mem::take(&mut self.failed);
-            failed.retain(|i, hidden| nearby.contains(i) && self.hidden_text_boxes(*i) == *hidden);
-            self.failed = failed;
-        }
-        if let Some((i, _)) = &self.render_task {
-            if nearby.contains(i) {
-                return;
-            }
-            self.generation += 1;
-            self.render_task = None;
-        }
-        // Keep the actual viewport resident. Preload one neighboring page in
-        // either direction only while the extra textures fit the cache budget.
-        let cached_bytes = self.cache.values().map(|r| r.bytes).sum::<usize>();
-        let next = visible
-            .clone()
-            .chain(nearby.filter(|i| !visible.contains(i)))
-            .find_map(|i| {
-                let hidden = self.hidden_text_boxes(i);
-                if self.cache.get(&i).is_some_and(|raster| {
-                    is_current(i, raster) && raster.hidden_text_boxes == hidden
-                }) || self.failed.contains_key(&i)
-                {
-                    return None;
-                }
-                if visible.contains(&i) {
-                    return Some((i, hidden));
-                }
-                let (w, h) = view.raster_size(sizes[i]);
-                let bytes = w as usize * h as usize * 4;
-                (cached_bytes.saturating_add(bytes) <= 64 * 1024 * 1024).then_some((i, hidden))
-            });
-        let Some((index, hidden)) = next else {
-            return;
-        };
-        let result =
-            self.worker
-                .render(self.document_id, index, view, enhance_text, hidden.clone());
-        let generation = self.generation;
-        let task = cx.spawn(async move |this, cx| {
-            let page = result
-                .await
-                .unwrap_or_else(|_| Err(tr("PDF 工作线程已停止。").into()));
-            let _ = this.update(cx, |r, cx| {
-                if r.generation != generation {
-                    return;
-                }
-                r.render_task = None;
-                if r.hidden_text_boxes(index) != hidden {
-                    cx.notify();
-                    return;
-                }
-                let first_preview = r.cache.is_empty() && r.failed.is_empty();
-                match page.and_then(|page| Raster::new(page, hidden.clone())) {
-                    Ok(raster) => {
-                        r.failed.remove(&index);
-                        if r.cache
-                            .get(&index)
-                            .is_some_and(|old| old.hidden_text_boxes != raster.hidden_text_boxes)
-                        {
-                            r.tiles.invalidate_page(index, cx);
-                        }
-                        if let Some(old) = r.cache.insert(index, raster) {
-                            cx.drop_image(old.image, None);
-                        }
-                    }
-                    Err(e) => {
-                        r.message = e;
-                        r.failed.insert(index, hidden);
-                    }
-                }
-                if first_preview {
-                    cx.emit(TabRequest::ContinueOpening);
-                }
-                cx.notify();
-            });
-        });
-        self.render_task = Some((index, task));
-    }
-
     fn go_to(&mut self, index: usize, cx: &mut Context<Self>) {
         if self.count == 0 || self.opening {
             return;
@@ -1124,150 +944,6 @@ impl Reader {
         cx.emit(TabRequest::PreferencesChanged);
     }
 
-    fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.reading_modes_key(event, window, cx) {
-            return;
-        }
-        if self.bookmark_rename_key(event, window, cx) {
-            return;
-        }
-        if self.selection_menu_key(event, window, cx) {
-            return;
-        }
-        let k = &event.keystroke;
-        if k.modifiers.control && !k.modifiers.alt && !k.modifiers.shift && k.key == "," {
-            if !event.is_held {
-                self.open_settings(None, cx);
-            }
-            cx.stop_propagation();
-            return;
-        }
-        if self.page_entry_key(event, window, cx) {
-            return;
-        }
-        if self.snapshot_key(event, window, cx) {
-            return;
-        }
-        if self.recent_open && self.recent_key(event, window, cx) {
-            return;
-        }
-        if self.palette.open && self.palette_key(event, window, cx) {
-            return;
-        }
-        if self.unlock_key(event, window, cx) {
-            return;
-        }
-        if self.doc_tools_key(event, window, cx) {
-            return;
-        }
-        if self.markup_key(event, window, cx) {
-            return;
-        }
-        if self.note_key(event, window, cx) {
-            return;
-        }
-        let editing_query =
-            self.search.visible && self.search.input.focus_handle(cx).is_focused(window);
-        if !editing_query && self.palette_key(event, window, cx) {
-            return;
-        }
-        if editing_query && self.search.input.read(cx).is_composing() {
-            return;
-        }
-        match (k.modifiers.control, k.key.as_str()) {
-            (false, "delete")
-                if !editing_query
-                    && self.focus.is_focused(window)
-                    && self.selected_mark_editable() =>
-            {
-                self.remove_selected_mark(cx);
-            }
-            (false, "escape") if !editing_query && self.selected_mark_color().is_some() => {
-                self.clear_selected_mark();
-                cx.notify();
-            }
-            (true, "h") if k.modifiers.shift && !k.modifiers.alt && !editing_query => {
-                self.mark_selection(cx);
-            }
-            (true, "z") if !k.modifiers.alt && !editing_query => {
-                self.step_annotation_history(k.modifiers.shift, cx);
-            }
-            (true, "y") if !k.modifiers.alt && !editing_query => {
-                self.step_annotation_history(true, cx);
-            }
-            (true, "s") if !k.modifiers.alt && !editing_query && !event.is_held => {
-                self.save_annotations(window, cx);
-            }
-            (true, "c") if !editing_query && !k.modifiers.alt => self.copy_selection(cx),
-            (true, "f") if self.count > 0 => self.show_search(window, cx),
-            (false, "enter") if editing_query => self.step_search(k.modifiers.shift, cx),
-            (false, "f3") if self.search.visible => self.step_search(k.modifiers.shift, cx),
-            (false, "f12") if !event.is_held => self.toggle_pages(window, cx),
-            (false, "tab") => {
-                if k.modifiers.shift {
-                    window.focus_prev()
-                } else {
-                    window.focus_next()
-                }
-            }
-            (true, "tab") if !k.modifiers.alt => cx.emit(TabRequest::Cycle(k.modifiers.shift)),
-            (true, "w") if !k.modifiers.alt && !k.modifiers.shift && !event.is_held => {
-                cx.emit(TabRequest::Close)
-            }
-            (true, "o") if !k.modifiers.alt && !k.modifiers.shift && !event.is_held => {
-                self.pick(window, cx)
-            }
-            (true, "+" | "=") if !k.modifiers.alt => self.resize_page(25, window, cx),
-            (true, "-") if !k.modifiers.alt => self.resize_page(-25, window, cx),
-            (true, "0") if !k.modifiers.alt => self.reset_zoom(cx),
-            (false, "escape") => {
-                if self.recent_open {
-                    self.recent_open = false;
-                    cx.notify();
-                } else if self.definition.is_some() {
-                    self.cancel_page_interaction();
-                    cx.notify();
-                } else if !editing_query
-                    && !self.focus_mode
-                    && window.viewport_size().width < px(820.)
-                    && (self.pages_open || self.search.results_open)
-                {
-                    self.toggle_pages(window, cx);
-                } else if self.selection.desired.is_some() && !editing_query {
-                    self.selection = Default::default();
-                    cx.notify();
-                } else if self.search.visible {
-                    self.close_search(window, cx);
-                } else if self.zen_mode && !event.is_held {
-                    self.toggle_zen(window, cx);
-                }
-            }
-            _ if editing_query => return,
-            (false, "left" | "right")
-                if k.modifiers.alt && !k.modifiers.shift && !k.modifiers.platform =>
-            {
-                self.step_link_history(k.key == "right", window, cx);
-            }
-            _ if k.modifiers.alt || k.modifiers.platform || k.modifiers.shift => return,
-            (false, "right") => self.turn(1, window, cx),
-            (false, "left") => self.turn(-1, window, cx),
-            (false, "pageup" | "pagedown") => {
-                if let Some(page) = viewport::adjacent_spread(
-                    self.view_mode,
-                    self.page,
-                    self.count,
-                    k.key == "pagedown",
-                ) {
-                    self.go_to(page, cx);
-                }
-            }
-            (false, "home") if self.count > 0 => self.go_to(0, cx),
-            (false, "end") if self.count > 0 => self.go_to(self.count - 1, cx),
-            _ => return,
-        }
-        cx.stop_propagation();
-    }
-
     fn button(
         &self,
         name: &'static str,
@@ -1303,7 +979,7 @@ impl Reader {
         let anchor = if self.focus_mode {
             Bounds::default()
         } else {
-            self.recent_anchor.get()
+            self.anchors.recent.get()
         };
         let left = anchor
             .left()
@@ -1322,7 +998,7 @@ impl Reader {
             .occlude()
             .shadow_md()
             .on_mouse_down_out(cx.listener(|r, e: &MouseDownEvent, _, cx| {
-                if r.focus_mode || !r.recent_anchor.get().contains(&e.position) {
+                if r.focus_mode || !r.anchors.recent.get().contains(&e.position) {
                     r.recent_open = false;
                     cx.notify();
                 }
@@ -1362,33 +1038,24 @@ impl Reader {
             )
     }
 
-    fn zoom_wheel(&mut self, event: &ScrollWheelEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn document_wheel(&mut self, event: &ScrollWheelEvent, w: &mut Window, cx: &mut Context<Self>) {
+        if self.view_mode == viewport::ViewMode::Single && !event.modifiers.modified() {
+            self.wheel_remainder = 0.;
+            if let Some(pages) = self.page_wheel.pages(event) {
+                cx.stop_propagation();
+                if pages != 0 {
+                    self.turn(pages, w, cx);
+                }
+            }
+            return;
+        }
+        self.page_wheel = Default::default();
         if !event.modifiers.control || event.modifiers.alt {
             self.wheel_remainder = 0.;
             return;
         }
         let delta = match event.delta {
-            ScrollDelta::Lines(lines) => {
-                // GPUI reports a Windows wheel notch multiplied by the user's scroll-line setting.
-                use windows::Win32::UI::WindowsAndMessaging::{
-                    SPI_GETWHEELSCROLLLINES, SystemParametersInfoW,
-                };
-                let mut lines_per_notch = 0_u32;
-                let result = unsafe {
-                    SystemParametersInfoW(
-                        SPI_GETWHEELSCROLLLINES,
-                        0,
-                        Some((&raw mut lines_per_notch).cast()),
-                        Default::default(),
-                    )
-                };
-                let step = if result.is_ok() && lines_per_notch > 0 {
-                    lines_per_notch as f32
-                } else {
-                    3.
-                };
-                lines.y / step * 10.
-            }
+            ScrollDelta::Lines(lines) => page_wheel::notches(lines.y) * 10.,
             ScrollDelta::Pixels(pixels) => f32::from(pixels.y) * 0.2,
         };
         if delta == 0. {
@@ -1457,9 +1124,9 @@ impl Reader {
             .relative()
             .flex_none()
             .w(px(self.layout.width))
-            // Handle modified input before the parent scrolls, including blank space below a short PDF.
+            // Handle page turns and zoom before the parent scrolls, including below a short PDF.
             .h(px(self.layout.height.max(self.viewport_height)))
-            .on_scroll_wheel(cx.listener(Self::zoom_wheel))
+            .on_scroll_wheel(cx.listener(Self::document_wheel))
             .child(self.selection_mouse_capture(cx));
         for index in range {
             if self.view_mode == viewport::ViewMode::Single && index != self.layout.single {
@@ -1472,11 +1139,12 @@ impl Reader {
                 .top(px(slot.top))
                 .left(px(left))
                 .w(px(slot.width))
-                .h(px(slot.height))
-                .bg(rgb(0xffffff))
-                .shadow_sm();
+                .h(px(slot.height));
             if let Some(raster) = self.cache.get(&index) {
                 let page = sheet
+                    .bg(rgb(0xffffff))
+                    .shadow_sm()
+                    .when(!c.dark, |d| d.border_1().border_color(c.line))
                     .id(("page-sheet", index))
                     .cursor(if self.notes.placing || self.markup_hint().is_some() {
                         CursorStyle::Crosshair
@@ -1516,11 +1184,14 @@ impl Reader {
                 };
                 extent = extent.child(
                     sheet
+                        .bg(c.paper)
+                        .border_1()
+                        .border_color(c.line)
                         .flex()
                         .items_center()
                         .justify_center()
                         .text_sm()
-                        .text_color(rgb(0x777777))
+                        .text_color(c.muted)
                         .child(crate::tr_format!(
                             "第 {} 页 · {label}",
                             "Page {} · {label}",
@@ -1612,17 +1283,19 @@ impl Render for Reader {
             .when(self.zen_mode, |r| {
                 r.child(self.zen_title_bar(c, window, cx))
             });
-        if self.document_tab && !self.focus_mode {
-            if let Some(workspace) = self.workspace.upgrade() {
-                let width = self.file_tools_width(window);
-                root = root.child(workspace.read(cx).tab_bar(
-                    workspace.downgrade(),
-                    c,
-                    window,
-                    width,
-                    self.file_tools(c, width, cx),
-                ));
-            }
+        if self.document_tab
+            && !self.focus_mode
+            && let Some(workspace) = self.workspace.upgrade()
+        {
+            let width = self.sidebar_header_width(window);
+            root = root.child(workspace.read(cx).tab_bar(
+                workspace.downgrade(),
+                c,
+                window,
+                &self.prefs.ui_font,
+                width,
+                self.sidebar_header(c, width),
+            ));
         }
         if self.search.visible {
             root = root.child(self.search_bar(c, cx));
@@ -1671,121 +1344,8 @@ impl Render for Reader {
                 })
                 .when(panel, |d| d.child(self.sidebar_divider(c, panel_width, cx))),
         );
-        let file = self
-            .path
-            .as_ref()
-            .and_then(|p| p.file_name())
-            .map(|v| v.to_string_lossy().into_owned());
-        let status = if self.page_entry.as_ref().is_some_and(|entry| entry.invalid) {
-            crate::tr_format!(
-                "请输入 1 至 {} 之间的页码。",
-                "Enter a page number from 1 to {}.",
-                self.count
-            )
-        } else if self.saving_annotations() {
-            tr("正在保存批注副本…").to_owned()
-        } else if self.notes.placing {
-            tr("点击页面放置便签，Esc 取消").to_string()
-        } else if let Some(error) = &self.selection.error {
-            error.clone()
-        } else if let Some(hint) = self.selected_mark_hint() {
-            hint
-        } else if !self.message.is_empty() {
-            self.message.clone()
-        } else if let Some(hint) = self.markup_hint() {
-            hint.to_owned()
-        } else if self.opening {
-            tr("正在载入页面…").into()
-        } else {
-            file.unwrap_or_else(|| tr("就绪").into())
-        };
-        let mut footer = div()
-            .h(px(28.))
-            .px_2()
-            .flex_shrink_0()
-            .bg(c.chrome)
-            .border_t_1()
-            .border_color(c.line)
-            .flex()
-            .items_center()
-            .gap(px(if window.viewport_size().width < px(820.) {
-                2.
-            } else {
-                6.
-            }))
-            .text_color(c.muted)
-            .text_size(gpui::rems(12. / 16.))
-            .when(self.count > 0, |d| {
-                d.child(self.header_button(
-                    (
-                        "pages",
-                        "\u{e8a0}",
-                        if panel {
-                            tr("收起侧栏（F12）")
-                        } else {
-                            tr("展开文档导航侧栏（F12）")
-                        },
-                    ),
-                    None,
-                    panel,
-                    c,
-                    |r, w, cx| r.toggle_pages(w, cx),
-                    cx,
-                ))
-            })
-            .when(!self.link_history.is_empty(), |d| {
-                d.child(self.header_button(
-                    ("link-back", "\u{e72b}", tr("返回跳转前的位置（Alt+←）")),
-                    None,
-                    false,
-                    c,
-                    |r, w, cx| r.step_link_history(false, w, cx),
-                    cx,
-                ))
-            })
-            .when(!self.link_forward.is_empty(), |d| {
-                d.child(self.header_button(
-                    (
-                        "link-forward",
-                        "\u{e72a}",
-                        tr("前往下一个跳转位置（Alt+→）"),
-                    ),
-                    None,
-                    false,
-                    c,
-                    |r, w, cx| r.step_link_history(true, w, cx),
-                    cx,
-                ))
-            })
-            .child(self.saved_copy_link(c, cx).unwrap_or_else(|| {
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .child(status)
-                    .into_any_element()
-            }));
-        footer = self.annotation_controls(footer, c, window, cx);
-        if self.count > 0 {
-            footer = footer
-                .when(window.viewport_size().width >= px(730.), |d| {
-                    d.child(self.header_button(
-                        ("fit-width", "\u{e9a6}", tr("适合宽度 / 恢复比例")),
-                        None,
-                        self.zoom.is_fit_width() && !self.fit_page,
-                        c,
-                        |r, _, cx| r.toggle_fit_width(cx),
-                        cx,
-                    ))
-                })
-                .child(self.zoom_control(c, cx))
-                .child(header::divider(c))
-                .child(self.page_step_button(true, c, cx))
-                .child(self.page_number_control(c, cx))
-                .child(self.page_step_button(false, c, cx));
-        }
         if !self.focus_mode {
-            root = root.child(footer);
+            root = root.child(self.footer_bar(panel, c, window, cx));
         }
         if let Some(panel) = self.markup_panel(c, window, cx) {
             root = root.child(panel);

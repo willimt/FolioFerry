@@ -293,7 +293,7 @@ impl Reader {
                         .items_center()
                         .rounded_sm()
                         .font_family("Segoe MDL2 Assets")
-                        .text_size(px(12.))
+                        .text_size(gpui::rems(12. / 16.))
                         .text_color(if enabled {
                             c.muted
                         } else {

@@ -103,7 +103,7 @@ impl SettingsWindow {
             ))),
             window_min_size: Some(size(px(520.).min(width), px(360.).min(height))),
             titlebar: Some(TitlebarOptions {
-                title: Some(tr("页渡 · FolioFerry 设置").into()),
+                title: Some(tr("PaperSail 设置").into()),
                 appears_transparent: true,
                 ..Default::default()
             }),
@@ -265,7 +265,7 @@ impl Render for SettingsWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.title_language != language() {
             self.title_language = language();
-            window.set_window_title(tr("页渡 · FolioFerry 设置"));
+            window.set_window_title(tr("PaperSail 设置"));
         }
         let prefs = &self.reader.read(cx).prefs;
         let family = prefs.ui_font.clone();

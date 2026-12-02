@@ -238,12 +238,13 @@ impl Drop for Runtime {
 pub struct PdfEngine(Rc<Runtime>);
 
 fn library_path() -> Result<PathBuf, String> {
-    if let Some(value) = std::env::var_os("FOLIOFERRY_PDFIUM_DLL")
+    if let Some(value) = std::env::var_os("PAPERSAIL_PDFIUM_DLL")
+        .or_else(|| std::env::var_os("FOLIOFERRY_PDFIUM_DLL"))
         .or_else(|| std::env::var_os("PAPERRIPPLE_PDFIUM_DLL"))
     {
         let path = PathBuf::from(value);
         if !path.is_absolute() {
-            return Err(tr("FOLIOFERRY_PDFIUM_DLL 必须是 DLL 的绝对路径").into());
+            return Err(tr("PAPERSAIL_PDFIUM_DLL 必须是 DLL 的绝对路径").into());
         }
         return Ok(path);
     }
@@ -252,15 +253,15 @@ fn library_path() -> Result<PathBuf, String> {
     if path.is_file() {
         return Ok(path);
     }
-    if cfg!(any(debug_assertions, test)) {
-        if let Some(root) = option_env!("CARGO_MANIFEST_DIR") {
-            let vendor = Path::new(root).join("vendor/pdfium/pdfium.dll");
-            if vendor.is_file() {
-                return Ok(vendor);
-            }
+    if cfg!(any(debug_assertions, test))
+        && let Some(root) = option_env!("CARGO_MANIFEST_DIR")
+    {
+        let vendor = Path::new(root).join("vendor/pdfium/pdfium.dll");
+        if vendor.is_file() {
+            return Ok(vendor);
         }
     }
-    Err(tr("找不到 PDF 引擎，请将 x64 pdfium.dll 放在 FolioFerry.exe 旁边。").into())
+    Err(tr("找不到 PDF 引擎，请将 x64 pdfium.dll 放在 PaperSail.exe 旁边。").into())
 }
 
 pub(crate) const PASSWORD_REQUIRED: &str = "请输入此 PDF 的打开密码";
@@ -332,6 +333,7 @@ impl PdfEngine {
         }
         Ok(PdfDocument {
             selection_pages: Default::default(),
+            form_env: Default::default(),
             editable_annotation_indices: Default::default(),
             handle,
             path: path.to_owned(),
@@ -414,8 +416,9 @@ impl Drop for OwnedHandle {
 }
 
 pub struct PdfDocument {
-    // Release text pages first, then the document, its mapped bytes and its DLL.
+    // Release text pages and form environment first, then the document, its mapped bytes and its DLL.
     selection_pages: std::cell::RefCell<std::collections::VecDeque<Rc<selection::SelectionPage>>>,
+    form_env: std::cell::RefCell<Option<doc_tools::forms::FormEnv>>,
     // Only used for pages being edited. Entries identify editable annotations, independent of the render mask.
     editable_annotation_indices:
         std::cell::RefCell<std::collections::VecDeque<(usize, Rc<[usize]>)>>,
@@ -675,19 +678,19 @@ impl PdfDocument {
             raw,
             close: api.FPDFBitmap_Destroy,
         };
-        let draw_content = |target| unsafe {
+        let draw_content = |target, region: RasterRegion| unsafe {
             (api.FPDF_RenderPageBitmap)(
                 target,
                 page,
-                -(x as i32),
-                -(y as i32),
-                page_width as i32,
-                page_height as i32,
+                -(region.x as i32),
+                -(region.y as i32),
+                region.page_width as i32,
+                region.page_height as i32,
                 0,
                 flags,
             );
         };
-        draw_content(bitmap.raw);
+        draw_content(bitmap.raw, area);
         if enhanced_text && let Some(text) = &self.runtime.screen_text {
             // The synchronous native draw has returned. Reborrow the same
             // bitmap storage before PDFium paints the widget layer into it.
@@ -838,7 +841,7 @@ mod tests {
         )
         .unwrap();
         let name = format!(
-            "FolioFerry_泥沙_{}_{}.pdf",
+            "PaperSail_泥沙_{}_{}.pdf",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -937,7 +940,7 @@ mod tests {
         }
         super::snapshot::check_fixture(&document);
         super::links::check_fixture_links(&document);
-        super::screen_text::check_rendering(&document);
+        super::screen_text::check_rendering(&engine, &document);
         super::selection::check_fixture_selection(&document);
         super::highlights::check_export(&engine, &document, &file.0);
         super::notes::check_export(&engine, &document, &file.0);
@@ -982,7 +985,13 @@ mod tests {
             let page = document.render(index, 200).unwrap();
             assert_eq!((page.width, page.height), (200, height));
             assert_eq!(page.bgra.len(), (200 * height * 4) as usize);
-            assert!(page.bgra.chunks_exact(4).any(|p| p[0] < 60 && p[3] == 255));
+            assert!(
+                page.bgra
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .any(|p| p[0] < 60 && p[3] == 255)
+            );
             assert_eq!(
                 document.word_at(index, x, y).unwrap().as_deref(),
                 Some("sediment")

@@ -41,32 +41,28 @@ pub(crate) fn register() -> Result<(), String> {
     };
     let icon = format!("\"{}\",0", launcher.display());
     let command = format!("\"{}\" \"%1\"", launcher.display());
-    let caps = r"Software\FolioFerry\Capabilities";
+    let caps = r"Software\PaperSail\Capabilities";
     for (key, name, value) in [
-        (r"Software\Classes\FolioFerry.PDF", "", tr("PDF 文档")),
+        (r"Software\Classes\PaperSail.PDF", "", tr("PDF 文档")),
         (
-            r"Software\Classes\FolioFerry.PDF\DefaultIcon",
+            r"Software\Classes\PaperSail.PDF\DefaultIcon",
             "",
             icon.as_str(),
         ),
         (
-            r"Software\Classes\FolioFerry.PDF\shell\open\command",
+            r"Software\Classes\PaperSail.PDF\shell\open\command",
             "",
             command.as_str(),
         ),
-        (caps, "ApplicationName", tr("页渡 · FolioFerry")),
-        (
-            caps,
-            "ApplicationDescription",
-            tr("页渡 · FolioFerry PDF 阅读器"),
-        ),
+        (caps, "ApplicationName", "PaperSail"),
+        (caps, "ApplicationDescription", tr("PaperSail PDF 阅读器")),
         (caps, "ApplicationIcon", icon.as_str()),
         (
-            r"Software\FolioFerry\Capabilities\FileAssociations",
+            r"Software\PaperSail\Capabilities\FileAssociations",
             ".pdf",
-            "FolioFerry.PDF",
+            "PaperSail.PDF",
         ),
-        (r"Software\RegisteredApplications", "FolioFerry", caps),
+        (r"Software\RegisteredApplications", "PaperSail", caps),
     ] {
         set(key, name, value).map_err(|e| e.to_string())?;
     }

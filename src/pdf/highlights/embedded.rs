@@ -255,11 +255,10 @@ pub(super) fn check_slanted_highlight(
     before
         .export_markup(
             &output,
-            &[],
-            &[],
-            &[],
-            &[],
-            std::slice::from_ref(&edit),
+            super::MarkupSlice {
+                mark_edits: std::slice::from_ref(&edit),
+                ..Default::default()
+            },
             std::iter::once(&before),
         )
         .unwrap();

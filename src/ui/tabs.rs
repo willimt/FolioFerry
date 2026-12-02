@@ -22,8 +22,45 @@ pub(super) use recently_closed::ClosedView;
 use recently_closed::{ClosedTab, RecentlyClosed};
 
 pub(super) const BAR_HEIGHT: f32 = 34.;
-const TAB_WIDTH: f32 = 170.;
+const TAB_MIN_WIDTH: f32 = 112.;
+const TAB_MAX_WIDTH: f32 = 228.;
 const TAB_CLOSE_WIDTH: f32 = 22.;
+
+fn visible_tab_range(
+    widths: &[f32],
+    active: usize,
+    available: f32,
+) -> (std::ops::Range<usize>, bool) {
+    if widths.is_empty() {
+        return (0..0, false);
+    }
+    let total: f32 = widths.iter().sum();
+    if total <= available {
+        return (0..widths.len(), false);
+    }
+    let budget = (available - 56.).max(TAB_MIN_WIDTH);
+    let active = active.min(widths.len() - 1);
+    let mut start = active;
+    let mut end = active + 1;
+    let mut used = widths[active];
+    loop {
+        let mut extended = false;
+        if start > 0 && used + widths[start - 1] <= budget {
+            start -= 1;
+            used += widths[start];
+            extended = true;
+        }
+        if end < widths.len() && used + widths[end] <= budget {
+            used += widths[end];
+            end += 1;
+            extended = true;
+        }
+        if !extended {
+            break;
+        }
+    }
+    (start..end, true)
+}
 
 fn evict_previews(
     mut pages: Vec<(usize, usize)>,
@@ -42,22 +79,6 @@ fn evict_previews(
     })
 }
 
-#[cfg(test)]
-mod cache_tests {
-    #[test]
-    fn parked_tabs_share_one_budget_and_prefer_the_last_visible_page() {
-        let mut budget = 64;
-        let first: Vec<_> =
-            super::evict_previews(vec![(3, 12), (1, 32), (2, 40)], &(2..4), 2, &mut budget)
-                .collect();
-        assert_eq!(first, vec![1]);
-        let second: Vec<_> =
-            super::evict_previews(vec![(10, 16), (11, 12)], &(10..12), 10, &mut budget).collect();
-        assert_eq!(second, vec![10]);
-        assert_eq!(budget, 0);
-    }
-}
-
 pub(super) enum TabRequest {
     Open(Vec<PathBuf>),
     OpenFromSettings(PathBuf),
@@ -65,6 +86,7 @@ pub(super) enum TabRequest {
     PreferencesChanged,
     ContinueOpening,
     ClearHistory,
+    ClearUnusedDrafts,
     ReopenClosed,
     ToggleFullscreen,
     Cycle(bool),
@@ -78,6 +100,10 @@ impl EventEmitter<TabRequest> for Reader {}
 impl Reader {
     pub(crate) fn request_history_clear(&self, cx: &mut Context<Self>) {
         cx.emit(TabRequest::ClearHistory);
+    }
+
+    pub(crate) fn request_draft_cleanup(&self, cx: &mut Context<Self>) {
+        cx.emit(TabRequest::ClearUnusedDrafts);
     }
 
     pub(crate) fn open_from_settings(
@@ -184,6 +210,7 @@ impl Workspace {
         cx.on_app_quit(|ws, cx| {
             ws.save_placement();
             ws.flush_all(cx);
+            crate::persistence::flush_blocking();
             async {}
         })
         .detach();
@@ -300,21 +327,17 @@ impl Workspace {
         if self.placement_changed
             && let Some(state) = &self.window_state
         {
-            match state.save() {
-                Ok(()) => self.placement_changed = false,
-                Err(error) => eprintln!("Could not save the window placement: {error}"),
-            }
+            self.placement_changed = false;
+            crate::persistence::save_window_state(state.clone());
         }
     }
 
-    fn save_tabs(&self, cx: &mut Context<Self>) {
+    fn save_tabs(&self, _cx: &mut Context<Self>) {
         let snapshot = TabSession::from_open_tabs(
             self.tabs.iter().map(|tab| (&tab.path, tab.in_session)),
             self.active,
         );
-        if let Err(e) = snapshot.save() {
-            self.report(e, cx);
-        }
+        crate::persistence::save_tabs(snapshot);
     }
 
     pub fn open_paths(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
@@ -465,6 +488,7 @@ impl Workspace {
             r.recent_open = false;
             r.palette.open = false;
             r.end_snapshot();
+            r.page_wheel = Default::default();
             r.dismiss_doc_tools();
             r.markup.close_panel();
             r.stop_drawing();
@@ -492,7 +516,7 @@ impl Workspace {
     }
 
     fn update_window_title(&self, window: &mut Window) {
-        let brand = tr("页渡 · FolioFerry");
+        let brand = "PaperSail";
         if let Some(name) = self
             .tabs
             .get(self.active)
@@ -506,8 +530,10 @@ impl Workspace {
 
     fn start_pending(tab: &mut DocumentTab, cx: &mut Context<Self>) {
         if std::mem::take(&mut tab.pending_open) {
-            tab.reader
-                .update(cx, |r, cx| r.start_open(tab.path.clone(), cx));
+            tab.reader.update(cx, |r, cx| {
+                r.restoring_session_tab = tab.in_session;
+                r.start_open(tab.path.clone(), cx);
+            });
         }
     }
 
@@ -606,6 +632,25 @@ impl Workspace {
                         });
                     }
                 }
+            }
+            TabRequest::ClearUnusedDrafts => {
+                let active: std::collections::HashSet<String> = self
+                    .tabs
+                    .iter()
+                    .filter_map(|t| t.reader.read(cx).draft_filename())
+                    .collect();
+                let outcome = crate::ui::highlights::draft::clear_unused_drafts(&active);
+                self.welcome.update(cx, |r, cx| {
+                    r.message = match outcome {
+                        Ok(0) => tr("当前没有需要清理的残留批注草稿。").into(),
+                        Ok(count) => crate::tr_format!(
+                            "已清理 {count} 个残留批注草稿。",
+                            "Removed {count} unused annotation drafts."
+                        ),
+                        Err(error) => error,
+                    };
+                    cx.notify();
+                });
             }
             TabRequest::ReopenClosed => self.reopen_tab(window, cx),
             TabRequest::Open(paths) => self.open_paths(paths.clone(), window, cx),
@@ -740,35 +785,68 @@ impl Workspace {
         handle: WeakEntity<Self>,
         c: Colors,
         window: &Window,
-        tools_width: f32,
-        tools: Div,
+        ui_font: &str,
+        sidebar_width: f32,
+        sidebar_header: Div,
     ) -> Div {
-        let width = f32::from(window.viewport_size().width) - tools_width;
-        let tab_width = if self.tabs.len() == 1 {
-            216.
+        let available =
+            (f32::from(window.viewport_size().width) - sidebar_width).max(TAB_MIN_WIDTH);
+        let font_size = window.rem_size() * (12. / 16.);
+        let tab_font = font(ui_font.to_owned());
+        let text_system = window.text_system();
+        let widths: Vec<f32> = self
+            .tabs
+            .iter()
+            .map(|tab| {
+                let name = tab
+                    .path
+                    .file_name()
+                    .unwrap_or(tab.path.as_os_str())
+                    .to_string_lossy()
+                    .into_owned();
+                let run = TextRun {
+                    len: name.len(),
+                    font: tab_font.clone(),
+                    color: c.ink,
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                let text_w = f32::from(
+                    text_system
+                        .shape_line(SharedString::from(name), font_size, &[run], None)
+                        .width,
+                );
+                let chrome =
+                    12. + 12. + 4. + 4. + TAB_CLOSE_WIDTH + 6. + if tab.dirty { 10. } else { 0. };
+                (text_w + chrome).ceil().clamp(TAB_MIN_WIDTH, TAB_MAX_WIDTH)
+            })
+            .collect();
+        let (range, overflow) = visible_tab_range(&widths, self.active, available);
+        let max_single = if overflow {
+            (available - 56.).max(TAB_MIN_WIDTH)
         } else {
-            TAB_WIDTH
+            available
         };
-        let fits = |available: f32| (available / tab_width).floor().max(1.) as usize;
-        let overflow = self.tabs.len() > fits(width);
-        let capacity = fits(if overflow { width - 56. } else { width });
-        let first = (self.active + 1).saturating_sub(capacity);
         let mut bar = div()
             .h(px(BAR_HEIGHT))
             .flex()
             .items_center()
             .flex_none()
-            .border_b_1()
-            .border_color(c.line)
             .bg(c.panel)
-            .child(tools);
-        let mut wrapper = window
-            .text_system()
-            .line_wrapper(font("Microsoft YaHei UI"), px(12.));
-        // Reserve the button, 12/4 px padding, 4 px gap and the right divider.
-        for (index, tab) in self.tabs.iter().enumerate().skip(first).take(capacity) {
+            .child(sidebar_header);
+        let mut wrapper = text_system.line_wrapper(tab_font, font_size);
+        // Reserve the icon, 12/4 px padding, 4 px gap, close button, and the right divider.
+        for (index, tab) in self
+            .tabs
+            .iter()
+            .enumerate()
+            .skip(range.start)
+            .take(range.len())
+        {
+            let tab_width = widths[index].min(max_single);
             let name_width =
-                px(tab_width - TAB_CLOSE_WIDTH - 40. - if tab.dirty { 10. } else { 0. });
+                px((tab_width - TAB_CLOSE_WIDTH - 40. - if tab.dirty { 10. } else { 0. }).max(24.));
             let active = index == self.active;
             let name = tab
                 .path
@@ -810,13 +888,15 @@ impl Workspace {
                     .pl(px(12.))
                     .pr(px(4.))
                     .gap(px(4.))
-                    .relative()
                     .border_r_1()
+                    .when(!active, |d| d.border_b_1())
                     .border_color(c.line)
                     .text_color(if active { c.ink } else { c.muted })
-                    .when(active, |d| d.bg(c.paper))
-                    .when(!active && menu_target, |d| d.bg(c.canvas))
-                    .when(!active, |d| d.hover(move |d| d.bg(c.canvas)))
+                    .when(active, |d| d.bg(c.canvas))
+                    .when(!active && menu_target, |d| d.bg(c.muted.opacity(0.12)))
+                    .when(!active, |d| {
+                        d.hover(move |d| d.bg(c.muted.opacity(0.08)).text_color(c.ink))
+                    })
                     .cursor_pointer()
                     .on_mouse_down(MouseButton::Right, move |event, window, cx| {
                         window.prevent_default();
@@ -859,31 +939,20 @@ impl Workspace {
                             .justify_center()
                             .rounded_sm()
                             .text_color(c.muted)
-                            .hover(move |d| d.bg(c.canvas).text_color(c.ink))
+                            .hover(move |d| d.bg(c.muted.opacity(0.16)).text_color(c.ink))
                             .cursor_pointer()
                             .on_click(move |_, window, cx| {
                                 cx.stop_propagation();
                                 let _ = close.update(cx, |ws, cx| ws.close_tab(index, window, cx));
                             })
                             .font_family("Segoe MDL2 Assets")
-                            .text_size(px(9.))
+                            .text_size(gpui::rems(9. / 16.))
                             .child("\u{e711}"),
-                    )
-                    .when(active, |d| {
-                        d.child(
-                            div()
-                                .absolute()
-                                .bottom_0()
-                                .left_0()
-                                .right_0()
-                                .h(px(1.))
-                                .bg(c.selection_background(0.8)),
-                        )
-                    }),
+                    ),
             );
         }
+        bar = bar.child(div().flex_1().h_full().border_b_1().border_color(c.line));
         if overflow {
-            bar = bar.child(div().flex_1());
             for (back, label) in [(true, "‹"), (false, "›")] {
                 let owner = handle.clone();
                 bar = bar.child(
@@ -894,6 +963,8 @@ impl Workspace {
                         .flex()
                         .items_center()
                         .justify_center()
+                        .border_b_1()
+                        .border_color(c.line)
                         .cursor_pointer()
                         .text_color(c.muted)
                         .hover(move |d| d.bg(c.canvas))
@@ -905,5 +976,36 @@ impl Workspace {
             }
         }
         bar
+    }
+}
+
+#[cfg(test)]
+mod cache_tests {
+    #[test]
+    fn parked_tabs_share_one_budget_and_prefer_the_last_visible_page() {
+        let mut budget = 64;
+        let first: Vec<_> =
+            super::evict_previews(vec![(3, 12), (1, 32), (2, 40)], &(2..4), 2, &mut budget)
+                .collect();
+        assert_eq!(first, vec![1]);
+        let second: Vec<_> =
+            super::evict_previews(vec![(10, 16), (11, 12)], &(10..12), 10, &mut budget).collect();
+        assert_eq!(second, vec![10]);
+        assert_eq!(budget, 0);
+    }
+
+    #[test]
+    fn visible_tab_range_fits_content_widths_and_centers_active_on_overflow() {
+        assert_eq!(super::visible_tab_range(&[], 0, 500.), (0..0, false));
+        assert_eq!(
+            super::visible_tab_range(&[120., 180., 140.], 1, 500.),
+            (0..3, false)
+        );
+        // With 380 px total, overflow reserves 56 px -> 324 px budget.
+        // Active index 2 (120) expands left (140 -> 260) then rejects 150 (> 324).
+        assert_eq!(
+            super::visible_tab_range(&[150., 140., 120., 160.], 2, 380.),
+            (1..3, true)
+        );
     }
 }

@@ -13,7 +13,7 @@ pub(crate) struct Properties {
 }
 fn wide(mut get: impl FnMut(*mut c_void, u32) -> u32) -> String {
     let len = get(ptr::null_mut(), 0);
-    if !(2..=131072).contains(&len) || len % 2 != 0 {
+    if !(2..=131072).contains(&len) || !len.is_multiple_of(2) {
         return String::new();
     }
     let mut buf = vec![0u16; len as usize / 2];

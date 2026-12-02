@@ -1,4 +1,4 @@
-FolioFerry optional English–Chinese dictionary
+PaperSail optional English–Chinese dictionary
 
 ECDICT by skywind3000 and its contributors
 Copyright (c) 2025 Linwei
@@ -8,19 +8,19 @@ Source revision: 39cfb9672c0906b63569e0453c2e6abfb9ab182a
 Source file: https://raw.githubusercontent.com/skywind3000/ECDICT/39cfb9672c0906b63569e0453c2e6abfb9ab182a/ecdict.csv
 Source SHA-256: d1ecbdf9ee2b920afb6f430ca6b6bb9f559588cf0dff86e04bd255f9390843cc
 
-FolioFerry selects English headwords (including internal hyphens and
+PaperSail selects English headwords (including internal hyphens and
 apostrophes) with a nonempty translation. The word list contains the
 lowercase headword, Chinese translation and pronunciation. Entries are
 sorted by headword, with the first eligible spelling retained on duplicates.
 This revision yields 399,980 entries. The uncompressed UTF-8 TSV has SHA-256
 fd8fd789bd209d9ef1e166ce92f847462c34f9fe524e4b8266c0b55678242030.
-Source and transformation: scripts/prepare-ecdict.py in the FolioFerry
+Source and transformation: scripts/prepare-ecdict.py in the PaperSail
 repository. The downloadable asset is ecdict-en-zh-v1.tsv.gz.
 The published gzip bytes were built with CPython 3.12.14 and zlib 1.3.2.
 
 The phrase supplement, ecdict-phrases-en-zh-v1.tsv.gz, contains
 358,536 multiword entries from the same ECDICT revision and one additional
-FolioFerry entry ("attention mechanism"). To reproduce the uncompressed
+PaperSail entry ("attention mechanism"). To reproduce the uncompressed
 TSV, run scripts/prepare-ecdict.py with --phrases and the pinned source.
 The filter accepts ASCII headwords with internal spaces, apostrophes or
 hyphens, collapses repeated whitespace, and limits headwords to 128 bytes.

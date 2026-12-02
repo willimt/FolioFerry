@@ -333,14 +333,19 @@ fn link_regions(api: &Api, page: Raw, link: Raw) -> Vec<LinkRegion> {
                 continue;
             }
             let mut corners = [[0.; 2]; 4];
-            let valid = q.chunks_exact(2).zip(&mut corners).all(|(xy, out)| {
-                if let Some(p) = project(api, page, xy[0], xy[1]) {
-                    *out = p;
-                    true
-                } else {
-                    false
-                }
-            });
+            let valid = q
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .zip(&mut corners)
+                .all(|(xy, out)| {
+                    if let Some(p) = project(api, page, xy[0], xy[1]) {
+                        *out = p;
+                        true
+                    } else {
+                        false
+                    }
+                });
             if let Some(region) = valid.then(|| LinkRegion::from_points(corners)).flatten() {
                 regions.push(region);
             }
@@ -353,11 +358,9 @@ fn link_regions(api: &Api, page: Raw, link: Raw) -> Vec<LinkRegion> {
         if let (Some([x0, y0]), Some([x1, y1])) = (
             project(api, page, left, top),
             project(api, page, right, bottom),
-        ) {
-            if let Some(region) = LinkRegion::from_points([[x0, y0], [x0, y1], [x1, y0], [x1, y1]])
-            {
-                regions.push(region);
-            }
+        ) && let Some(region) = LinkRegion::from_points([[x0, y0], [x0, y1], [x1, y0], [x1, y1]])
+        {
+            regions.push(region);
         }
     }
     regions

@@ -27,11 +27,15 @@ impl Language {
             return Self::default();
         };
         let root = crate::update::install_root(directory);
-        let path = root.join("FolioFerry.install.ini");
-        let path = if path.is_file() {
-            path
-        } else {
-            root.join("PaperRipple.install.ini")
+        let Some(path) = [
+            "PaperSail.install.ini",
+            "FolioFerry.install.ini",
+            "PaperRipple.install.ini",
+        ]
+        .into_iter()
+        .map(|name| root.join(name))
+        .find(|path| path.is_file()) else {
+            return Self::default();
         };
         let mut value = [0u16; 8];
         let count = unsafe {
@@ -43,7 +47,7 @@ impl Language {
                 &HSTRING::from(path.as_os_str()),
             )
         };
-        if &value[..count as usize] == [b'e' as u16, b'n' as u16] {
+        if value[..count as usize] == [b'e' as u16, b'n' as u16] {
             Self::En
         } else {
             Self::ZhCn
@@ -76,6 +80,17 @@ pub(crate) fn tr(source: &'static str) -> &'static str {
     }
 }
 
+#[macro_export]
+macro_rules! tr_format {
+    ($zh:literal, $en:literal $(, $($args:tt)*)?) => {
+        if $crate::i18n::language().is_english() {
+            format!($en $(, $($args)*)?)
+        } else {
+            format!($zh $(, $($args)*)?)
+        }
+    };
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -105,15 +120,4 @@ mod tests {
             (Language::ZhCn, 125)
         );
     }
-}
-
-#[macro_export]
-macro_rules! tr_format {
-    ($zh:literal, $en:literal $(, $($args:tt)*)?) => {
-        if $crate::i18n::language().is_english() {
-            format!($en $(, $($args)*)?)
-        } else {
-            format!($zh $(, $($args)*)?)
-        }
-    };
 }

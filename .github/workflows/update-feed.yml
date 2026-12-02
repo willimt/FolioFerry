@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Published release tag with a FolioFerry-windows-x64.zip asset
+        description: Published release tag with a PaperSail-windows-x64.zip asset
         required: true
         type: string
 permissions:
@@ -24,16 +24,17 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.tag || github.event.release.tag_name }}
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
           if ($env:RELEASE_TAG -notmatch '^v?(\d+\.\d+\.\d+)$') { throw 'Expected a stable semantic version tag.' }
           $version = $Matches[1]
           $archive = Join-Path $env:RUNNER_TEMP 'release'
-          gh release download $env:RELEASE_TAG --repo $env:GITHUB_REPOSITORY --pattern FolioFerry-windows-x64.zip --dir $archive
-          Expand-Archive -LiteralPath (Join-Path $archive 'FolioFerry-windows-x64.zip') -DestinationPath $archive
-          $portable = Join-Path $archive 'FolioFerry'
-          if ((Get-Item -LiteralPath (Join-Path $portable 'FolioFerry.exe')).VersionInfo.ProductVersion -ne $version) {
+          gh release download $env:RELEASE_TAG --repo $env:GITHUB_REPOSITORY --pattern PaperSail-windows-x64.zip --dir $archive
+          Expand-Archive -LiteralPath (Join-Path $archive 'PaperSail-windows-x64.zip') -DestinationPath $archive
+          $portable = Join-Path $archive 'PaperSail'
+          if ((Get-Item -LiteralPath (Join-Path $portable 'PaperSail.exe')).VersionInfo.ProductVersion -ne $version) {
             throw 'Tag and executable version differ.'
           }
           $site = Join-Path $env:RUNNER_TEMP 'update-site'
@@ -46,9 +47,18 @@ jobs:
           } else {
             git worktree add --orphan -b updates $site
           }
-          ./scripts/build-update-feed.ps1 -PortableDirectory $portable -OutputDirectory $site -Version $version
+          $feedArgs = @{
+            PortableDirectory = $portable
+            OutputDirectory = $site
+            Version = $version
+            PruneUnusedBlocks = $true
+          }
+          if ($env:UPDATE_SIGNING_KEY) {
+            $feedArgs.SigningKeyBase64 = $env:UPDATE_SIGNING_KEY
+          }
+          ./scripts/build-update-feed.ps1 @feedArgs
           git -C $site config user.name 'github-actions[bot]'
           git -C $site config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git -C $site add -- .gitattributes folioferry.json manifest.json blocks
-          git -C $site commit -m "Publish FolioFerry $version update blocks"
+          git -C $site add -A -- .gitattributes papersail.json* folioferry.json* manifest.json* blocks
+          git -C $site commit -m "Publish PaperSail $version update blocks"
           git -C $site push origin HEAD:refs/heads/updates

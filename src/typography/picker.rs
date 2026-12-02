@@ -59,7 +59,7 @@ fn open(
         display_id: display.map(|d| d.id()),
         window_bounds: Some(WindowBounds::Windowed(Bounds::new(origin, extent))),
         titlebar: Some(TitlebarOptions {
-            title: Some(format!("{} · FolioFerry", tr("字体和字号")).into()),
+            title: Some(format!("{} · PaperSail", tr("字体和字号")).into()),
             appears_transparent: true,
             ..Default::default()
         }),
@@ -316,7 +316,7 @@ impl Render for Picker {
                         div()
                             .flex_none()
                             .font_family("Segoe MDL2 Assets")
-                            .text_size(px(13.))
+                            .text_size(gpui::rems(13. / 16.))
                             .text_color(muted)
                             .child("\u{e721}"),
                     )

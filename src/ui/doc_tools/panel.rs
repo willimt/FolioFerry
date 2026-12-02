@@ -48,7 +48,7 @@ impl Reader {
             .child(
                 div()
                     .font_family("Segoe MDL2 Assets")
-                    .text_size(px(13.))
+                    .text_size(gpui::rems(13. / 16.))
                     .text_color(c.muted)
                     .child(glyph),
             )
@@ -259,7 +259,7 @@ impl Reader {
         let width = (f32::from(bounds.width) - 16.)
             .min(if at_root { 268. } else { 386. })
             .max(1.);
-        let anchor = self.tools_anchor.get();
+        let anchor = self.anchors.tools.get();
         let left = if self.focus_mode || anchor.size.width == px(0.) {
             f32::from(bounds.width) - width - 8.
         } else {
@@ -342,7 +342,7 @@ impl Reader {
                 .flex()
                 .flex_col()
                 .on_mouse_down_out(cx.listener(|r, e: &MouseDownEvent, w, cx| {
-                    if r.focus_mode || !r.tools_anchor.get().contains(&e.position) {
+                    if r.focus_mode || !r.anchors.tools.get().contains(&e.position) {
                         r.close_doc_tools(w, cx);
                     }
                 }))

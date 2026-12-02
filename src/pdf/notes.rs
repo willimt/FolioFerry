@@ -3,7 +3,8 @@ use crate::i18n::tr;
 use std::{ffi::CStr, ptr};
 
 const TEXT_SUBTYPE: i32 = 1;
-const OWNER_KEY: &CStr = c"FolioFerryNoteVersion";
+const OWNER_KEY: &CStr = c"PaperSailNoteVersion";
+const LEGACY_OWNER_KEY: &CStr = c"FolioFerryNoteVersion";
 pub(crate) const MAX_NOTE_UNITS: usize = 32_768;
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
@@ -68,7 +69,14 @@ fn write_contents(api: &Api, annot: Raw, text: &str) -> Result<(), String> {
         return Err(tr("便签正文过长").into());
     }
     let wide: Vec<_> = text.encode_utf16().chain(Some(0)).collect();
-    if unsafe { (api.FPDFAnnot_SetStringValue)(annot, c"Contents".as_ptr(), wide.as_ptr()) } == 0 {
+    // FolioFerry checks its owner key before allowing changes to Contents.
+    let ok = unsafe {
+        (api.FPDFAnnot_SetStringValue)(annot, c"Contents".as_ptr(), wide.as_ptr()) != 0
+            && [OWNER_KEY, LEGACY_OWNER_KEY].into_iter().all(|key| {
+                (api.FPDFAnnot_SetStringValue)(annot, key.as_ptr(), [49u16, 0].as_ptr()) != 0
+            })
+    };
+    if !ok {
         return Err(tr("无法保存便签正文").into());
     }
     Ok(())
@@ -77,7 +85,7 @@ fn write_contents(api: &Api, annot: Raw, text: &str) -> Result<(), String> {
 fn editable(api: &Api, annot: Raw, flags: i32) -> bool {
     // ReadOnly, Locked or LockedContents must each prevent editing.
     flags & (64 | 128 | 512) == 0
-        && [OWNER_KEY, c"PaperRippleNoteVersion"]
+        && [OWNER_KEY, LEGACY_OWNER_KEY, c"PaperRippleNoteVersion"]
             .into_iter()
             .any(|key| string_value(api, annot, key, 1).as_deref() == Some("1"))
 }
@@ -208,8 +216,7 @@ pub(super) fn write_note(
     );
     let wide: Vec<_> = appearance.encode_utf16().chain(Some(0)).collect();
     let ok = unsafe {
-        (api.FPDFAnnot_SetStringValue)(annot.raw, OWNER_KEY.as_ptr(), [49u16, 0].as_ptr()) != 0
-            && (api.FPDFAnnot_SetFlags)(annot.raw, 4) != 0
+        (api.FPDFAnnot_SetFlags)(annot.raw, 4) != 0
             && (api.FPDFAnnot_SetRect)(annot.raw, &bounds) != 0
             && (api.FPDFAnnot_SetColor)(annot.raw, 0, 250, 214, 110, 255) != 0
             && (api.FPDFAnnot_SetAP)(annot.raw, 0, wide.as_ptr()) != 0
@@ -218,6 +225,15 @@ pub(super) fn write_note(
         return Err(tr("无法写入便签批注外观").into());
     }
     Ok(())
+}
+
+#[cfg(test)]
+pub(super) fn set_test_string(api: &Api, annot: Raw, key: &CStr, text: &str) {
+    let wide: Vec<_> = text.encode_utf16().chain(Some(0)).collect();
+    assert_ne!(
+        unsafe { (api.FPDFAnnot_SetStringValue)(annot, key.as_ptr(), wide.as_ptr()) },
+        0
+    );
 }
 
 #[cfg(test)]
@@ -328,6 +344,35 @@ pub(super) fn check_export(engine: &super::PdfEngine, doc: &PdfDocument, source:
         assert_eq!(before.notes.len(), after.notes.len());
         let found = after.notes.iter().find(|n| n.index == edit.index).unwrap();
         assert_eq!(found.text, edit.text);
+    }
+    let api = &revised.runtime.api;
+    let old_copy = dir.path().join("folioferry-notes.pdf");
+    for edit in &edits {
+        let page = revised.page(edit.page).unwrap();
+        let annot = OwnedHandle {
+            raw: unsafe { (api.FPDFPage_GetAnnot)(page.raw, edit.index as i32) },
+            close: api.FPDFPage_CloseAnnot,
+        };
+        assert!(!annot.raw.is_null());
+        // The old editor requires its own owner key and writes standard Contents.
+        for key in [c"PaperSailNoteVersion", c"FolioFerryNoteVersion"] {
+            assert_eq!(string_value(api, annot.raw, key, 1).as_deref(), Some("1"));
+        }
+        set_test_string(api, annot.raw, c"Contents", "Revised by FolioFerry");
+    }
+    super::highlights::save_document(
+        api,
+        revised.handle.raw,
+        &mut std::fs::File::create(&old_copy).unwrap(),
+        true,
+    )
+    .unwrap();
+    let reopened = engine.open(&old_copy, None).unwrap();
+    for edit in &edits {
+        let raster = reopened.render(edit.page, 240).unwrap();
+        let note = raster.notes.iter().find(|n| n.index == edit.index).unwrap();
+        assert!(note.editable);
+        assert_eq!(note.text, "Revised by FolioFerry");
     }
     assert_eq!(std::fs::read(source).unwrap(), original);
 }

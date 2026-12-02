@@ -106,11 +106,13 @@ impl Reader {
             return self.worker.export_markup(
                 self.document_id,
                 path,
-                highlights,
-                notes,
-                edits,
-                graphics,
-                mark_edits,
+                crate::reader::MarkupBatch {
+                    highlights,
+                    notes,
+                    edits,
+                    graphics,
+                    mark_edits,
+                },
             );
         }
         let (tx, rx) = futures_channel::oneshot::channel();
@@ -144,11 +146,13 @@ impl Reader {
         let pending = self.worker.export_markup(
             self.document_id,
             staged.clone(),
-            highlights,
-            notes,
-            edits,
-            graphics,
-            mark_edits,
+            crate::reader::MarkupBatch {
+                highlights,
+                notes,
+                edits,
+                graphics,
+                mark_edits,
+            },
         );
         cx.spawn(async move |this, cx| {
             let _tmp = tmp;
@@ -273,21 +277,49 @@ impl Reader {
         if !self.can_start_document_tool(cx) {
             return;
         }
+        let count = self.count;
+        let actual_size = self.tools.actual;
+        let annotations = !self.tools.hide_annots;
         let title = self
             .path
             .as_ref()
             .and_then(|p| p.file_name())
             .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "FolioFerry".into());
-        self.run_tool(
-            Job::Print {
-                actual_size: self.tools.actual,
-                annotations: !self.tools.hide_annots,
-                title,
-                owner: unsafe { GetActiveWindow() } as usize,
-            },
-            cx,
-        );
+            .unwrap_or_else(|| "PaperSail".into());
+        let owner = unsafe { GetActiveWindow() } as usize;
+        let (tx, rx) = futures_channel::oneshot::channel();
+        self.tools.busy = true;
+        self.tools.status = tr("选择打印机…").into();
+        self.message = self.tools.status.clone();
+        cx.notify();
+        std::thread::spawn(move || {
+            let _ = tx.send(crate::pdf::doc_tools::print::choose_print(count, owner));
+        });
+        self.tools.task = Some(cx.spawn(async move |this, cx| {
+            let choice = rx.await;
+            let _ = this.update(cx, |r, cx| {
+                r.tools.busy = false;
+                r.tools.task = None;
+                match choice {
+                    Ok(Ok(Some(prepared))) => r.run_tool(
+                        Job::Print {
+                            actual_size,
+                            annotations,
+                            title,
+                            prepared,
+                        },
+                        cx,
+                    ),
+                    Ok(Ok(None)) => {
+                        r.tools.status = tr("已取消打印").into();
+                        r.message = r.tools.status.clone();
+                        cx.notify();
+                    }
+                    Ok(Err(error)) => r.tool_error(error, cx),
+                    Err(_) => r.tool_error(tr("文档工具已停止").into(), cx),
+                }
+            });
+        }));
     }
     fn organize(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.tools.visible = true;

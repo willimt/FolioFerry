@@ -9,8 +9,12 @@ use gpui::{
     AnyElement, Context, Div, Entity, Focusable, FontWeight, PathPromptOptions, PromptButton,
     PromptLevel, SharedString, Stateful, Window, WindowAppearance, div, prelude::*, px, rgb,
 };
+mod annotations;
+mod appearance;
 pub(crate) mod corners;
 pub(crate) mod lookup;
+mod privacy;
+mod reading;
 mod shortcuts;
 mod theme;
 pub(crate) mod updates;
@@ -57,13 +61,13 @@ const CATEGORIES: [SettingsCategory; 7] = [
     SettingsCategory {
         label: "文件与隐私",
         icon: "\u{e72e}",
-        keywords: "最近打开 清除阅读记录 默认 pdf 应用 打开方式 设置默认应用 本机数据目录 打开目录 离线阅读 历史 files privacy reading history recent files clear storage system set default pdf app data folder open folder offline reading",
+        keywords: "最近打开 清除阅读记录 批注草稿 清理残留草稿 默认 pdf 应用 打开方式 设置默认应用 本机数据目录 打开目录 离线阅读 历史 files privacy reading history recent files clear annotation drafts clean unused storage system set default pdf app data folder open folder offline reading",
     },
     shortcuts::CATEGORY,
     SettingsCategory {
         label: "更新与关于",
         icon: "\u{e946}",
-        keywords: "页渡 folioferry 版本更新 github 仓库 打开仓库 版权 willimt 自动检查更新 更新清单地址 安装增量更新 第三方许可 查看许可 updates about software updates check for updates automatically manifest url install update github repository copyright project open repository third-party licenses view licenses",
+        keywords: "papersail 版本更新 github 仓库 打开仓库 版权 willimt 自动检查更新 更新清单地址 安装增量更新 第三方许可 查看许可 updates about software updates check for updates automatically manifest url install update github repository copyright project open repository third-party licenses view licenses",
     },
 ];
 
@@ -301,11 +305,11 @@ fn toggle(
 
 fn section_label(label: &'static str, colors: Colors) -> Div {
     div()
-        .pt(px(18.))
-        .pb(px(2.))
-        .text_size(gpui::rems(11. / 16.))
+        .pt(px(20.))
+        .pb(px(6.))
+        .text_size(gpui::rems(14. / 16.))
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(rgb(colors.muted))
+        .text_color(rgb(colors.text))
         .child(tr(label))
 }
 
@@ -662,7 +666,7 @@ impl Reader {
                                     .child(settings_icon(CATEGORIES[index].icon, colors.muted))
                                     .child(
                                         div()
-                                            .text_size(gpui::rems(16. / 16.))
+                                            .text_size(gpui::rems(1.))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .child(tr(CATEGORIES[index].label)),
                                     ),
@@ -745,369 +749,11 @@ impl Reader {
     ) -> Div {
         let mut content = div().max_w(px(760.)).mx_auto().w_full().flex().flex_col();
         match current {
-            0 => {
-                let mut languages = choice_group(colors);
-                for (label, language) in [("简体中文", Language::ZhCn), ("English", Language::En)]
-                {
-                    languages = languages.child(choice(
-                        label,
-                        self.prefs.language == language,
-                        colors,
-                        cx,
-                        move |r, cx| r.set_preference(cx, |p| p.language = language),
-                    ));
-                }
-                let columns = if window.viewport_size().width < px(650.) {
-                    2
-                } else {
-                    4
-                };
-                let presets = [
-                    ("Zed", Palette::Zed),
-                    ("雾蓝", Palette::Fresh),
-                    ("暖墨", Palette::Ink),
-                    ("自定义", Palette::Custom),
-                ];
-                let palettes = div()
-                    .flex()
-                    .flex_col()
-                    .flex_none()
-                    .gap(px(7.))
-                    .pt(px(9.))
-                    .pb(px(12.))
-                    .children(presets.chunks(columns).map(|group| {
-                        div()
-                            .flex()
-                            .flex_none()
-                            .w_full()
-                            .h(px(82.))
-                            .gap(px(7.))
-                            .children(group.iter().map(|&(name, palette)| {
-                                palette_preview(palette, name, &self.prefs, colors, cx)
-                            }))
-                    }));
-                let mut modes = choice_group(colors);
-                for (name, appearance) in [
-                    ("跟随系统", Appearance::System),
-                    ("浅色", Appearance::Light),
-                    ("深色", Appearance::Dark),
-                ] {
-                    modes = modes.child(choice(
-                        name,
-                        self.prefs.appearance == appearance,
-                        colors,
-                        cx,
-                        move |r, cx| r.set_preference(cx, |p| p.appearance = appearance),
-                    ));
-                }
-                content = content
-                    .child(section_label("工作区配色", colors))
-                    .child(palettes)
-                    .when(self.prefs.palette == Palette::Custom, |d| {
-                        d.child(theme::editor(&self.prefs.custom_theme, colors, cx))
-                    })
-                    .child(row(colors, "明暗模式", "PDF 页面保留文档原色。").child(modes))
-                    .child(row(colors, "界面语言", "").child(languages))
-                    .child(
-                        row_with_detail(
-                            colors,
-                            "界面字体",
-                            format!("{} · {} pt", self.prefs.ui_font, self.prefs.ui_font_size),
-                        )
-                        .child(
-                            button_style("选择字体和字号", false, colors)
-                                .on_click(cx.listener(|r, _, w, cx| r.choose_ui_font(w, cx))),
-                        ),
-                    );
-            }
-            1 => {
-                use crate::preferences::ViewMode::*;
-                let mut views = choice_group(colors);
-                for (label, mode) in [
-                    ("连续滚动", Continuous),
-                    ("单页", Single),
-                    ("双页", Facing),
-                    ("双页含封面", Cover),
-                ] {
-                    views = views.child(choice(
-                        label,
-                        self.prefs.default_view == mode,
-                        colors,
-                        cx,
-                        move |r, cx| r.set_preference(cx, |p| p.default_view = mode),
-                    ));
-                }
-                content = content.child(section_label("页面显示", colors)).child(
-                    row(colors, "默认页面布局", "未记录阅读位置的文档采用此布局。").child(views),
-                );
-                let mut choices = choice_group(colors);
-                for (label, value) in [("75%", 75), ("100%", 100), ("125%", 125), ("150%", 150)] {
-                    choices = choices.child(choice(
-                        label,
-                        self.prefs.default_zoom == value,
-                        colors,
-                        cx,
-                        move |r, cx| r.set_preference(cx, |p| p.default_zoom = value),
-                    ));
-                }
-                content = content
-                    .child(
-                        row(colors, "默认缩放", "应用于没有已保存阅读位置的文档。").child(choices),
-                    )
-                    .child(toggle(
-                        colors,
-                        "增强文字对比度",
-                        "让深色小字的细笔画更容易辨认。",
-                        self.prefs.enhance_text,
-                        true,
-                        cx,
-                        |p, value| p.enhance_text = value,
-                    ))
-                    .child(section_label("继续阅读", colors))
-                    .child(toggle(
-                        colors,
-                        "记住阅读位置",
-                        "再次打开同一份 PDF 时，恢复页内位置和缩放。",
-                        self.prefs.remember_position,
-                        true,
-                        cx,
-                        |p, value| p.remember_position = value,
-                    ))
-                    .child(toggle(
-                        colors,
-                        "启动时恢复标签",
-                        "重新打开上次的文档，并选中离开时的标签。",
-                        self.prefs.restore_on_startup,
-                        true,
-                        cx,
-                        |p, value| p.restore_on_startup = value,
-                    ));
-            }
-            2 => {
-                let mut choices = choice_group(colors);
-                for (label, color) in [
-                    ("黄色", HighlightColor::Yellow),
-                    ("绿色", HighlightColor::Green),
-                    ("粉色", HighlightColor::Pink),
-                ] {
-                    choices = choices.child(
-                        color_choice(
-                            label,
-                            color == self.prefs.highlight_color,
-                            color.rgb(),
-                            colors,
-                        )
-                        .on_click(cx.listener(move |reader, _, _, cx| {
-                            reader.set_preference(cx, |p| p.highlight_color = color);
-                        })),
-                    );
-                }
-                content = content.child(section_label("标记工具", colors)).child(
-                    row(colors, "默认高亮颜色", "用于下一次添加的文字高亮。").child(choices),
-                );
-                let mut pens = choice_group(colors);
-                for (i, label) in ["墨黑", "朱红", "靛蓝", "松绿"].into_iter().enumerate() {
-                    pens = pens.child(
-                        color_choice(
-                            label,
-                            self.prefs.pen_color == i,
-                            crate::ui::markup::INKS[i],
-                            colors,
-                        )
-                        .on_click(cx.listener(move |reader, _, _, cx| {
-                            reader.set_preference(cx, |p| p.pen_color = i)
-                        })),
-                    );
-                }
-                let mut weights = choice_group(colors);
-                for (label, thick) in [("细线", false), ("粗线", true)] {
-                    weights = weights.child(
-                        choice_style(label, self.prefs.thick_pen == thick, colors)
-                            .gap(px(5.))
-                            .child(
-                                div()
-                                    .w(px(12.))
-                                    .h(px(if thick { 3. } else { 1. }))
-                                    .rounded_full()
-                                    .bg(rgb(colors.text)),
-                            )
-                            .on_click(cx.listener(move |reader, _, _, cx| {
-                                reader.set_preference(cx, |p| p.thick_pen = thick)
-                            })),
-                    );
-                }
-                let mut slots = choice_group(colors);
-                for (i, label) in ["签名一", "签名二", "签名三"].into_iter().enumerate() {
-                    slots = slots.child(choice(
-                        label,
-                        self.prefs.signature_slot == i,
-                        colors,
-                        cx,
-                        move |r, cx| {
-                            if r.prefs.signature_slot == i {
-                                return;
-                            }
-                            r.set_preference(cx, |p| p.signature_slot = i);
-                            if r.prefs.signature_slot == i {
-                                r.preview_signature(cx);
-                            }
-                        },
-                    ));
-                }
-                let mut actions = div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .child(button("清空画板", false, colors, cx, |r, cx| {
-                        r.clear_signature_pad(cx)
-                    }))
-                    .child(button("保存签名", true, colors, cx, |r, cx| {
-                        r.store_signature(cx)
-                    }));
-                if self.has_saved_signature() {
-                    actions = actions
-                        .child(button("载入签名", false, colors, cx, |r, cx| {
-                            r.preview_signature(cx)
-                        }))
-                        .child(button("删除签名", false, colors, cx, |r, cx| {
-                            r.remove_signature(cx)
-                        }));
-                }
-                content = content
-                    .child(row(colors, "画笔颜色", "用于笔迹、图形和文字标记线。").child(pens))
-                    .child(row(colors, "画笔线宽", "用于笔迹和图形边框。").child(weights))
-                    .child(section_label("手写签名", colors))
-                    .child(
-                        row(colors, "签名位置", "选择一个签名位，在画板上书写并保存。")
-                            .child(slots),
-                    )
-                    .child(div().pt_3().child(self.signature_pad(cx)))
-                    .child(div().mt_2().child(actions));
-            }
-            3 => {
-                content = content.child(lookup::section(colors, self, cx));
-            }
-            4 => {
-                let history = row(colors, "最近打开", "在本机保留最近打开的 20 份 PDF。").child(
-                    button_style("清除阅读记录", false, colors).on_click(
-                        cx.listener(|reader, _, window, cx| reader.clear_history(window, cx)),
-                    ),
-                );
-                content = content
-                    .child(section_label("阅读历史", colors))
-                    .child(history);
-                if self.session.recent.is_empty() {
-                    content = content.child(
-                        div()
-                            .py_3()
-                            .text_sm()
-                            .text_color(rgb(colors.muted))
-                            .child(tr("暂无阅读记录")),
-                    );
-                }
-                for (i, file) in self.session.recent.iter().enumerate() {
-                    let path = file.path.clone();
-                    let name = path
-                        .file_name()
-                        .unwrap_or(path.as_os_str())
-                        .to_string_lossy()
-                        .into_owned();
-                    let full_path = path.display().to_string();
-                    let page = file.position.map(|p| {
-                        crate::tr_format!("第 {} 页", "Page {}", p.page.saturating_add(1))
-                    });
-                    content = content.child(
-                        div()
-                            .id(("settings-recent", i))
-                            .tab_index(0)
-                            .px_2()
-                            .py_2()
-                            .rounded_md()
-                            .cursor_pointer()
-                            .flex()
-                            .gap_3()
-                            .items_center()
-                            .hover(move |s| s.bg(rgb(colors.selected)))
-                            .focus(move |s| s.border_1().border_color(rgb(colors.accent)))
-                            .on_click(cx.listener(move |reader, _, window, cx| {
-                                reader.open_from_settings(path.clone(), window, cx)
-                            }))
-                            .child(settings_icon("\u{e8a5}", colors.muted))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .flex()
-                                    .flex_col()
-                                    .child(div().truncate().text_sm().child(name))
-                                    .child(
-                                        div()
-                                            .truncate()
-                                            .text_xs()
-                                            .text_color(rgb(colors.muted))
-                                            .child(full_path),
-                                    ),
-                            )
-                            .when_some(page, |d, page| {
-                                d.child(
-                                    div()
-                                        .flex_none()
-                                        .text_xs()
-                                        .text_color(rgb(colors.muted))
-                                        .child(page),
-                                )
-                            }),
-                    );
-                }
-                let path = data_dir()
-                    .map(|p| p.display().to_string())
-                    .unwrap_or_default();
-                content = content
-                    .child(section_label("本机存储与系统", colors))
-                    .child(
-                        row(
-                            colors,
-                            "默认 PDF 应用",
-                            "在 Windows 的默认应用设置中选择打开 PDF 的程序。",
-                        )
-                        .child(button(
-                            "设置默认应用",
-                            false,
-                            colors,
-                            cx,
-                            |r, cx| match crate::association::register() {
-                                Ok(()) => cx.open_url(
-                                    "ms-settings:defaultapps?registeredAppUser=FolioFerry",
-                                ),
-                                Err(e) => {
-                                    r.message = crate::tr_format!(
-                                        "无法注册 PDF 打开方式：{e}",
-                                        "Could not register FolioFerry for PDFs: {e}"
-                                    );
-                                    cx.notify();
-                                }
-                            },
-                        )),
-                    )
-                    .child(row_with_detail(colors, "本机数据目录", path).child(button(
-                        "打开目录",
-                        false,
-                        colors,
-                        cx,
-                        |reader, cx| {
-                            let result = data_dir().and_then(|path| {
-                                std::fs::create_dir_all(&path).map_err(|e| e.to_string())?;
-                                cx.open_with_system(&path);
-                                Ok(())
-                            });
-                            if let Err(error) = result {
-                                reader.message = error;
-                                cx.notify();
-                            }
-                        },
-                    )))
-                    .child(row(colors, "离线阅读", "文档渲染和英文查词在本机完成。"));
-            }
+            0 => content = content.child(appearance::section(self, colors, window, cx)),
+            1 => content = content.child(reading::section(self, colors, cx)),
+            2 => content = content.child(annotations::section(self, colors, cx)),
+            3 => content = content.child(lookup::section(colors, self, cx)),
+            4 => content = content.child(privacy::section(self, colors, cx)),
             _ => {
                 content = content
                     .child(
@@ -1134,9 +780,9 @@ impl Reader {
                                     .min_w_0()
                                     .child(
                                         div()
-                                            .text_size(gpui::rems(16. / 16.))
+                                            .text_size(gpui::rems(1.))
                                             .font_weight(FontWeight::SEMIBOLD)
-                                            .child(tr("页渡 · FolioFerry")),
+                                            .child("PaperSail"),
                                     )
                                     .child(
                                         div()
@@ -1159,15 +805,13 @@ impl Reader {
                         cx,
                     ))
                     .child(section_label("项目信息", colors))
-                    .child(
-                        row(colors, "GitHub 仓库", "页渡 · FolioFerry").child(button(
-                            "打开仓库",
-                            false,
-                            colors,
-                            cx,
-                            |_, cx| cx.open_url(env!("CARGO_PKG_REPOSITORY")),
-                        )),
-                    )
+                    .child(row(colors, "GitHub 仓库", "PaperSail").child(button(
+                        "打开仓库",
+                        false,
+                        colors,
+                        cx,
+                        |_, cx| cx.open_url(env!("CARGO_PKG_REPOSITORY")),
+                    )))
                     .child(updates::licenses(colors, cx));
             }
         }
@@ -1234,7 +878,7 @@ fn settings_icon(glyph: &'static str, color: u32) -> Div {
         .flex_none()
         .font_family("Segoe MDL2 Assets")
         .font_weight(FontWeight::NORMAL)
-        .text_size(px(13.))
+        .text_size(gpui::rems(13. / 16.))
         .text_color(rgb(color))
         .child(glyph)
 }

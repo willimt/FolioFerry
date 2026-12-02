@@ -11,7 +11,7 @@ use std::{
 mod clipboard;
 
 fn encode_png<W: Write>(image: &mut Snapshot, dpi: u16, destination: W) -> Result<(), String> {
-    for pixel in image.bgra.chunks_exact_mut(4) {
+    for pixel in image.bgra.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
     }
     let mut encoder = png::Encoder::new(destination, image.width, image.height);
@@ -33,36 +33,6 @@ fn encode_png<W: Write>(image: &mut Snapshot, dpi: u16, destination: W) -> Resul
 
 fn pixels_per_meter(dpi: u16) -> u32 {
     (f64::from(dpi) / 0.0254).round() as u32
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{Output, Snapshot};
-    use std::io::Cursor;
-
-    #[test]
-    fn clipboard_formats_preserve_rgba_rows_and_print_resolution() {
-        let image = Snapshot {
-            width: 1,
-            height: 2,
-            bgra: vec![3, 2, 1, 255, 30, 20, 10, 255],
-        };
-        let Output::Clipboard { dib, png } = Output::prepare(image, 300, None).unwrap() else {
-            panic!()
-        };
-        assert_eq!(&dib[40..], &[30, 20, 10, 255, 3, 2, 1, 255]);
-        assert_eq!(i32::from_le_bytes(dib[24..28].try_into().unwrap()), 11811);
-        let mut reader = png::Decoder::new(Cursor::new(png)).read_info().unwrap();
-        let dims = reader.info().pixel_dims.unwrap();
-        assert_eq!(
-            (dims.xppu, dims.yppu, dims.unit),
-            (11811, 11811, png::Unit::Meter)
-        );
-        let mut decoded = [0; 8];
-        let info = reader.next_frame(&mut decoded).unwrap();
-        assert_eq!((info.width, info.height), (1, 2));
-        assert_eq!(decoded, [1, 2, 3, 255, 10, 20, 30, 255]);
-    }
 }
 
 struct Destination {
@@ -263,5 +233,35 @@ impl Reader {
             });
         }));
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Output, Snapshot};
+    use std::io::Cursor;
+
+    #[test]
+    fn clipboard_formats_preserve_rgba_rows_and_print_resolution() {
+        let image = Snapshot {
+            width: 1,
+            height: 2,
+            bgra: vec![3, 2, 1, 255, 30, 20, 10, 255],
+        };
+        let Output::Clipboard { dib, png } = Output::prepare(image, 300, None).unwrap() else {
+            panic!()
+        };
+        assert_eq!(&dib[40..], &[30, 20, 10, 255, 3, 2, 1, 255]);
+        assert_eq!(i32::from_le_bytes(dib[24..28].try_into().unwrap()), 11811);
+        let mut reader = png::Decoder::new(Cursor::new(png)).read_info().unwrap();
+        let dims = reader.info().pixel_dims.unwrap();
+        assert_eq!(
+            (dims.xppu, dims.yppu, dims.unit),
+            (11811, 11811, png::Unit::Meter)
+        );
+        let mut decoded = [0; 8];
+        let info = reader.next_frame(&mut decoded).unwrap();
+        assert_eq!((info.width, info.height), (1, 2));
+        assert_eq!(decoded, [1, 2, 3, 255, 10, 20, 30, 255]);
     }
 }

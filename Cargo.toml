@@ -1,13 +1,13 @@
 [package]
-name = "folioferry"
-version = "1.5.0"
+name = "papersail"
+version = "1.6.0"
 edition = "2024"
-description = "页渡 · FolioFerry — 原生 Windows PDF 阅读器"
-repository = "https://github.com/willimt/FolioFerry"
+description = "PaperSail — 原生 Windows PDF 阅读器"
+repository = "https://github.com/willimt/PaperSail"
 exclude = ["/.build/", "/dist/", "/vendor/pdfium/"]
 
 [[bin]]
-name = "folioferry"
+name = "papersail"
 path = "src/main.rs"
 
 [dependencies]
@@ -30,11 +30,16 @@ lopdf = { version = "0.41", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 raw-window-handle = "0.6.2"
-windows = { version = "=0.61.3", features = ["Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_Registry", "Win32_System_WindowsProgramming", "Win32_Networking_WinHttp", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_Com", "Win32_Storage_FileSystem", "Win32_Security_Authorization", "Win32_System_Threading", "Win32_System_IO", "Win32_System_Pipes", "Win32_System_RemoteDesktop", "Win32_UI_Controls_Dialogs", "Win32_Graphics_Gdi", "Win32_Graphics_DirectWrite", "Win32_Graphics_Dwm", "Win32_Storage_Xps"] }
+windows = { version = "=0.61.3", features = ["Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_Registry", "Win32_System_WindowsProgramming", "Win32_Networking_WinHttp", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_Com", "Win32_Storage_FileSystem", "Win32_Security_Authorization", "Win32_Security_Cryptography", "Win32_System_Threading", "Win32_System_IO", "Win32_System_Pipes", "Win32_System_RemoteDesktop", "Win32_UI_Controls_Dialogs", "Win32_Graphics_Gdi", "Win32_Graphics_DirectWrite", "Win32_Graphics_Dwm", "Win32_Storage_Xps"] }
 
 [build-dependencies]
 winresource = "0.1"
 
 [profile.dev]
-debug = 0
-incremental = false
+debug = "line-tables-only"
+incremental = true
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

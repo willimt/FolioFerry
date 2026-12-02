@@ -9,7 +9,7 @@ pub(super) fn symbol(glyph: &'static str, size: f32, color: Hsla) -> Div {
     div()
         .flex_none()
         .font_family("Segoe MDL2 Assets")
-        .text_size(px(size))
+        .text_size(gpui::rems(size / 16.))
         .text_color(color)
         .child(glyph)
 }
@@ -63,7 +63,12 @@ impl Reader {
             })
             .cursor_pointer()
             .tooltip(move |_, cx| cx.new(|_| HeaderTip(tip.clone(), c)).into())
-            .on_click(cx.listener(move |r, _, w, cx| click(r, w, cx)))
+            .on_click(cx.listener(move |r, event: &ClickEvent, w, cx| {
+                if !event.is_keyboard() {
+                    w.focus(&r.focus);
+                }
+                click(r, w, cx);
+            }))
     }
 
     pub(super) fn header_button(
@@ -77,12 +82,12 @@ impl Reader {
     ) -> Stateful<Div> {
         self.header_control(id, tip, active, c, click, cx)
             .gap(px(5.))
-            .when(label.is_none(), |d| d.w(px(30.)))
+            .when(label.is_none(), |d| d.w(px(28.)))
             .when(label.is_some(), |d| d.px(px(6.)))
             .child(
                 div()
                     .font_family("Segoe MDL2 Assets")
-                    .text_size(px(13.))
+                    .text_size(gpui::rems(13. / 16.))
                     .child(glyph),
             )
             .when_some(label, |d, text| {
@@ -108,7 +113,7 @@ impl Reader {
             .w(px(25.))
             .h(px(24.))
             .font_family("Segoe MDL2 Assets")
-            .text_size(px(10.))
+            .text_size(gpui::rems(10. / 16.))
             .child(SharedString::new_static(glyph))
         };
         div()
@@ -134,38 +139,59 @@ impl Reader {
             .child(step("plus", "\u{e710}", tr("放大（Ctrl+＋）"), 25))
     }
 
-    pub(super) fn file_tools_width(&self, window: &Window) -> f32 {
+    pub(super) fn sidebar_header_width(&self, window: &Window) -> f32 {
         let width = f32::from(window.viewport_size().width);
         if width >= 820. && (self.pages_open || self.search.results_open) {
             self.sidebar_width(window)
-        } else if width >= 820. {
-            90.
         } else {
-            78.
+            0.
         }
     }
 
-    pub(super) fn file_tools(&self, c: Colors, width: f32, cx: &Context<Self>) -> Div {
-        let mut tools = div()
+    pub(super) fn sidebar_header(&self, c: Colors, width: f32) -> Div {
+        if width <= 0. {
+            return div().flex_none();
+        }
+        div()
             .flex()
             .flex_none()
+            .w(px(width))
             .h_full()
             .items_center()
-            .pl(px(8.))
-            .gap_1()
-            .when(self.document_tab, |d| {
-                d.w(px(width)).border_r_1().border_color(c.line)
-            })
-            .when(width >= 160. && self.document_tab, |d| {
-                d.child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_size(gpui::rems(12. / 16.))
-                        .text_color(c.muted)
-                        .child(tr("文档导航")),
-                )
-            })
+            .pl(px(12.))
+            .border_r_1()
+            .border_b_1()
+            .border_color(c.line)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(gpui::rems(12. / 16.))
+                    .text_color(c.muted)
+                    .child(tr("文档导航")),
+            )
+    }
+
+    pub(super) fn title_bar(&self, c: Colors, window: &Window, cx: &Context<Self>) -> Div {
+        let mut left = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(2.))
+            .pl(px(5.))
+            .child(anchored_button(
+                self.anchors.palette.clone(),
+                self.header_button(
+                    ("workspace-menu", "\u{e700}", tr("命令面板（Ctrl+Shift+P）")),
+                    None,
+                    self.palette.open,
+                    c,
+                    Self::open_palette,
+                    cx,
+                ),
+            ))
+            .child(img(self.icon.clone()).size(px(15.)).mx(px(6.)).flex_none())
+            .child(divider(c))
             .child(self.header_button(
                 ("open", "\u{e8e5}", tr("打开 PDF（Ctrl+O）")),
                 None,
@@ -175,8 +201,8 @@ impl Reader {
                 cx,
             ));
         if !self.session.recent.is_empty() {
-            tools = tools.child(anchored_button(
-                self.recent_anchor.clone(),
+            left = left.child(anchored_button(
+                self.anchors.recent.clone(),
                 self.header_button(
                     ("recent", "\u{e81c}", tr("最近打开的文档")),
                     None,
@@ -187,31 +213,19 @@ impl Reader {
                 ),
             ));
         }
-        tools
-    }
-
-    pub(super) fn title_bar(&self, c: Colors, window: &Window, cx: &Context<Self>) -> Div {
-        let width = f32::from(window.viewport_size().width);
-        let drag = window_chrome::drag_region()
-            .pl(px(12.))
-            .overflow_hidden()
-            .child(img(self.icon.clone()).size(px(15.)).flex_none());
         let mut actions = div()
             .flex()
             .flex_none()
             .items_center()
             .gap(px(2.))
             .pr(px(8.));
-        if !self.document_tab {
-            actions = actions.child(self.file_tools(c, if width >= 660. { 164. } else { 82. }, cx));
-        }
         if self.count > 0 {
             actions = actions
                 .child(anchored_button(
-                    self.reading_mode_anchor.clone(),
+                    self.anchors.reading_mode.clone(),
                     self.header_button(
                         ("reading-modes", "\u{e8f1}", tr("阅读模式")),
-                        (width >= 660.).then_some(tr("阅读模式")),
+                        None,
                         self.reading_mode_cursor.is_some(),
                         c,
                         Self::toggle_reading_modes,
@@ -228,17 +242,17 @@ impl Reader {
                             tr("固定当前页为参考页")
                         },
                     ),
-                    (width >= 1080.).then_some(tr("参考页")),
+                    None,
                     self.reference.is_some(),
                     c,
                     Self::toggle_reference,
                     cx,
                 ))
                 .child(anchored_button(
-                    self.markup_anchor.clone(),
+                    self.anchors.markup.clone(),
                     self.header_button(
                         ("annotation-tools", "\u{e70f}", tr("批注工具与签名")),
-                        (width >= 920.).then_some(tr("批注")),
+                        None,
                         self.markup_active(),
                         c,
                         |r, _, cx| r.toggle_markup(cx),
@@ -268,9 +282,9 @@ impl Reader {
                     cx,
                 ))
                 .child(anchored_button(
-                    self.tools_anchor.clone(),
+                    self.anchors.tools.clone(),
                     self.header_button(
-                        ("doc-tools", "\u{e8b7}", tr("文档工具与属性")),
+                        ("doc-tools", "\u{e90f}", tr("文档工具与属性")),
                         None,
                         self.doc_tools_visible(),
                         c,
@@ -301,21 +315,8 @@ impl Reader {
             })
             .border_b_1()
             .border_color(c.line)
-            .child(
-                anchored_button(
-                    self.palette_anchor.clone(),
-                    self.header_button(
-                        ("workspace-menu", "\u{e700}", tr("命令面板（Ctrl+Shift+P）")),
-                        None,
-                        self.palette.open,
-                        c,
-                        Self::open_palette,
-                        cx,
-                    ),
-                )
-                .ml(px(5.)),
-            )
-            .child(drag)
+            .child(left)
+            .child(window_chrome::drag_region())
             .child(actions)
             .child(window_chrome::caption_controls(c, window, cx))
     }

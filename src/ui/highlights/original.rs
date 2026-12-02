@@ -41,7 +41,7 @@ impl Reader {
                     return Ok(None);
                 }
                 let dir = tempfile::Builder::new()
-                    .prefix(".folioferry-save-")
+                    .prefix(".papersail-save-")
                     .tempdir_in(source.parent().ok_or(tr("原文件路径无效"))?)
                     .map_err(|e| {
                         crate::tr_format!(

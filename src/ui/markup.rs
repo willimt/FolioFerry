@@ -207,10 +207,11 @@ impl Reader {
         }
         if self.markup.drawing_pad {
             let pt = self.pad_vertex(pos);
-            if let Some(path) = self.markup.sample.last_mut() {
-                if path.len() < 8192 && path.last() != Some(&pt) {
-                    path.push(pt);
-                }
+            if let Some(path) = self.markup.sample.last_mut()
+                && path.len() < 8192
+                && path.last() != Some(&pt)
+            {
+                path.push(pt);
             }
             cx.notify();
             return true;

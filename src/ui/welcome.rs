@@ -71,7 +71,7 @@ impl Reader {
                         div()
                             .text_size(gpui::rems(25. / 16.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(tr("页渡 · FolioFerry")),
+                            .child("PaperSail"),
                     ),
             )
             .child(

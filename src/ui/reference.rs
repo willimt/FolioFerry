@@ -5,7 +5,50 @@ use crate::pdf::{
 };
 
 const MARGIN: f32 = 12.;
-const TOOLBAR_ROW: f32 = 30.;
+const CONTROL: f32 = 24.;
+const GROUP_GAP: f32 = 8.;
+const TOOLBAR_ROW: f32 = 28.;
+const ROW_GAP: f32 = 4.;
+const TOOLBAR_PADDING: f32 = 5.;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum ToolbarLayout {
+    Inline,
+    TwoRows,
+    Stacked,
+}
+
+impl ToolbarLayout {
+    fn counter_width(rem: f32, count: usize) -> f32 {
+        // Reserve both numbers at the document's full digit count, including
+        // the slash and its two 3 px gaps, so the next-page button stays put.
+        let digits = count.max(1).ilog10() as f32 + 1.;
+        rem * 0.75 * (digits * 1.25 + 0.5) + 6.
+    }
+
+    fn for_width(width: f32, rem: f32, count: usize) -> Self {
+        let font = rem * 0.75;
+        let page_group = 2. * CONTROL + 4. + Self::counter_width(rem, count);
+        let zoom_group = 3. * CONTROL + 11. + 3. * font;
+        let controls = page_group + GROUP_GAP + zoom_group + 16.;
+        if width >= controls + CONTROL + 46. + 7. * font {
+            Self::Inline
+        } else if width >= controls {
+            Self::TwoRows
+        } else {
+            Self::Stacked
+        }
+    }
+
+    fn height(self) -> f32 {
+        let rows = match self {
+            Self::Inline => 1.,
+            Self::TwoRows => 2.,
+            Self::Stacked => 3.,
+        };
+        2. * TOOLBAR_PADDING + rows * TOOLBAR_ROW + (rows - 1.) * ROW_GAP + 1.
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(super) enum ReferenceTarget {
@@ -37,25 +80,26 @@ struct Geometry {
     sheet: Size<f32>,
     left: f32,
     view: Viewport,
-    compact: bool,
+    toolbar: ToolbarLayout,
 }
 
 impl Geometry {
-    fn new(pane_width: f32, height: f32, scale: f32, zoom: Zoom, page: (f64, f64)) -> Self {
+    fn new(
+        pane_width: f32,
+        height: f32,
+        scale: f32,
+        zoom: Zoom,
+        page: (f64, f64),
+        toolbar: ToolbarLayout,
+    ) -> Self {
         let width = (pane_width - 1.).max(1.); // divider
-        let compact = width < 396.;
-        let toolbar_height = if compact {
-            2. * TOOLBAR_ROW
-        } else {
-            TOOLBAR_ROW
-        };
         let view = Viewport {
             zoom,
             available_width: (width - 2. * MARGIN).max(1.),
             scale,
         };
         let (w, h) = view.display_size(page);
-        let viewport = size(width, (height - toolbar_height - 1.).max(1.));
+        let viewport = size(width, (height - toolbar.height()).max(1.));
         Self {
             viewport,
             extent: size(
@@ -65,7 +109,7 @@ impl Geometry {
             sheet: size(w, h),
             left: ((width - w) / 2.).max(MARGIN),
             view,
-            compact,
+            toolbar,
         }
     }
 
@@ -246,12 +290,14 @@ impl Reader {
     }
 
     fn reference_geometry(&self, reference: &ReferencePage, window: &Window) -> Geometry {
+        let width = self.reference_width(window);
         Geometry::new(
-            self.reference_width(window),
+            width,
             self.viewport_height,
             window.scale_factor(),
             reference.zoom,
             self.sizes[reference.page],
+            ToolbarLayout::for_width(width - 1., f32::from(window.rem_size()), self.count),
         )
     }
 
@@ -335,7 +381,31 @@ impl Reader {
         cx: &Context<Self>,
     ) -> Div {
         let g = self.reference_geometry(reference, window);
+        let stacked = g.toolbar == ToolbarLayout::Stacked;
+        let group = || {
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .h(px(TOOLBAR_ROW))
+                .px(px(1.))
+                .border_1()
+                .border_color(c.line)
+                .rounded(px(6.))
+                .bg(c.paper)
+                .when(stacked, |d| d.w_full())
+        };
         let nav_button = |id, glyph, tip, step, enabled: bool| {
+            if !enabled {
+                return div()
+                    .size(px(CONTROL))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(header::symbol(glyph, 13., c.muted.opacity(0.4)))
+                    .into_any_element();
+            }
             self.header_button(
                 (id, glyph, tip),
                 None,
@@ -344,12 +414,11 @@ impl Reader {
                 move |r, _, cx| r.step_reference(step, cx),
                 cx,
             )
-            .w(px(24.))
-            .when(!enabled, |d| d.opacity(0.35).cursor_default())
+            .size(px(CONTROL))
+            .into_any_element()
         };
-        let nav = div()
-            .flex()
-            .items_center()
+        let nav = group()
+            .when(g.toolbar == ToolbarLayout::Inline, |d| d.ml(px(GROUP_GAP)))
             .child(nav_button(
                 "reference-prev",
                 "\u{e76b}",
@@ -359,9 +428,28 @@ impl Reader {
             ))
             .child(
                 div()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(3.))
                     .text_size(rems(12. / 16.))
                     .whitespace_nowrap()
-                    .child(format!("{} / {}", reference.page + 1, self.count)),
+                    .when(stacked, |d| d.flex_1())
+                    .when(!stacked, |d| {
+                        d.w(px(ToolbarLayout::counter_width(
+                            f32::from(window.rem_size()),
+                            self.count,
+                        )))
+                    })
+                    .child(
+                        div()
+                            .text_color(c.ink)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child((reference.page + 1).to_string()),
+                    )
+                    .child(div().text_color(c.muted).child("/"))
+                    .child(div().text_color(c.muted).child(self.count.to_string())),
             )
             .child(nav_button(
                 "reference-next",
@@ -379,11 +467,10 @@ impl Reader {
                 move |r, w, cx| r.zoom_reference(delta, w, cx),
                 cx,
             )
-            .w(px(25.))
+            .size(px(CONTROL))
         };
-        let zoom = div()
-            .flex()
-            .items_center()
+        let zoom = group()
+            .when(!stacked, |d| d.ml(px(GROUP_GAP)))
             .child(zoom_button(
                 "reference-zoom-out",
                 "\u{e738}",
@@ -392,11 +479,17 @@ impl Reader {
             ))
             .child(
                 div()
+                    .min_w(rems(2.))
+                    .text_center()
                     .text_size(rems(12. / 16.))
+                    .text_color(c.ink)
+                    .whitespace_nowrap()
+                    .when(stacked, |d| d.flex_1())
                     .child(format!("{}%", g.view.percent(self.sizes[reference.page]))),
             )
             .child(zoom_button("reference-zoom-in", "\u{e710}", tr("放大"), 25))
-            .child(zoom_button("reference-fit", "\u{e9a9}", tr("适合宽度"), 0));
+            .child(div().flex_none().mx(px(2.)).w(px(1.)).h(px(12.)).bg(c.line))
+            .child(zoom_button("reference-fit", "\u{e9a6}", tr("适合宽度"), 0));
         let close = self
             .header_button(
                 ("reference-close", "\u{e711}", tr("关闭参考页")),
@@ -406,48 +499,77 @@ impl Reader {
                 Self::toggle_reference,
                 cx,
             )
-            .w(px(24.));
+            .size(px(CONTROL));
+        let space = div().min_w_0().flex_1();
         let row = || {
             div()
                 .h(px(TOOLBAR_ROW))
                 .w_full()
-                .px(px(3.))
                 .flex_none()
                 .flex()
                 .items_center()
-                .justify_between()
         };
         let title = div()
-            .text_size(rems(12. / 16.))
-            .text_color(c.muted)
-            .truncate()
-            .child(tr("参考页"));
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .child(header::symbol("\u{e718}", 13., c.accent))
+            .child(
+                div()
+                    .truncate()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(rems(12. / 16.))
+                    .text_color(c.ink)
+                    .child(tr("参考页")),
+            );
         let header = div()
+            .h(px(g.toolbar.height()))
             .flex_none()
+            .flex()
+            .flex_col()
+            .gap(px(ROW_GAP))
+            .px(px(if stacked { 4. } else { 8. }))
+            .py(px(TOOLBAR_PADDING))
             .bg(c.panel)
             .border_b_1()
             .border_color(c.line);
-        let header = if g.compact {
-            header
-                .child(row().child(title).child(nav).child(close))
-                .child(row().justify_end().child(zoom))
-        } else {
-            header.child(row().child(title).child(nav).child(zoom).child(close))
+        let header = match g.toolbar {
+            ToolbarLayout::Inline => header.child(
+                row()
+                    .child(title)
+                    .child(nav)
+                    .child(zoom)
+                    .child(space)
+                    .child(close),
+            ),
+            ToolbarLayout::TwoRows => header
+                .child(row().child(title).child(space).child(close))
+                .child(row().child(nav).child(zoom)),
+            ToolbarLayout::Stacked => header
+                .child(row().child(title).child(space).child(close))
+                .child(nav)
+                .child(zoom),
         };
+        let layer = reference.tiles.layer(reference.page);
         let sheet = div()
             .absolute()
             .left(px(g.left))
             .top(px(MARGIN))
             .w(px(g.sheet.width))
             .h(px(g.sheet.height))
-            .bg(rgb(0xffffff))
-            .shadow_sm()
+            .when(layer.is_some(), |d| {
+                d.bg(rgb(0xffffff))
+                    .shadow_sm()
+                    .when(!c.dark, |d| d.border_1().border_color(c.line))
+            })
+            .when(layer.is_none(), |d| {
+                d.bg(c.paper).border_1().border_color(c.line)
+            })
             .when_some(reference.tiles.empty_label(), |d, label| {
-                d.child(div().px_2().py_1().text_color(rgb(0x777777)).child(label))
+                d.child(div().px_2().py_1().text_color(c.muted).child(label))
             })
-            .when_some(reference.tiles.layer(reference.page), |d, layer| {
-                d.child(layer)
-            })
+            .when_some(layer, |d, layer| d.child(layer))
             .when(!reference.hit_rects.is_empty(), |d| {
                 let reader = cx.entity();
                 d.child(
@@ -502,7 +624,21 @@ impl Reader {
 
 #[cfg(test)]
 mod tests {
-    use super::{Geometry, LinkLocation, MARGIN, Point, Zoom, point, px};
+    use super::{Geometry, LinkLocation, MARGIN, Point, ToolbarLayout, Zoom, point, px};
+
+    #[test]
+    fn reference_toolbar_reserves_canvas_space_for_each_control_row() {
+        for (width, layout) in [
+            (720., ToolbarLayout::Inline),
+            (360., ToolbarLayout::TwoRows),
+            (160., ToolbarLayout::Stacked),
+        ] {
+            let toolbar = ToolbarLayout::for_width(width - 1., 26., 2707);
+            assert_eq!(toolbar, layout);
+            let g = Geometry::new(width, 600., 1., Zoom::Percent(100), (612., 792.), toolbar);
+            assert_eq!(g.viewport.height, 600. - layout.height());
+        }
+    }
 
     #[test]
     fn reference_destinations_use_the_target_sheet_and_keep_the_match_visible() {
@@ -512,7 +648,14 @@ mod tests {
             y: Some(0.65),
         };
         for width in [320., 720.] {
-            let g = Geometry::new(width, 620., 2., Zoom::Percent(200), (600., 1300.));
+            let g = Geometry::new(
+                width,
+                620.,
+                2.,
+                Zoom::Percent(200),
+                (600., 1300.),
+                ToolbarLayout::for_width(width - 1., 16., 4),
+            );
             let offset = g.destination_offset(target);
             let x = g.left + 0.45 * g.sheet.width + f32::from(offset.x);
             let y = MARGIN + 0.65 * g.sheet.height + f32::from(offset.y);
@@ -535,7 +678,14 @@ mod tests {
             previous_percent: 100,
         };
         for width in [160., 320., 397., 720.] {
-            let g = Geometry::new(width, 600., 1.5, fit, (612., 792.));
+            let g = Geometry::new(
+                width,
+                600.,
+                1.5,
+                fit,
+                (612., 792.),
+                ToolbarLayout::for_width(width - 1., 16., 1),
+            );
             assert_eq!(g.sheet.width + 2. * MARGIN + 1., width);
             assert_eq!(g.left, MARGIN);
             assert_eq!(g.extent.width, g.viewport.width);
@@ -545,7 +695,14 @@ mod tests {
 
     #[test]
     fn zoomed_reference_clamps_restored_scroll_to_the_new_page_edges() {
-        let g = Geometry::new(320., 600., 1.25, Zoom::Percent(400), (612., 792.));
+        let g = Geometry::new(
+            320.,
+            600.,
+            1.25,
+            Zoom::Percent(400),
+            (612., 792.),
+            ToolbarLayout::TwoRows,
+        );
         let offset = g.clamp_offset(point(px(-80_000.), px(-80_000.)));
         assert_eq!(f32::from(offset.x) + g.extent.width, g.viewport.width);
         assert_eq!(f32::from(offset.y) + g.extent.height, g.viewport.height);

@@ -2,11 +2,11 @@ pub(super) fn english(source: &str) -> Option<&'static str> {
     Some(match source {
         "批注索引无效" => "Invalid annotation index",
         "-整理.pdf" => "-arranged.pdf",
-        "FOLIOFERRY_DATA_DIR 必须为绝对路径。" => {
-            "FOLIOFERRY_DATA_DIR must be an absolute path."
+        "PAPERSAIL_DATA_DIR 必须为绝对路径。" => {
+            "PAPERSAIL_DATA_DIR must be an absolute path."
         }
-        "FOLIOFERRY_PDFIUM_DLL 必须是 DLL 的绝对路径" => {
-            "FOLIOFERRY_PDFIUM_DLL must be an absolute DLL path"
+        "PAPERSAIL_PDFIUM_DLL 必须是 DLL 的绝对路径" => {
+            "PAPERSAIL_PDFIUM_DLL must be an absolute DLL path"
         }
         "PDF 中没有可读取的页面" => "The PDF has no readable pages",
         "PDF 引擎已被另一个工作线程占用" => "Another worker is using the PDF engine",
@@ -18,8 +18,7 @@ pub(super) fn english(source: &str) -> Option<&'static str> {
         "PDF 页面尺寸无效" => "Invalid PDF page dimensions",
         "PDFium 无法创建页面位图" => "PDFium could not create the page bitmap",
         "PDFium 无法载入当前页" => "PDFium could not load this page",
-        "页渡 · FolioFerry" => "FolioFerry",
-        "页渡 · FolioFerry PDF 阅读器" => "FolioFerry PDF reader",
+        "PaperSail PDF 阅读器" => "PaperSail PDF reader",
         "□   打印批注" => "□   Print annotations",
         "✓   打印批注" => "✓   Print annotations",
         "一次打开的文件路径过多" => "Too many file paths were opened at once",
@@ -27,14 +26,8 @@ pub(super) fn english(source: &str) -> Option<&'static str> {
             "Select up to 500,000 characters at a time to copy text"
         }
         "上一组" => "Previous group",
-        "上游词库转换结果校验失败" => {
-            "The converted upstream dictionary failed verification"
-        }
         "下一组" => "Next group",
         "下划线" => "Underline",
-        "下载的词库大小或 SHA-256 校验失败" => {
-            "The downloaded dictionary failed size or SHA-256 verification"
-        }
         "下载超过声明的大小" => "The download exceeds its declared size",
         "不支持的加密方式" => "Unsupported encryption",
         "仓库尚未提供请求的文件（HTTP 404）" => {
@@ -160,8 +153,14 @@ pub(super) fn english(source: &str) -> Option<&'static str> {
         }
         "批注读取线程已停止。" => "The annotation reader has stopped.",
         "批注页码超出范围" => "The annotation page is out of range",
-        "找不到 PDF 引擎，请将 x64 pdfium.dll 放在 FolioFerry.exe 旁边。" => {
-            "PDF engine not found. Place the x64 pdfium.dll next to FolioFerry.exe."
+        "找不到 PDF 引擎，请将 x64 pdfium.dll 放在 PaperSail.exe 旁边。" => {
+            "PDF engine not found. Place the x64 pdfium.dll next to PaperSail.exe."
+        }
+        "找不到内置词典文件，请确认 dictionaries\\sumatra-text-v1.pack.gz 位于程序目录中。" => {
+            "Built-in dictionary not found. Place dictionaries\\sumatra-text-v1.pack.gz in the application folder."
+        }
+        "PAPERSAIL_DICTIONARY_PACK 必须是词典文件的绝对路径" => {
+            "PAPERSAIL_DICTIONARY_PACK must be an absolute path to the dictionary file"
         }
         "找不到当前用户的应用数据目录。" => {
             "Could not locate the current user's application data folder."
@@ -242,7 +241,6 @@ pub(super) fn english(source: &str) -> Option<&'static str> {
         "无法设置批注属性" => "Could not set annotation properties",
         "无法设置表单选项" => "Could not set the form option",
         "无法设置选项" => "Could not set the option",
-        "无法识别词库 CSV 表头" => "Unrecognized dictionary CSV header",
         "无法读取 PDF 文字层" => "Could not read the PDF text layer",
         "无法读取文件" => "Could not read the file",
         "无法读取文字区域的位置" => "Could not locate the text region",
@@ -251,6 +249,17 @@ pub(super) fn english(source: &str) -> Option<&'static str> {
         "无法读取页面裁剪范围" => "Could not read the page crop bounds",
         "更新分块校验失败，请稍后重试。" => {
             "Update block verification failed. Try again later."
+        }
+        "更新分块下载失败，请检查网络后重试。" => {
+            "Could not download an update block. Check your network and try again."
+        }
+        "已取消安装增量更新" => "Update installation canceled.",
+        "更新签名格式无效" => "Invalid update signature format",
+        "更新签名公钥无效" => "Invalid update signing public key",
+        "更新签名校验失败" => "Update signature verification failed",
+        "无法初始化更新签名校验" => "Could not initialize update signature verification",
+        "更新清单签名校验失败，已拒绝安装。" => {
+            "The update manifest signature failed verification and was rejected."
         }
         "更新文件路径、大小或校验信息无效" => {
             "Invalid update file path, size, or checksum"
@@ -350,18 +359,7 @@ pub(super) fn english(source: &str) -> Option<&'static str> {
         "表单字段只读或类型不支持" => {
             "This field is read-only or its type is unsupported"
         }
-        "解压后词库校验失败" => "The decompressed dictionary failed verification",
         "解析文档失败" => "Could not parse the document",
-        "词库 CSV 字段未结束" => "Unterminated field in the dictionary CSV",
-        "词库 CSV 引号无效" => "Invalid quoting in the dictionary CSV",
-        "词库 CSV 行未结束" => "Unterminated dictionary CSV row",
-        "词库不是 UTF-8 编码" => "The dictionary is not UTF-8 encoded",
-        "词库加载已取消" => "Dictionary loading was canceled",
-        "词库太大" => "The dictionary is too large",
-        "词库排序或内容无效" => "Invalid dictionary content or sort order",
-        "词库条目不完整" => "Incomplete dictionary entry",
-        "词库条目数不匹配" => "Dictionary entry count mismatch",
-        "词库缺少词头" => "Missing dictionary headword",
         "词表中没有可用条目。" => "The word list has no usable entries.",
         "词表必须采用 UTF-8 编码。" => "The word list must use UTF-8 encoding.",
         "词表超过 32 MiB。" => "The word list exceeds 32 MiB.",

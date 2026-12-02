@@ -1,0 +1,133 @@
+use super::*;
+
+pub(super) fn section(reader: &Reader, colors: Colors, cx: &Context<Reader>) -> Div {
+    let history = row(colors, "最近打开", "在本机保留最近打开的 20 份 PDF。").child(
+        button_style("清除阅读记录", false, colors)
+            .on_click(cx.listener(|reader, _, window, cx| reader.clear_history(window, cx))),
+    );
+    let mut content = div()
+        .flex()
+        .flex_col()
+        .child(section_label("阅读历史", colors))
+        .child(history);
+    if reader.session.recent.is_empty() {
+        content = content.child(
+            div()
+                .py_3()
+                .text_sm()
+                .text_color(rgb(colors.muted))
+                .child(tr("暂无阅读记录")),
+        );
+    }
+    for (i, file) in reader.session.recent.iter().enumerate() {
+        let path = file.path.clone();
+        let name = path
+            .file_name()
+            .unwrap_or(path.as_os_str())
+            .to_string_lossy()
+            .into_owned();
+        let full_path = path.display().to_string();
+        let page = file
+            .position
+            .map(|p| crate::tr_format!("第 {} 页", "Page {}", p.page.saturating_add(1)));
+        content = content.child(
+            div()
+                .id(("settings-recent", i))
+                .tab_index(0)
+                .px_2()
+                .py_2()
+                .rounded_md()
+                .cursor_pointer()
+                .flex()
+                .gap_3()
+                .items_center()
+                .hover(move |s| s.bg(rgb(colors.selected)))
+                .focus(move |s| s.border_1().border_color(rgb(colors.accent)))
+                .on_click(cx.listener(move |reader, _, window, cx| {
+                    reader.open_from_settings(path.clone(), window, cx)
+                }))
+                .child(settings_icon("\u{e8a5}", colors.muted))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(div().truncate().text_sm().child(name))
+                        .child(
+                            div()
+                                .truncate()
+                                .text_xs()
+                                .text_color(rgb(colors.muted))
+                                .child(full_path),
+                        ),
+                )
+                .when_some(page, |d, page| {
+                    d.child(
+                        div()
+                            .flex_none()
+                            .text_xs()
+                            .text_color(rgb(colors.muted))
+                            .child(page),
+                    )
+                }),
+        );
+    }
+    let (draft_count, draft_bytes) = crate::ui::draft_summary();
+    let draft_detail = crate::tr_format!(
+        "当前共有 {draft_count} 份本地草稿（{:.2} MiB），90 天未修改的旧草稿会自动清理。",
+        "{draft_count} local draft files ({:.2} MiB). Drafts unmodified for 90 days are pruned automatically.",
+        draft_bytes as f64 / 1_048_576.
+    );
+    let path = data_dir()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|error| error);
+    content
+        .child(section_label("本机存储与系统", colors))
+        .child(
+            row_with_detail(colors, "离线批注草稿", draft_detail).child(button(
+                "清理残留草稿",
+                false,
+                colors,
+                cx,
+                |reader, cx| reader.request_draft_cleanup(cx),
+            )),
+        )
+        .child(
+            row(
+                colors,
+                "默认 PDF 应用",
+                "在 Windows 的默认应用设置中选择打开 PDF 的程序。",
+            )
+            .child(button("设置默认应用", false, colors, cx, |r, cx| {
+                match crate::association::register() {
+                    Ok(()) => cx.open_url("ms-settings:defaultapps?registeredAppUser=PaperSail"),
+                    Err(e) => {
+                        r.message = crate::tr_format!(
+                            "无法注册 PDF 打开方式：{e}",
+                            "Could not register PaperSail for PDFs: {e}"
+                        );
+                        cx.notify();
+                    }
+                }
+            })),
+        )
+        .child(row_with_detail(colors, "本机数据目录", path).child(button(
+            "打开目录",
+            false,
+            colors,
+            cx,
+            |reader, cx| {
+                let result = data_dir().and_then(|path| {
+                    std::fs::create_dir_all(&path).map_err(|e| e.to_string())?;
+                    cx.open_with_system(&path);
+                    Ok(())
+                });
+                if let Err(error) = result {
+                    reader.message = error;
+                    cx.notify();
+                }
+            },
+        )))
+        .child(row(colors, "离线阅读", "文档渲染和英文查词在本机完成。"))
+}

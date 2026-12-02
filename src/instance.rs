@@ -187,8 +187,10 @@ fn read_paths(pipe: &mut File) -> io::Result<Vec<PathBuf>> {
     let mut bytes = vec![0; length];
     pipe.read_exact(&mut bytes)?;
     let units: Vec<_> = bytes
-        .chunks_exact(2)
-        .map(|b| u16::from_le_bytes([b[0], b[1]]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&b| u16::from_le_bytes(b))
         .collect();
     if !units.is_empty() && units.last() != Some(&0) {
         return Err(io::ErrorKind::InvalidData.into());
@@ -206,7 +208,7 @@ mod tests {
 
     #[test]
     fn warm_open_forwards_without_checking_the_update() {
-        let name = format!(r"\\.\pipe\FolioFerry.forward-test.{}", std::process::id());
+        let name = format!(r"\\.\pipe\PaperSail.forward-test.{}", std::process::id());
         assert!(connect_at(&name, &[], || true).unwrap().is_none());
         let receiver = connect_at(&name, &[], || false).unwrap().unwrap();
         let document = std::path::absolute("second document.pdf").unwrap();

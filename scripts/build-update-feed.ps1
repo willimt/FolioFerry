@@ -2,7 +2,9 @@
 param(
     [string]$PortableDirectory,
     [string]$OutputDirectory = (Join-Path $PSScriptRoot '../dist/update-site'),
-    [string]$Version
+    [string]$Version,
+    [switch]$PruneUnusedBlocks,
+    [string]$SigningKeyBase64
 )
 $ErrorActionPreference='Stop'
 if (!$Version) {
@@ -11,20 +13,20 @@ if (!$Version) {
 }
 if ($Version -notmatch '^\d+\.\d+\.\d+(-[0-9a-zA-Z.-]+)?$') {throw 'Provide a valid release version.'}
 if (!$PortableDirectory) {
-    $PortableDirectory = Join-Path $PSScriptRoot "../dist/$Version/FolioFerry"
+    $PortableDirectory = Join-Path $PSScriptRoot "../dist/$Version/PaperSail"
     if (!(Test-Path -LiteralPath $PortableDirectory)) {
-        $PortableDirectory = Join-Path $PSScriptRoot '../dist/FolioFerry'
+        $PortableDirectory = Join-Path $PSScriptRoot '../dist/PaperSail'
     }
 }
 $source=(Resolve-Path -LiteralPath $PortableDirectory).Path
-$binaryVersion=(Get-Item -LiteralPath (Join-Path $source 'FolioFerry.exe')).VersionInfo.ProductVersion
-if ($binaryVersion -cne $Version) {throw "Expected release $Version but $source/FolioFerry.exe is $binaryVersion. Build the matching portable package first."}
+$binaryVersion=(Get-Item -LiteralPath (Join-Path $source 'PaperSail.exe')).VersionInfo.ProductVersion
+if ($binaryVersion -cne $Version) {throw "Expected release $Version but $source/PaperSail.exe is $binaryVersion. Build the matching portable package first."}
 $out=[IO.Path]::GetFullPath($OutputDirectory)
 $blocks=Join-Path $out 'blocks'
 [void][IO.Directory]::CreateDirectory($blocks)
 # Git on Windows must preserve the exact bytes addressed by each block hash.
 [IO.File]::WriteAllText((Join-Path $out '.gitattributes'),"blocks/* -text`n",[Text.UTF8Encoding]::new($false))
-$files=@('FolioFerry.exe','pdfium.dll','vcruntime140.dll','FolioFerry.portable' | ForEach-Object {Get-Item -LiteralPath (Join-Path $source $_)})
+$files=@('PaperSail.exe','pdfium.dll','vcruntime140.dll','PaperSail.portable','dictionaries/sumatra-text-v1.pack.gz' | ForEach-Object {Get-Item -LiteralPath (Join-Path $source $_)})
 $files+=@(Get-ChildItem -LiteralPath (Join-Path $source 'licenses') -File -Recurse | Sort-Object FullName)
 $size=262144
 
@@ -67,29 +69,73 @@ try {
     }
 } finally { $sha256.Dispose() }
 
-function Write-Manifest([string]$Name,[string]$Product,$Files) {
-    $manifest=[ordered]@{format=2;product=$Product;target='windows-x64';version=$Version;block_size=$size;files=@($Files)}
+function Write-AtomicUtf8([string]$Destination,[string]$Text) {
     $temp=Join-Path $out ([guid]::NewGuid().ToString()+'.tmp')
-    $destination=Join-Path $out $Name
     try {
-        [IO.File]::WriteAllText($temp,($manifest|ConvertTo-Json -Depth 5 -Compress),[Text.UTF8Encoding]::new($false))
-        if ([IO.File]::Exists($destination)) {
-            [IO.File]::Replace($temp,$destination,[NullString]::Value)
+        [IO.File]::WriteAllText($temp,$Text,[Text.UTF8Encoding]::new($false))
+        if ([IO.File]::Exists($Destination)) {
+            [IO.File]::Replace($temp,$Destination,[NullString]::Value)
         } else {
-            [IO.File]::Move($temp,$destination)
+            [IO.File]::Move($temp,$Destination)
         }
     } finally { if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp } }
 }
-Write-Manifest 'folioferry.json' 'FolioFerry' $records
-# Previously installed launchers validate these exact names. Both manifests
-# address identical bytes, so no second archive or duplicate blocks are needed.
-$legacyRecords=foreach ($record in $records) {
+
+if ($SigningKeyBase64) {
+    if (!('UpdateFeedSigner' -as [type])) {
+        Add-Type -LiteralPath (Join-Path $PSScriptRoot 'UpdateFeedSigner.cs')
+    }
+}
+
+function Write-Manifest([string]$Name,[string]$Product,$Files) {
+    $manifest=[ordered]@{format=2;product=$Product;target='windows-x64';version=$Version;block_size=$size;files=@($Files)}
+    $json=$manifest|ConvertTo-Json -Depth 5 -Compress
+    $destination=Join-Path $out $Name
+    Write-AtomicUtf8 $destination $json
+    $sigPath="$destination.sig"
+    if ($SigningKeyBase64) {
+        [UpdateFeedSigner]::SignManifestFile($destination, $sigPath, $SigningKeyBase64)
+    } elseif (Test-Path -LiteralPath $sigPath -PathType Leaf) {
+        Remove-Item -LiteralPath $sigPath
+    }
+}
+
+Write-Manifest 'papersail.json' 'PaperSail' $records
+# Previously installed launchers validate these exact names and allowlists
+# (which exclude the external dictionary directory).
+$folioRecords=foreach ($record in $records) {
+    if ($record.path -like 'dictionaries/*') { continue }
     $legacyPath=switch ($record.path) {
-        'FolioFerry.exe' { 'PaperRipple.exe' }
-        'FolioFerry.portable' { 'PaperRipple.portable' }
+        'PaperSail.exe' { 'FolioFerry.exe' }
+        'PaperSail.portable' { 'FolioFerry.portable' }
         default { $record.path }
     }
     [ordered]@{path=$legacyPath;size=$record.size;sha256=$record.sha256;blocks=$record.blocks}
 }
-Write-Manifest 'manifest.json' 'PaperRipple' $legacyRecords
+Write-Manifest 'folioferry.json' 'FolioFerry' $folioRecords
+
+$rippleRecords=foreach ($record in $records) {
+    if ($record.path -like 'dictionaries/*') { continue }
+    $legacyPath=switch ($record.path) {
+        'PaperSail.exe' { 'PaperRipple.exe' }
+        'PaperSail.portable' { 'PaperRipple.portable' }
+        default { $record.path }
+    }
+    [ordered]@{path=$legacyPath;size=$record.size;sha256=$record.sha256;blocks=$record.blocks}
+}
+Write-Manifest 'manifest.json' 'PaperRipple' $rippleRecords
+
+if ($PruneUnusedBlocks) {
+    $referenced=[Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($record in $records) {
+        foreach ($hash in $record.blocks) {
+            [void]$referenced.Add("$hash.gz")
+        }
+    }
+    foreach ($file in Get-ChildItem -LiteralPath $blocks -Filter '*.gz' -File) {
+        if (!$referenced.Contains($file.Name)) {
+            Remove-Item -LiteralPath $file.FullName -Force
+        }
+    }
+}
 Write-Output "Update feed for $Version at $out"

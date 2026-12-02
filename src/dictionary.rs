@@ -3,8 +3,8 @@ use crate::preferences::{data_dir, write_atomic};
 use std::{
     collections::HashMap,
     fs::File,
-    io::{self, Read},
-    path::Path,
+    io::{self, BufReader, Read},
+    path::{Path, PathBuf},
 };
 
 mod sumatra;
@@ -180,10 +180,52 @@ impl Dictionary {
         Ok(dictionary)
     }
 
+    fn bundled_pack_path() -> Result<PathBuf, String> {
+        if let Some(value) = std::env::var_os("PAPERSAIL_DICTIONARY_PACK") {
+            let path = PathBuf::from(value);
+            if !path.is_absolute() {
+                return Err(tr("PAPERSAIL_DICTIONARY_PACK 必须是词典文件的绝对路径").into());
+            }
+            return Ok(path);
+        }
+        if let Ok(exe) = std::env::current_exe()
+            && let Some(dir) = exe.parent()
+        {
+            let local = dir.join("dictionaries/sumatra-text-v1.pack.gz");
+            if local.is_file() {
+                return Ok(local);
+            }
+            let root =
+                crate::update::install_root(dir).join("dictionaries/sumatra-text-v1.pack.gz");
+            if root.is_file() {
+                return Ok(root);
+            }
+        }
+        if cfg!(any(debug_assertions, test))
+            && let Some(root) = option_env!("CARGO_MANIFEST_DIR")
+        {
+            let bundled = Path::new(root).join("assets/dictionary/sumatra-text-v1.pack.gz");
+            if bundled.is_file() {
+                return Ok(bundled);
+            }
+        }
+        Err(
+            tr("找不到内置词典文件，请确认 dictionaries\\sumatra-text-v1.pack.gz 位于程序目录中。")
+                .into(),
+        )
+    }
+
     pub(crate) fn load_bundled() -> Result<Entries, String> {
-        let archive = include_bytes!("../assets/dictionary/sumatra-text-v1.pack.gz");
+        let path = Self::bundled_pack_path()?;
+        let file = File::open(&path).map_err(|e| {
+            crate::tr_format!(
+                "无法读取内置词典 {}：{e}",
+                "Could not read the built-in dictionary {}: {e}",
+                path.display()
+            )
+        })?;
         let mut bytes = Vec::new();
-        flate2::read::GzDecoder::new(&archive[..])
+        flate2::read::GzDecoder::new(BufReader::new(file))
             .take(sumatra::LIMIT as u64 + 1)
             .read_to_end(&mut bytes)
             .map_err(|e| e.to_string())?;
@@ -281,23 +323,21 @@ impl Dictionary {
         if let Some(entry) = get(irregular) {
             return Some(entry);
         }
-        if let Some(stem) = key.strip_suffix("ies").or_else(|| key.strip_suffix("ied")) {
-            if let Some(entry) = get(&format!("{stem}y")) {
-                return Some(entry);
-            }
+        if let Some(stem) = key.strip_suffix("ies").or_else(|| key.strip_suffix("ied"))
+            && let Some(entry) = get(&format!("{stem}y"))
+        {
+            return Some(entry);
         }
         if let Some(stem) = key.strip_suffix("ing").or_else(|| key.strip_suffix("ed")) {
             if let Some(entry) = get(stem).or_else(|| get(&format!("{stem}e"))) {
                 return Some(entry);
             }
-            if let Some(last) = stem.as_bytes().last().filter(|b| b.is_ascii_alphabetic()) {
-                if let Some(shorter) = stem.strip_suffix(*last as char) {
-                    if shorter.ends_with(*last as char) {
-                        if let Some(entry) = get(shorter) {
-                            return Some(entry);
-                        }
-                    }
-                }
+            if let Some(last) = stem.as_bytes().last().filter(|b| b.is_ascii_alphabetic())
+                && let Some(shorter) = stem.strip_suffix(*last as char)
+                && shorter.ends_with(*last as char)
+                && let Some(entry) = get(shorter)
+            {
+                return Some(entry);
             }
         }
         for suffix in ["'s", "es", "s"] {
@@ -346,7 +386,7 @@ mod tests {
     #[test]
     #[ignore = "requires a local Sumatra PDF Plus dict folder"]
     fn real_sumatra_english_and_chinese_dictionaries() {
-        let path = std::env::var_os("FOLIOFERRY_TEST_SUMATRA_DIR").unwrap();
+        let path = std::env::var_os("PAPERSAIL_TEST_SUMATRA_DIR").unwrap();
         let profile = tempfile::tempdir().unwrap();
         let count = Dictionary::default()
             .import_at(Path::new(&path), profile.path())
@@ -369,8 +409,10 @@ mod tests {
 
     #[test]
     fn offline_phrases_match_full_selections_and_prefer_custom_entries() {
-        let mut dictionary = Dictionary::default();
-        dictionary.bundled = Dictionary::load_bundled().unwrap();
+        let mut dictionary = Dictionary {
+            bundled: Dictionary::load_bundled().unwrap(),
+            ..Default::default()
+        };
         let general = dictionary.lookup("“Ice\r\ncream”", false).unwrap();
         assert!(general.definition.contains("冰"));
         assert_eq!(general.source, EntrySource::General);
@@ -431,11 +473,13 @@ mod tests {
 
     #[test]
     fn lookup_prioritizes_exact_custom_words_and_handles_inflection() {
-        let mut dict = Dictionary::default();
-        dict.bundled = parse_pack(
-            "carry\t携带\ngiraffe\t长颈鹿\nrunning\t奔跑的\nsediment\t沉积物\nstop\t停止\n",
-        )
-        .unwrap();
+        let mut dict = Dictionary {
+            bundled: parse_pack(
+                "carry\t携带\ngiraffe\t长颈鹿\nrunning\t奔跑的\nsediment\t沉积物\nstop\t停止\n",
+            )
+            .unwrap(),
+            ..Default::default()
+        };
         dict.custom = parse_pack("\u{feff}sediment\t自定义释义\r\n").unwrap();
         assert_eq!(
             dict.lookup("Sediment.", false).unwrap().definition,

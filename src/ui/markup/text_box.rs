@@ -32,31 +32,6 @@ fn translated(mut layout: TextLayout, dx: f32, dy: f32) -> TextLayout {
     layout
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{layout_at, translated};
-
-    #[test]
-    fn placing_near_the_right_edge_uses_the_remaining_width() {
-        let layout = layout_at([0.91, 0.45], 600., 800.);
-        assert!((layout.bounds[0] - 0.91).abs() < 1e-6);
-        assert!((layout.bounds[2] - 1.).abs() < 1e-6);
-        assert_eq!(layout.bounds[1], 0.45);
-    }
-
-    #[test]
-    fn dragging_beyond_the_sheet_preserves_size_and_type() {
-        let initial = layout_at([0.42, 0.25], 600., 800.);
-        let moved = translated(initial.clone(), -2., 2.);
-        let [l, t, r, b] = moved.bounds;
-        assert_eq!(l, 0.);
-        assert!((b - 1.).abs() < 1e-6);
-        assert!((r - l - (initial.bounds[2] - initial.bounds[0])).abs() < 1e-6);
-        assert!((b - t - (initial.bounds[3] - initial.bounds[1])).abs() < 1e-6);
-        assert_eq!(initial.font_size, moved.font_size);
-    }
-}
-
 fn layout_at([x, y]: Vertex, w: f32, h: f32) -> TextLayout {
     let font_size = 12_f32.min(h / 4.).min(w / 3.);
     let width = (160. / w).min((1. - x).max(3. * font_size / w)).min(1.);
@@ -630,5 +605,30 @@ impl Reader {
             });
         })
         .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{layout_at, translated};
+
+    #[test]
+    fn placing_near_the_right_edge_uses_the_remaining_width() {
+        let layout = layout_at([0.91, 0.45], 600., 800.);
+        assert!((layout.bounds[0] - 0.91).abs() < 1e-6);
+        assert!((layout.bounds[2] - 1.).abs() < 1e-6);
+        assert_eq!(layout.bounds[1], 0.45);
+    }
+
+    #[test]
+    fn dragging_beyond_the_sheet_preserves_size_and_type() {
+        let initial = layout_at([0.42, 0.25], 600., 800.);
+        let moved = translated(initial.clone(), -2., 2.);
+        let [l, t, r, b] = moved.bounds;
+        assert_eq!(l, 0.);
+        assert!((b - 1.).abs() < 1e-6);
+        assert!((r - l - (initial.bounds[2] - initial.bounds[0])).abs() < 1e-6);
+        assert!((b - t - (initial.bounds[3] - initial.bounds[1])).abs() < 1e-6);
+        assert_eq!(initial.font_size, moved.font_size);
     }
 }

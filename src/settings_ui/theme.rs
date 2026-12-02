@@ -48,6 +48,7 @@ pub(super) fn editor(theme: &CustomTheme, c: Colors, cx: &Context<Reader>) -> Di
                 div()
                     .text_size(gpui::rems(12. / 16.))
                     .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(c.muted))
                     .child(tr(name)),
             )
             .when(raw != defaults, |d| {

@@ -288,7 +288,8 @@ impl Reader {
             .flex_none()
             .px(px(if compact { 6. } else { 8. }))
             .when(compact, |d| {
-                d.font_family("Segoe MDL2 Assets").text_size(px(13.))
+                d.font_family("Segoe MDL2 Assets")
+                    .text_size(gpui::rems(13. / 16.))
             })
             .tooltip(move |_, cx| cx.new(|_| tabs::HeaderTip(tip.into(), colors)).into())
         };

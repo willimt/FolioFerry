@@ -382,27 +382,23 @@ impl Reader {
         for item in &raster.notes {
             // The file's appearance is already painted on the page. Only add a hit target.
             let index = item.index;
-            sheet = sheet.child(
-                area(item.rect.clone())
-                    .id(("file-note", index))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |r, _, w, cx| {
-                            if !interactive {
-                                return;
-                            }
-                            cx.stop_propagation();
-                            if let Some(note) = r
-                                .cache
-                                .get(&page)
-                                .and_then(|p| p.notes.iter().find(|n| n.index == index))
-                                .cloned()
-                            {
-                                r.show_embedded(page, note, w, cx);
-                            }
-                        }),
-                    ),
-            );
+            sheet = sheet.child(area(item.rect).id(("file-note", index)).on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |r, _, w, cx| {
+                    if !interactive {
+                        return;
+                    }
+                    cx.stop_propagation();
+                    if let Some(note) = r
+                        .cache
+                        .get(&page)
+                        .and_then(|p| p.notes.iter().find(|n| n.index == index))
+                        .cloned()
+                    {
+                        r.show_embedded(page, note, w, cx);
+                    }
+                }),
+            ));
         }
         for (id, note) in self.annotations.notes_on_page(page) {
             let bounds = note.rect(self.sizes[page]);
@@ -499,7 +495,7 @@ impl Reader {
 
     fn active_note_rect(&self, page: usize, raster: &Raster) -> Option<(SearchRect, bool)> {
         match self.notes.card.as_ref()? {
-            NoteCard::Embedded { page: p, rect, .. } if page == *p => Some((rect.clone(), false)),
+            NoteCard::Embedded { page: p, rect, .. } if page == *p => Some((*rect, false)),
             NoteCard::Draft(d) if page == d.page => match d.origin {
                 DraftOrigin::Local { id, x, y } => {
                     let note = Note {
@@ -514,7 +510,7 @@ impl Reader {
                     .notes
                     .iter()
                     .find(|n| n.index == index)
-                    .map(|n| (n.rect.clone(), false)),
+                    .map(|n| (n.rect, false)),
             },
             _ => None,
         }
@@ -578,7 +574,7 @@ impl Reader {
                         .bg(c.selection_background(0.09))
                         .text_color(c.accent)
                         .font_family("Segoe MDL2 Assets")
-                        .text_size(px(12.))
+                        .text_size(gpui::rems(12. / 16.))
                         .child("\u{e70b}"),
                 )
                 .child(

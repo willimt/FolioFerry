@@ -9,9 +9,9 @@ use crate::pdf::{
 use futures_channel::oneshot::{self, Receiver, Sender};
 use std::{
     cell::Cell,
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     path::PathBuf,
-    sync::{Arc, Weak, mpsc},
+    sync::{Arc, Condvar, Mutex, Weak},
     thread,
 };
 
@@ -122,13 +122,121 @@ pub struct OpenedDocument {
 
 type Documents = HashMap<u64, (u64, PdfDocument)>;
 type Reply<T> = Sender<Result<T, String>>;
+type PageSizeResults = Vec<Option<(f64, f64)>>;
+
+#[derive(Default)]
+pub struct MarkupBatch {
+    pub highlights: Vec<Highlight>,
+    pub notes: Vec<Note>,
+    pub edits: Vec<NoteTextEdit>,
+    pub graphics: Vec<crate::pdf::graphics::Graphic>,
+    pub mark_edits: Vec<crate::pdf::highlights::MarkEdit>,
+}
 
 enum RenderTarget {
     Reader {
         enhance_text: bool,
         hidden: Vec<usize>,
+        prefetch: bool,
     },
     Thumbnail,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Priority {
+    High,
+    Normal,
+    Low,
+}
+
+struct QueueState<T> {
+    high: VecDeque<T>,
+    normal: VecDeque<T>,
+    low: VecDeque<T>,
+    senders: usize,
+}
+
+struct PriorityQueue;
+
+impl PriorityQueue {
+    fn channel<T>() -> (PrioritySender<T>, PriorityReceiver<T>) {
+        let inner = Arc::new((
+            Mutex::new(QueueState {
+                high: VecDeque::new(),
+                normal: VecDeque::new(),
+                low: VecDeque::new(),
+                senders: 1,
+            }),
+            Condvar::new(),
+        ));
+        (
+            PrioritySender {
+                inner: inner.clone(),
+            },
+            PriorityReceiver { inner },
+        )
+    }
+}
+
+struct PrioritySender<T> {
+    inner: Arc<(Mutex<QueueState<T>>, Condvar)>,
+}
+
+impl<T> Clone for PrioritySender<T> {
+    fn clone(&self) -> Self {
+        self.inner.0.lock().unwrap().senders += 1;
+        Self {
+            inner: self.inner.clone(),
+        }
+    }
+}
+
+impl<T> Drop for PrioritySender<T> {
+    fn drop(&mut self) {
+        let mut guard = self.inner.0.lock().unwrap();
+        guard.senders -= 1;
+        if guard.senders == 0 {
+            self.inner.1.notify_all();
+        }
+    }
+}
+
+impl<T> PrioritySender<T> {
+    fn send(&self, priority: Priority, item: T) {
+        let mut guard = self.inner.0.lock().unwrap();
+        match priority {
+            Priority::High => guard.high.push_back(item),
+            Priority::Normal => guard.normal.push_back(item),
+            Priority::Low => guard.low.push_back(item),
+        }
+        self.inner.1.notify_one();
+    }
+}
+
+struct PriorityReceiver<T> {
+    inner: Arc<(Mutex<QueueState<T>>, Condvar)>,
+}
+
+impl<T> Iterator for PriorityReceiver<T> {
+    type Item = T;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let mut guard = self.inner.0.lock().unwrap();
+        loop {
+            if let Some(item) = guard
+                .high
+                .pop_front()
+                .or_else(|| guard.normal.pop_front())
+                .or_else(|| guard.low.pop_front())
+            {
+                return Some(item);
+            }
+            if guard.senders == 0 {
+                return None;
+            }
+            guard = self.inner.1.wait(guard).unwrap();
+        }
+    }
 }
 
 enum Command {
@@ -154,7 +262,7 @@ enum Command {
         Reply<OpenedDocument>,
     ),
     Render(u64, usize, Viewport, RenderTarget, Reply<Page>),
-    Measure(u64, std::ops::Range<usize>, Reply<Vec<Option<(f64, f64)>>>),
+    Measure(u64, std::ops::Range<usize>, Reply<PageSizeResults>),
     RenderTile(
         u64,
         usize,
@@ -172,16 +280,7 @@ enum Command {
         u16,
         Reply<crate::pdf::snapshot::Snapshot>,
     ),
-    ExportAnnotations(
-        u64,
-        PathBuf,
-        Vec<Highlight>,
-        Vec<Note>,
-        Vec<NoteTextEdit>,
-        Vec<crate::pdf::graphics::Graphic>,
-        Vec<crate::pdf::highlights::MarkEdit>,
-        Reply<()>,
-    ),
+    ExportAnnotations(u64, PathBuf, Box<MarkupBatch>, Reply<()>),
     SearchPage(u64, usize, String, SearchOptions, usize, Reply<PageMatches>),
     Outline(u64, Reply<Outline>),
     ResolveLink(u64, LinkTarget, Reply<LinkLocation>),
@@ -189,14 +288,46 @@ enum Command {
     Close,
 }
 
+impl Command {
+    fn priority(&self) -> Priority {
+        match self {
+            Self::Open(..)
+            | Self::CommitOriginal(..)
+            | Self::SelectText(..)
+            | Self::ResolveLink(..)
+            | Self::Close => Priority::High,
+            Self::Render(
+                _,
+                _,
+                _,
+                RenderTarget::Reader {
+                    prefetch: false, ..
+                },
+                _,
+            ) => Priority::High,
+            Self::Render(_, _, _, RenderTarget::Reader { prefetch: true, .. }, _)
+            | Self::Render(_, _, _, RenderTarget::Thumbnail, _)
+            | Self::SearchPage(..) => Priority::Low,
+            Self::RenderTile(..)
+            | Self::Outline(..)
+            | Self::ResolveChapters(..)
+            | Self::AnnotationListing(..)
+            | Self::Snapshot(..)
+            | Self::ExportAnnotations(..)
+            | Self::DocumentTool(..)
+            | Self::Measure(..) => Priority::Normal,
+        }
+    }
+}
+
 pub struct PdfService {
-    tx: mpsc::Sender<(u64, Command)>,
+    tx: PrioritySender<(u64, Command)>,
     next_tab: Cell<u64>,
 }
 
 impl PdfService {
     pub fn start() -> Self {
-        let (tx, rx) = mpsc::channel::<(u64, Command)>();
+        let (tx, rx) = PriorityQueue::channel();
         thread::spawn(move || {
             let mut engine = None;
             let mut documents = Documents::new();
@@ -326,24 +457,17 @@ impl PdfService {
                         });
                         let _ = reply.send(result);
                     }
-                    Command::ExportAnnotations(
-                        id,
-                        path,
-                        highlights,
-                        notes,
-                        edits,
-                        graphics,
-                        mark_edits,
-                        reply,
-                    ) if !reply.is_canceled() => {
+                    Command::ExportAnnotations(id, path, batch, reply) if !reply.is_canceled() => {
                         let result = current(id).and_then(|doc| {
                             doc.export_markup(
                                 &path,
-                                &highlights,
-                                &notes,
-                                &edits,
-                                &graphics,
-                                &mark_edits,
+                                crate::pdf::highlights::MarkupSlice {
+                                    highlights: &batch.highlights,
+                                    notes: &batch.notes,
+                                    edits: &batch.edits,
+                                    graphics: &batch.graphics,
+                                    mark_edits: &batch.mark_edits,
+                                },
                                 documents.values().map(|(_, d)| d),
                             )
                         });
@@ -386,13 +510,13 @@ impl PdfService {
 /// A single tab's channel to the PDFium thread. Dropping it also releases its mapped PDF.
 pub struct PdfWorker {
     tab: u64,
-    tx: mpsc::Sender<(u64, Command)>,
+    tx: PrioritySender<(u64, Command)>,
     owner: Arc<()>,
 }
 
 impl Drop for PdfWorker {
     fn drop(&mut self) {
-        let _ = self.tx.send((self.tab, Command::Close));
+        self.tx.send(Priority::High, (self.tab, Command::Close));
     }
 }
 
@@ -422,7 +546,9 @@ impl PdfWorker {
     }
     fn request<T>(&self, make: impl FnOnce(Reply<T>) -> Command) -> Receiver<Result<T, String>> {
         let (tx, rx) = oneshot::channel();
-        let _ = self.tx.send((self.tab, make(tx)));
+        let command = make(tx);
+        let priority = command.priority();
+        self.tx.send(priority, (self.tab, command));
         rx
     }
 
@@ -454,7 +580,7 @@ impl PdfWorker {
         &self,
         id: u64,
         range: std::ops::Range<usize>,
-    ) -> Receiver<Result<Vec<Option<(f64, f64)>>, String>> {
+    ) -> Receiver<Result<PageSizeResults, String>> {
         self.request(|reply| Command::Measure(id, range, reply))
     }
 
@@ -465,6 +591,7 @@ impl PdfWorker {
         view: Viewport,
         enhance_text: bool,
         hidden: Vec<usize>,
+        prefetch: bool,
     ) -> Receiver<Result<Page, String>> {
         self.request(|reply| {
             Command::Render(
@@ -474,6 +601,7 @@ impl PdfWorker {
                 RenderTarget::Reader {
                     enhance_text,
                     hidden,
+                    prefetch,
                 },
                 reply,
             )
@@ -536,23 +664,24 @@ impl PdfWorker {
         notes: Vec<Note>,
         edits: Vec<NoteTextEdit>,
     ) -> Receiver<Result<(), String>> {
-        self.export_markup(id, path, highlights, notes, edits, vec![], vec![])
+        self.export_markup(
+            id,
+            path,
+            MarkupBatch {
+                highlights,
+                notes,
+                edits,
+                ..Default::default()
+            },
+        )
     }
     pub fn export_markup(
         &self,
         id: u64,
         path: PathBuf,
-        highlights: Vec<Highlight>,
-        notes: Vec<Note>,
-        edits: Vec<NoteTextEdit>,
-        graphics: Vec<crate::pdf::graphics::Graphic>,
-        mark_edits: Vec<crate::pdf::highlights::MarkEdit>,
+        batch: MarkupBatch,
     ) -> Receiver<Result<(), String>> {
-        self.request(|reply| {
-            Command::ExportAnnotations(
-                id, path, highlights, notes, edits, graphics, mark_edits, reply,
-            )
-        })
+        self.request(|reply| Command::ExportAnnotations(id, path, Box::new(batch), reply))
     }
 
     pub fn resolve_link(
@@ -591,6 +720,7 @@ fn render(
         RenderTarget::Reader {
             enhance_text,
             hidden,
+            ..
         } => (
             doc.render_for_screen(index, size, enhance_text, &hidden)?,
             enhance_text,
@@ -743,5 +873,25 @@ pub(crate) mod tests {
         };
         assert_eq!(view.display_size(portrait), (400.0, 800.0));
         assert_eq!(view.display_size(landscape), (800.0, 400.0));
+    }
+
+    #[test]
+    fn priority_queue_drains_high_normal_then_low_and_closes_on_sender_drop() {
+        let (tx, mut rx) = PriorityQueue::channel();
+        let tx2 = tx.clone();
+        tx.send(Priority::Low, "low-1");
+        tx.send(Priority::Normal, "normal-1");
+        tx2.send(Priority::Low, "low-2");
+        tx.send(Priority::High, "high-1");
+        tx2.send(Priority::Normal, "normal-2");
+        tx2.send(Priority::High, "high-2");
+        drop(tx);
+        drop(tx2);
+        let order: Vec<_> = rx.by_ref().collect();
+        assert_eq!(
+            order,
+            vec!["high-1", "high-2", "normal-1", "normal-2", "low-1", "low-2"]
+        );
+        assert_eq!(rx.next(), None);
     }
 }

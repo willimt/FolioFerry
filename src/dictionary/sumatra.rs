@@ -1,12 +1,13 @@
 use super::{Entry, EntrySource};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashSet,
     fs::File,
     io::Read,
     path::{Path, PathBuf},
 };
 
 // A local snapshot keeps both members together across imports and restarts.
+// This header belongs to the on-disk format of bundled and user-imported dictionaries.
 pub(super) const MAGIC: &[u8] = b"FolioFerry SumatraDict v1\0";
 pub(super) const LIMIT: usize = 96 * 1024 * 1024;
 
@@ -81,11 +82,11 @@ fn member<'a>(bytes: &mut &'a [u8]) -> Option<&'a [u8]> {
     Some(data)
 }
 
-fn read_record<'a>(
-    record: &'a [u8],
+fn read_record(
+    record: &[u8],
     mut sense: impl FnMut(&str, &str, &str),
     mut example: impl FnMut(&str, &str),
-) -> Option<(&'a str, &'a str)> {
+) -> Option<(&str, &str)> {
     let mut lines = std::str::from_utf8(record).ok()?.lines();
     if lines.next()? != "SDICT1" {
         return None;
@@ -168,31 +169,91 @@ pub(super) fn key(text: &str) -> String {
     normalized.to_lowercase()
 }
 
-// Every alias points into the same validated UTF-8 data. Format senses and examples
-// for the requested record on lookup instead of retaining strings for every entry.
+#[derive(Clone, Copy)]
+struct IndexEntry {
+    key_start: u32,
+    key_len: u32,
+    data_start: u32,
+    data_end: u32,
+}
+
+// Store UTF-8 data and normalized lookup keys in two contiguous buffers so loading
+// avoids hundreds of thousands of per-entry heap allocations.
 pub(crate) struct Index {
     data: Box<[u8]>,
-    ranges: HashMap<Box<str>, (u32, u32)>,
+    keys: Box<str>,
+    entries: Box<[IndexEntry]>,
     source: EntrySource,
 }
 
 impl Index {
     pub(super) fn len(&self) -> usize {
-        self.ranges.len()
+        self.entries.len()
+    }
+
+    fn key_of(&self, entry: &IndexEntry) -> &str {
+        let start = entry.key_start as usize;
+        &self.keys[start..start + entry.key_len as usize]
     }
 
     pub(super) fn lookup(&self, key: &str) -> Option<Entry> {
-        let &(start, end) = self.ranges.get(key)?;
-        entry(&self.data[start as usize..end as usize], self.source)
+        let i = self
+            .entries
+            .binary_search_by(|entry| self.key_of(entry).cmp(key))
+            .ok()?;
+        let entry_ref = self.entries[i];
+        entry(
+            &self.data[entry_ref.data_start as usize..entry_ref.data_end as usize],
+            self.source,
+        )
     }
 
     pub(super) fn parse(bytes: &[u8], source: EntrySource) -> Result<Self, String> {
         if bytes.len() > LIMIT {
             return Err(invalid());
         }
-        let mut input = bytes.strip_prefix(MAGIC).ok_or_else(invalid)?;
-        let mut data = Vec::with_capacity(bytes.len());
-        let mut ranges = HashMap::new();
+        let input = bytes.strip_prefix(MAGIC).ok_or_else(invalid)?;
+        let mut data_len = 0usize;
+        let mut scan = input;
+        while !scan.is_empty() {
+            let _index = member(&mut scan).ok_or_else(invalid)?;
+            let member_data = member(&mut scan).ok_or_else(invalid)?;
+            data_len = data_len
+                .checked_add(member_data.len())
+                .ok_or_else(invalid)?;
+        }
+        let mut data = Vec::with_capacity(data_len);
+        let mut raw_keys = String::new();
+        struct RawEntry {
+            key_start: u32,
+            key_len: u32,
+            data_start: u32,
+            data_end: u32,
+            is_headword: bool,
+            order: u32,
+        }
+        let mut raw_entries = Vec::<RawEntry>::new();
+        let push_key = |k: String,
+                        range: (u32, u32),
+                        is_headword: bool,
+                        raw_keys: &mut String,
+                        raw_entries: &mut Vec<RawEntry>|
+         -> Result<(), String> {
+            let key_start = u32::try_from(raw_keys.len()).map_err(|_| invalid())?;
+            let key_len = u32::try_from(k.len()).map_err(|_| invalid())?;
+            let order = u32::try_from(raw_entries.len()).map_err(|_| invalid())?;
+            raw_keys.push_str(&k);
+            raw_entries.push(RawEntry {
+                key_start,
+                key_len,
+                data_start: range.0,
+                data_end: range.1,
+                is_headword,
+                order,
+            });
+            Ok(())
+        };
+        let mut input = input;
         while !input.is_empty() {
             let index = std::str::from_utf8(member(&mut input).ok_or_else(invalid)?)
                 .map_err(|_| invalid())?;
@@ -232,25 +293,109 @@ impl Index {
                                 line_no + 2
                             )
                         })?;
-                    ranges.insert(key(headword).into_boxed_str(), range);
+                    push_key(key(headword), range, true, &mut raw_keys, &mut raw_entries)?;
                     if headword == alias {
                         continue;
                     }
                 }
-                ranges.entry(key(alias).into_boxed_str()).or_insert(range);
+                push_key(key(alias), range, false, &mut raw_keys, &mut raw_entries)?;
             }
             if seen.is_empty() {
                 return Err(invalid());
             }
             data.extend_from_slice(member_data);
         }
-        if ranges.is_empty() {
+        if raw_entries.is_empty() {
             return Err(invalid());
+        }
+        let key_slice = |e: &RawEntry| {
+            let start = e.key_start as usize;
+            &raw_keys[start..start + e.key_len as usize]
+        };
+        raw_entries.sort_unstable_by(|a, b| {
+            key_slice(a)
+                .cmp(key_slice(b))
+                .then_with(|| b.is_headword.cmp(&a.is_headword))
+                .then_with(|| {
+                    if a.is_headword {
+                        b.order.cmp(&a.order)
+                    } else {
+                        a.order.cmp(&b.order)
+                    }
+                })
+        });
+        raw_entries.dedup_by(|later, kept| key_slice(kept) == key_slice(later));
+        let mut keys = String::with_capacity(
+            raw_entries
+                .iter()
+                .map(|e| e.key_len as usize)
+                .sum::<usize>(),
+        );
+        let mut entries = Vec::with_capacity(raw_entries.len());
+        for raw in raw_entries {
+            let key_start = u32::try_from(keys.len()).map_err(|_| invalid())?;
+            keys.push_str(key_slice(&raw));
+            entries.push(IndexEntry {
+                key_start,
+                key_len: raw.key_len,
+                data_start: raw.data_start,
+                data_end: raw.data_end,
+            });
         }
         Ok(Self {
             data: data.into_boxed_slice(),
-            ranges,
+            keys: keys.into_boxed_str(),
+            entries: entries.into_boxed_slice(),
             source,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn duplicate_keys_prefer_last_headword_or_first_alias() {
+        let rec_alias_only = "SDICT1\nrun\nrʌn\n1\nv.\nverb\n1\nmove\t跑1\n\n\n";
+        let rec_head_first = "SDICT1\nshared\t\n\n1\nn.\nnoun\n1\nfirst\t首个\n\n\n"
+            .replace("shared\t\n", "shared\n");
+        let rec_head_second = "SDICT1\nshared\n\n1\nn.\nnoun\n1\nsecond\t后者\n\n\n";
+        let rec_alias_two = "SDICT1\njog\n\n1\nv.\nverb\n1\ntrot\t慢跑\n\n\n";
+        let mut dat = Vec::new();
+        let mut idx = String::from("# SumatraDict idx v1\n");
+        let mut append = |alias: &str, rec: &str| {
+            let off = dat.len();
+            dat.extend_from_slice(rec.as_bytes());
+            idx.push_str(&format!("{alias}\t{off}\t{}\t0\t0\t\n", rec.len()));
+        };
+        append("samealias", rec_alias_only);
+        append("samealias", rec_alias_two);
+        append("shared", &rec_head_first);
+        append("shared", rec_head_second);
+        append("onlyalias", rec_alias_only);
+
+        let mut blob = MAGIC.to_vec();
+        for part in [idx.as_bytes(), dat.as_slice()] {
+            blob.extend_from_slice(&(part.len() as u32).to_le_bytes());
+            blob.extend_from_slice(part);
+        }
+        let parsed = Index::parse(&blob, EntrySource::General).unwrap();
+        assert_eq!(parsed.len(), 5);
+        assert!(
+            parsed
+                .lookup("samealias")
+                .unwrap()
+                .definition
+                .contains("跑1")
+        );
+        assert!(parsed.lookup("shared").unwrap().definition.contains("后者"));
+        assert!(
+            parsed
+                .lookup("onlyalias")
+                .unwrap()
+                .definition
+                .contains("跑1")
+        );
     }
 }

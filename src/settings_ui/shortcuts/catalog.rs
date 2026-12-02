@@ -66,6 +66,16 @@ pub(super) static GROUPS: &[Group] = &[
             layout(ViewMode::Single, "Single page"),
             layout(ViewMode::Facing, "Two-page view"),
             layout(ViewMode::Cover, "Two-page view with separate cover"),
+            entry(
+                "单页浏览时向上或向下滚动翻页",
+                "Scroll up or down to turn a page in single-page view",
+                "Wheel",
+            ),
+            entry(
+                "单页浏览时在放大的页面内上下滚动",
+                "Scroll within a zoomed page in single-page view",
+                "Alt+Wheel",
+            ),
             entry("切换禅模式", "Toggle Zen mode", "Ctrl+Shift+J"),
             entry("切换窗口全屏", "Toggle fullscreen", "F11"),
             entry(

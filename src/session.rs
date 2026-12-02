@@ -298,6 +298,39 @@ impl Session {
             .is_some_and(|file| !file.skip_auto && same_path(&file.path, path))
     }
 
+    pub(crate) fn restored(&mut self, path: &Path) -> Result<(), String> {
+        let path = absolute(path)?;
+        *self = match &self.directory {
+            Some(directory) => Self::load_at(directory.clone())?,
+            None => Self::load()?,
+        };
+        if !self.missing_tab_record(&path) {
+            return Ok(());
+        }
+        // Older snapshots may list a tab without a progress record. Repair it
+        // under the lock and preserve the user's recent-file order.
+        self.edit(|session| {
+            if !session.missing_tab_record(&path) {
+                return Ok(false);
+            }
+            session.open_outside_recent.push(RecentFile {
+                path,
+                position: None,
+                skip_auto: false,
+            });
+            Ok(true)
+        })
+    }
+
+    fn missing_tab_record(&self, path: &Path) -> bool {
+        !self
+            .recent
+            .iter()
+            .chain(&self.open_outside_recent)
+            .any(|file| same_path(&file.path, path))
+            && self.tabs().is_some_and(|tabs| tabs.contains(path))
+    }
+
     pub fn opened(&mut self, path: &Path) -> Result<(), String> {
         let path = absolute(path)?;
         // Resuming the most recent file changes nothing on disk. Refresh its
@@ -419,7 +452,7 @@ mod tests {
         fn new() -> Self {
             static NEXT: AtomicU64 = AtomicU64::new(0);
             let root = std::env::temp_dir().join(format!(
-                "folioferry-session-{}-{}",
+                "papersail-session-{}-{}",
                 std::process::id(),
                 NEXT.fetch_add(1, Ordering::Relaxed)
             ));
@@ -571,6 +604,53 @@ mod tests {
             .unwrap_err();
         assert!(error.contains(&lock.display().to_string()));
         assert_eq!(fixture.load().position(&pdf), Some(mid_page()));
+    }
+
+    #[test]
+    fn restoring_tabs_keeps_recent_order_and_reads_the_latest_position() {
+        let fixture = Fixture::new();
+        let a = fixture.pdf("first.pdf");
+        let b = fixture.pdf("second.pdf");
+        let mut session = fixture.load();
+        session.opened(&a).unwrap();
+        session.opened(&b).unwrap();
+        session
+            .save_tabs(&TabSession {
+                paths: vec![a.clone(), b.clone()],
+                active: 0,
+            })
+            .unwrap();
+        let mut stale = fixture.load();
+        session.update_position(&a, mid_page()).unwrap();
+        let file = fixture.0.join("session.json");
+        let before = fs::read(&file).unwrap();
+        stale.restored(&a).unwrap();
+        assert_eq!(stale.recent[0].path, b);
+        assert_eq!(stale.position(&a), Some(mid_page()));
+        assert_eq!(fs::read(&file).unwrap(), before);
+        session.clear().unwrap();
+        stale.restored(&b).unwrap();
+        assert!(fixture.load().recent.is_empty());
+    }
+
+    #[test]
+    fn restoring_a_tab_from_an_older_snapshot_repairs_its_progress_record() {
+        let fixture = Fixture::new();
+        let pdf = fixture.pdf("unlisted.pdf");
+        let mut session = fixture.load();
+        session
+            .save_tabs(&TabSession {
+                paths: vec![pdf.clone()],
+                active: 0,
+            })
+            .unwrap();
+        session.restored(&pdf).unwrap();
+        session.update_position(&pdf, mid_page()).unwrap();
+        session.restored(&pdf).unwrap();
+        let restored = fixture.load();
+        assert!(restored.recent.is_empty());
+        assert_eq!(restored.open_outside_recent.len(), 1);
+        assert_eq!(restored.position(&pdf), Some(mid_page()));
     }
 
     #[cfg(windows)]

@@ -108,55 +108,6 @@ fn records(path: &std::path::Path) -> Result<Vec<Entry>, String> {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{Bookmark, Entry, records};
-
-    #[test]
-    fn named_selections_and_existing_page_bookmarks_share_the_same_file() {
-        let json = r#"[{"path":"book.pdf","marks":[{"page":2,"y":0.25},{"page":2,"y":0.7,"title":"Second passage"}]}]"#;
-        let entries: Vec<Entry> = serde_json::from_str(json).unwrap();
-        let marks = &entries[0].marks;
-        assert_eq!(marks[0].position.page, 2);
-        assert_eq!(marks[0].position.y, 0.25);
-        assert_eq!(marks[0].title, None);
-        assert_eq!(marks[1].title.as_deref(), Some("Second passage"));
-        let saved = serde_json::to_value(&entries).unwrap();
-        assert!(saved[0]["marks"][0].get("title").is_none());
-        assert_eq!(saved[0]["marks"][1]["page"], 2);
-    }
-
-    #[test]
-    fn old_duplicate_bookmarks_remain_individually_editable_after_normalization_and_reload() {
-        let temp = tempfile::tempdir().unwrap();
-        let file = temp.path().join("bookmarks.json");
-        std::fs::write(
-            &file,
-            r#"[{"path":"book.pdf","marks":[{"page":0,"y":1.5},{"page":0,"y":1.5}]}]"#,
-        )
-        .unwrap();
-        let mut disk = records(&file).unwrap();
-        let mut selected = records(&file).unwrap().remove(0).marks.remove(1);
-        selected.position = selected.position.normalized();
-        let marks = &mut disk[0].marks;
-        assert_ne!(marks[0].id, selected.id);
-        assert_eq!(selected.index_in(marks), Ok(1));
-        selected.rename_in(marks, "新标题".into()).unwrap();
-        assert!(marks[0].title.is_none());
-        assert!(marks[1].is_page_bookmark());
-        assert!(selected.index_in(marks).is_err());
-        std::fs::write(&file, serde_json::to_vec(&disk).unwrap()).unwrap();
-        let mut reloaded = records(&file).unwrap().remove(0).marks;
-        let renamed = reloaded[1].clone();
-        assert_eq!(renamed.label(), "新标题");
-        assert_eq!(renamed.id, selected.id);
-        reloaded.remove(renamed.index_in(&reloaded).unwrap());
-        reloaded.push(Bookmark::new(renamed.position, renamed.title.clone()).unwrap());
-        assert!(renamed.index_in(&reloaded).is_err());
-        assert!(!reloaded[1].is_page_bookmark());
-    }
-}
-
 impl Reader {
     pub(super) fn show_bookmarks(&mut self, cx: &mut Context<Self>) {
         self.close_bookmark_menu();
@@ -339,16 +290,23 @@ impl Reader {
                             let page_size = r.sizes[i];
                             let (width, height) =
                                 thumbnail_view(page_size, w.scale_factor()).display_size(page_size);
-                            tile =
-                                tile.child(div().w(px(width)).h(px(height)).shadow_sm().child(
-                                    raster_layer(thumbnail.image.clone(), size(width, height)),
-                                ));
+                            tile = tile.child(
+                                div()
+                                    .w(px(width))
+                                    .h(px(height))
+                                    .shadow_sm()
+                                    .when(!c.dark, |d| d.border_1().border_color(c.line))
+                                    .child(raster_layer(
+                                        thumbnail.image.clone(),
+                                        size(width, height),
+                                    )),
+                            );
                         } else {
                             tile = tile.child(
                                 div()
                                     .w(px(70.))
                                     .h(px(96.))
-                                    .bg(rgb(0xfdfdfd))
+                                    .bg(c.paper)
                                     .border_1()
                                     .border_color(c.line),
                             );
@@ -464,5 +422,54 @@ impl Reader {
                 });
             }),
         ));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Bookmark, Entry, records};
+
+    #[test]
+    fn named_selections_and_existing_page_bookmarks_share_the_same_file() {
+        let json = r#"[{"path":"book.pdf","marks":[{"page":2,"y":0.25},{"page":2,"y":0.7,"title":"Second passage"}]}]"#;
+        let entries: Vec<Entry> = serde_json::from_str(json).unwrap();
+        let marks = &entries[0].marks;
+        assert_eq!(marks[0].position.page, 2);
+        assert_eq!(marks[0].position.y, 0.25);
+        assert_eq!(marks[0].title, None);
+        assert_eq!(marks[1].title.as_deref(), Some("Second passage"));
+        let saved = serde_json::to_value(&entries).unwrap();
+        assert!(saved[0]["marks"][0].get("title").is_none());
+        assert_eq!(saved[0]["marks"][1]["page"], 2);
+    }
+
+    #[test]
+    fn old_duplicate_bookmarks_remain_individually_editable_after_normalization_and_reload() {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("bookmarks.json");
+        std::fs::write(
+            &file,
+            r#"[{"path":"book.pdf","marks":[{"page":0,"y":1.5},{"page":0,"y":1.5}]}]"#,
+        )
+        .unwrap();
+        let mut disk = records(&file).unwrap();
+        let mut selected = records(&file).unwrap().remove(0).marks.remove(1);
+        selected.position = selected.position.normalized();
+        let marks = &mut disk[0].marks;
+        assert_ne!(marks[0].id, selected.id);
+        assert_eq!(selected.index_in(marks), Ok(1));
+        selected.rename_in(marks, "新标题".into()).unwrap();
+        assert!(marks[0].title.is_none());
+        assert!(marks[1].is_page_bookmark());
+        assert!(selected.index_in(marks).is_err());
+        std::fs::write(&file, serde_json::to_vec(&disk).unwrap()).unwrap();
+        let mut reloaded = records(&file).unwrap().remove(0).marks;
+        let renamed = reloaded[1].clone();
+        assert_eq!(renamed.label(), "新标题");
+        assert_eq!(renamed.id, selected.id);
+        reloaded.remove(renamed.index_in(&reloaded).unwrap());
+        reloaded.push(Bookmark::new(renamed.position, renamed.title.clone()).unwrap());
+        assert!(renamed.index_in(&reloaded).is_err());
+        assert!(!reloaded[1].is_page_bookmark());
     }
 }

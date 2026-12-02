@@ -132,7 +132,7 @@ impl Picture {
     pub(crate) fn from_image(img: image::DynamicImage, png: Vec<u8>) -> Self {
         let (width, height) = (img.width(), img.height());
         let mut bgra = img.into_rgba8().into_raw();
-        for pixel in bgra.chunks_exact_mut(4) {
+        for pixel in bgra.as_chunks_mut::<4>().0 {
             pixel.swap(0, 2);
         }
         Self {
@@ -241,15 +241,14 @@ pub(super) fn write(api: &Api, doc: Raw, page: Raw, g: &Graphic) -> Result<(), S
         raw,
         close: api.FPDFPage_CloseAnnot,
     };
-    if let Some(index) = g.source_index {
-        if text_box::read(api, page, a.raw, g.page, index).is_none()
-            || unsafe { (api.FPDFAnnot_SetAP)(a.raw, 0, std::ptr::null()) } == 0
-        {
-            return Err(crate::tr_format!(
-                "无法修改原文本框。",
-                "Could not modify the original text box."
-            ));
-        }
+    if let Some(index) = g.source_index
+        && (text_box::read(api, page, a.raw, g.page, index).is_none()
+            || unsafe { (api.FPDFAnnot_SetAP)(a.raw, 0, std::ptr::null()) } == 0)
+    {
+        return Err(crate::tr_format!(
+            "无法修改原文本框。",
+            "Could not modify the original text box."
+        ));
     }
     let [r, bg, b] = g.color.map(u32::from);
     if subtype != 13 {
@@ -462,11 +461,11 @@ pub(super) fn check_export(engine: &super::PdfEngine, doc: &super::PdfDocument) 
         });
     doc.export_markup(
         &target,
-        &marks,
-        &[],
-        &[],
-        &graphics,
-        &[],
+        super::highlights::MarkupSlice {
+            highlights: &marks,
+            graphics: &graphics,
+            ..Default::default()
+        },
         std::iter::once(doc),
     )
     .unwrap();
@@ -489,7 +488,7 @@ pub(super) fn check_export(engine: &super::PdfEngine, doc: &super::PdfDocument) 
         assert_eq!(
             untouched.text_boxes.len(),
             2,
-            "recognize older, unmarked FolioFerry text"
+            "recognize older, unmarked text boxes"
         );
         assert!(
             untouched.bgra == render.bgra,
@@ -545,11 +544,10 @@ pub(super) fn check_export(engine: &super::PdfEngine, doc: &super::PdfDocument) 
         output
             .export_markup(
                 &modified,
-                &[],
-                &[],
-                &[],
-                &[edited],
-                &[],
+                super::highlights::MarkupSlice {
+                    graphics: &[edited],
+                    ..Default::default()
+                },
                 std::iter::once(&output),
             )
             .unwrap();
@@ -592,7 +590,6 @@ pub(super) fn check_export(engine: &super::PdfEngine, doc: &super::PdfDocument) 
         };
         assert!(reopened.render_tile(page, region, false, &mask).unwrap() == reread.bgra);
         assert!(reopened.render_tile(page, region, false, &[]).unwrap() == native.bgra);
-        // Locked annotations and third-party FreeText must stay in the native layer.
         let api = &reopened.runtime.api;
         let pdf_page = reopened.page(page).unwrap();
         let index = source_index.unwrap();
@@ -602,6 +599,65 @@ pub(super) fn check_export(engine: &super::PdfEngine, doc: &super::PdfDocument) 
             raw,
             close: api.FPDFPage_CloseAnnot,
         };
+        let get = |key| super::notes::string_value(api, annot.raw, key, 512).unwrap();
+        let set = |key, value: &str| super::notes::set_test_string(api, annot.raw, key, value);
+        let read_layout = || {
+            text_box::read(api, pdf_page.raw, annot.raw, page, index)
+                .unwrap()
+                .text_layout
+                .unwrap()
+        };
+        let current = c"PaperSailTextLayout1";
+        let legacy = c"FolioFerryTextLayout1";
+        let family = c"PaperSailFontFamily";
+        let old_family = c"FolioFerryFontFamily";
+        let original = get(current);
+        assert_eq!(get(legacy), original);
+        assert_eq!(get(old_family), "Consolas");
+        assert_eq!(get(family), "Consolas");
+
+        // Reproduce FolioFerry 1.5's in-place writes, then reopen the actual saved PDF.
+        let mut revised: [f64; 5] = serde_json::from_str(&get(legacy)).unwrap();
+        revised[4] = 22.;
+        set(legacy, &serde_json::to_string(&revised).unwrap());
+        set(old_family, "Arial");
+        set(c"Contents", "Revised by FolioFerry");
+        let old_copy = dir.path().join(format!("folioferry-text-{page}.pdf"));
+        super::highlights::save_document(
+            api,
+            reopened.handle.raw,
+            &mut std::fs::File::create(&old_copy).unwrap(),
+            true,
+        )
+        .unwrap();
+        let roundtrip = engine.open(&old_copy, None).unwrap();
+        let screen = roundtrip
+            .render_for_screen(page, size, false, &mask)
+            .unwrap();
+        let edited = screen
+            .text_boxes
+            .iter()
+            .find(|g| g.source_index == Some(index))
+            .unwrap();
+        assert_eq!(edited.caption.as_deref(), Some("Revised by FolioFerry"));
+        let from_old = edited.text_layout.as_ref().unwrap();
+        assert_eq!(from_old.font_size, 22.);
+        assert_eq!(from_old.family, "Arial");
+        assert_eq!(from_old.bounds, layout.bounds);
+
+        // Earlier single-key writers could leave a stale legacy value behind.
+        set(c"PaperSailSharedTextKeys", "");
+        assert_eq!(read_layout(), *layout);
+        set(legacy, "");
+        set(old_family, "");
+        assert_eq!(read_layout(), *layout);
+        set(legacy, &original);
+        set(old_family, "Consolas");
+        set(current, "");
+        set(family, "");
+        assert_eq!(read_layout(), *layout);
+
+        // Locked annotations and third-party FreeText must stay in the native layer.
         assert_ne!(unsafe { (api.FPDFAnnot_SetFlags)(annot.raw, 4 | 128) }, 0);
         assert!(text_box::read(api, pdf_page.raw, annot.raw, page, index).is_none());
         assert_ne!(unsafe { (api.FPDFAnnot_SetFlags)(annot.raw, 4) }, 0);

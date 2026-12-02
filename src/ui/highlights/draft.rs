@@ -6,11 +6,13 @@ use crate::{
 };
 use flate2::{Compression, read::GzDecoder, write::GzEncoder};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     ffi::c_void,
     fs,
     io::{self, BufRead as _, BufReader, BufWriter, ErrorKind, Read as _, Write},
+    path::{Path, PathBuf},
     sync::Mutex,
+    time::{Duration, SystemTime},
 };
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -247,6 +249,16 @@ impl Store {
     }
 }
 impl Reader {
+    pub(in crate::ui) fn draft_filename(&self) -> Option<String> {
+        self.markup
+            .recovery
+            .as_ref()?
+            .path
+            .file_name()?
+            .to_str()
+            .map(str::to_owned)
+    }
+
     pub(in crate::ui) fn restore_markup_draft(
         &mut self,
         draft: Option<LoadedDraft>,
@@ -351,6 +363,88 @@ impl Reader {
             }
         }));
     }
+}
+
+pub(crate) fn draft_summary() -> (usize, u64) {
+    let Ok(dir) = crate::preferences::data_dir() else {
+        return (0, 0);
+    };
+    draft_summary_in(&dir.join("drafts"))
+}
+
+fn draft_summary_in(dir: &Path) -> (usize, u64) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return (0, 0);
+    };
+    let mut count = 0usize;
+    let mut bytes = 0u64;
+    for entry in entries.flatten() {
+        if let Ok(meta) = entry.metadata()
+            && meta.is_file()
+        {
+            count += 1;
+            bytes = bytes.saturating_add(meta.len());
+        }
+    }
+    (count, bytes)
+}
+
+pub(crate) fn prune_stale_drafts(max_age: Duration) {
+    let Ok(dir) = crate::preferences::data_dir() else {
+        return;
+    };
+    let drafts = dir.join("drafts");
+    let Ok(entries) = fs::read_dir(drafts) else {
+        return;
+    };
+    let now = SystemTime::now();
+    for entry in entries.flatten() {
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        let Ok(modified) = meta.modified() else {
+            continue;
+        };
+        if now.duration_since(modified).is_ok_and(|age| age > max_age) {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
+pub(crate) fn clear_unused_drafts(active_keys: &HashSet<String>) -> Result<usize, String> {
+    let dir = crate::preferences::data_dir()?;
+    clear_unused_drafts_in(&dir.join("drafts"), active_keys)
+}
+
+fn clear_unused_drafts_in(dir: &Path, active_keys: &HashSet<String>) -> Result<usize, String> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(0),
+        Err(e) => return Err(e.to_string()),
+    };
+    let mut removed = 0usize;
+    for entry in entries {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if active_keys.contains(&name) {
+            continue;
+        }
+        if fs::remove_file(entry.path()).is_ok() {
+            removed += 1;
+        }
+    }
+    Ok(removed)
 }
 
 #[cfg(test)]
@@ -518,5 +612,21 @@ mod tests {
         writer.write_all(b"fits").unwrap();
         assert!(writer.write_all(b"!").is_err());
         assert_eq!(&writer.inner, b"fits");
+    }
+
+    #[test]
+    fn unused_draft_cleanup_keeps_active_files_and_summarizes_remaining() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("keep-key"), vec![1u8; 10]).unwrap();
+        std::fs::write(dir.path().join("stale-key"), vec![2u8; 25]).unwrap();
+        assert_eq!(super::draft_summary_in(dir.path()), (2, 35));
+        let active = ["keep-key".to_owned()].into_iter().collect();
+        assert_eq!(
+            super::clear_unused_drafts_in(dir.path(), &active).unwrap(),
+            1
+        );
+        assert_eq!(super::draft_summary_in(dir.path()), (1, 10));
+        assert!(dir.path().join("keep-key").is_file());
+        assert!(!dir.path().join("stale-key").exists());
     }
 }

@@ -1,7 +1,11 @@
 use super::{Api, Graphic, Kind, OwnedHandle, Raw, TextLayout, Vertex, page_point};
 use crate::pdf::{PdfDocument, links::project, notes::string_value};
 
-const LAYOUT_KEY: &std::ffi::CStr = c"FolioFerryTextLayout1";
+use std::ffi::CStr;
+
+const CURRENT_KEYS: (&CStr, &CStr) = (c"PaperSailTextLayout1", c"PaperSailFontFamily");
+const LEGACY_KEYS: (&CStr, &CStr) = (c"FolioFerryTextLayout1", c"FolioFerryFontFamily");
+const SHARED_KEYS_VERSION: &CStr = c"PaperSailSharedTextKeys";
 
 fn annotation(api: &Api, page: Raw, index: usize) -> Option<OwnedHandle> {
     let raw = unsafe { (api.FPDFPage_GetAnnot)(page, i32::try_from(index).ok()?) };
@@ -119,7 +123,17 @@ pub(super) fn read(
         return None;
     }
     let (paths, color, weight) = contours(api, page, annot)?;
-    let layout = string_value(api, annot, LAYOUT_KEY, 512)?;
+    // FolioFerry edits only its own keys. Earlier PaperSail builds did the reverse.
+    let [primary, fallback] =
+        if string_value(api, annot, SHARED_KEYS_VERSION, 1).as_deref() == Some("1") {
+            [LEGACY_KEYS, CURRENT_KEYS]
+        } else {
+            [CURRENT_KEYS, LEGACY_KEYS]
+        };
+    let mut layout = string_value(api, annot, primary.0, 512)?;
+    if layout.is_empty() {
+        layout = string_value(api, annot, fallback.0, 512)?;
+    }
     let text_layout = if layout.is_empty() || layout == "null" {
         None
     } else {
@@ -140,7 +154,9 @@ pub(super) fn read(
         {
             return None;
         }
-        let family = string_value(api, annot, c"FolioFerryFontFamily", 128)
+        let family = string_value(api, annot, primary.1, 128)
+            .filter(|name| !name.is_empty())
+            .or_else(|| string_value(api, annot, fallback.1, 128))
             .filter(|name| !name.is_empty() && !name.chars().any(char::is_control))
             .unwrap_or_else(super::default_text_family);
         Some(TextLayout {
@@ -182,9 +198,11 @@ pub(super) fn write_layout(
             ));
         }
         let name: Vec<u16> = layout.family.encode_utf16().chain(Some(0)).collect();
-        if unsafe {
-            (api.FPDFAnnot_SetStringValue)(annot, c"FolioFerryFontFamily".as_ptr(), name.as_ptr())
-        } == 0
+        if ![CURRENT_KEYS, LEGACY_KEYS]
+            .into_iter()
+            .all(|(_, family)| unsafe {
+                (api.FPDFAnnot_SetStringValue)(annot, family.as_ptr(), name.as_ptr()) != 0
+            })
         {
             return Err(crate::tr_format!(
                 "无法保存文本框字体。",
@@ -199,7 +217,16 @@ pub(super) fn write_layout(
         "null".into()
     };
     let wide: Vec<_> = value.encode_utf16().chain(Some(0)).collect();
-    if unsafe { (api.FPDFAnnot_SetStringValue)(annot, LAYOUT_KEY.as_ptr(), wide.as_ptr()) } == 0 {
+    let ok = unsafe {
+        [CURRENT_KEYS, LEGACY_KEYS].into_iter().all(|(layout, _)| {
+            (api.FPDFAnnot_SetStringValue)(annot, layout.as_ptr(), wide.as_ptr()) != 0
+        }) && (api.FPDFAnnot_SetStringValue)(
+            annot,
+            SHARED_KEYS_VERSION.as_ptr(),
+            [49u16, 0].as_ptr(),
+        ) != 0
+    };
+    if !ok {
         return Err(crate::tr_format!(
             "无法保存文本框布局。",
             "Could not save the text box layout."

@@ -351,7 +351,7 @@ impl Reader {
                     .child(
                         div()
                             .font_family("Segoe MDL2 Assets")
-                            .text_size(px(12.))
+                            .text_size(gpui::rems(12. / 16.))
                             .text_color(c.muted)
                             .child("\u{e721}"),
                     )

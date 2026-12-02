@@ -109,7 +109,7 @@ pub(super) fn english(source: &str) -> Option<&'static str> {
         "选择字体和字号" => "Choose font and size",
         "恢复本页默认设置" => "Reset this page to defaults",
         "无法获取 Windows 窗口句柄" => "Could not access the Windows window handle",
-        "页渡 · FolioFerry 设置" => "FolioFerry Settings",
+        "PaperSail 设置" => "PaperSail Settings",
         "搜索设置" => "Search settings",
         "HTTPS 更新清单地址" => "HTTPS update manifest URL",
         "正在检查版本…" => "Checking for updates…",
@@ -124,9 +124,18 @@ pub(super) fn english(source: &str) -> Option<&'static str> {
         "每 24 小时检查一次，有新版本时可在此下载安装。" => {
             "Check every 24 hours. Available updates can be installed here."
         }
+        "每 24 小时检查一次。安装版和便携版支持应用内增量更新。" => {
+            "Check every 24 hours. The installer and portable editions support in-app updates."
+        }
+        "下载官方发行版" => "Download official release",
+        "直连重试" => "Retry directly",
         "更新清单地址" => "Update manifest URL",
         "检查更新" => "Check for updates",
         "安装增量更新" => "Install update",
+        "取消安装" => "Cancel install",
+        "仅官方更新源支持直连重试。" => {
+            "Direct retry is only available for the official update feed."
+        }
         "正在处理上一个更新源，完成后可检查新地址。" => {
             "Finishing the previous request. You can check the new URL when it completes."
         }
@@ -138,23 +147,18 @@ pub(super) fn english(source: &str) -> Option<&'static str> {
             "Sources and licenses for PDFium, Rust dependencies and dictionary data."
         }
         "查看许可" => "View licenses",
-        "正在读取本地词库…" => "Reading the local dictionary…",
-        "正在校验并安装英汉词库…" => {
-            "Verifying and installing the English–Chinese dictionary…"
+        "离线批注草稿" => "Annotation drafts",
+        "清理残留草稿" => "Clean unused drafts",
+        "当前没有需要清理的残留批注草稿。" => {
+            "No unused annotation drafts to remove."
         }
-        "正在下载英汉词库…" => "Downloading the English–Chinese dictionary…",
+        "正在读取本地词库…" => "Reading the local dictionary…",
         "内置词库尚未就绪，可在「词典与查词」设置中重试。" => {
             "The dictionary is not ready. Open Dictionary in Settings to retry."
         }
         "本地词典暂无释义" => "No definition in the local dictionary",
-        "已取消词库下载" => "Dictionary download canceled",
         "导入词典目录" => "Import dictionary folder",
         "正在加载本地词库…" => "Loading the local dictionary…",
-        "下载完成，正在校验并安装词库…" => {
-            "Download complete. Verifying and installing the dictionary…"
-        }
-        "ECDICT 原仓库" => "the ECDICT repository",
-        "页渡 · FolioFerry 仓库" => "the FolioFerry repository",
         "内置文字词典" => "text dictionaries",
         "重试" => "Retry",
         "划词与词条" => "Word lookup",

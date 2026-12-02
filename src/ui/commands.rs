@@ -423,7 +423,7 @@ impl Reader {
             .flex_col()
             .shadow_lg()
             .on_mouse_down_out(cx.listener(|r, e: &MouseDownEvent, w, cx| {
-                if r.focus_mode || !r.palette_anchor.get().contains(&e.position) {
+                if r.focus_mode || !r.anchors.palette.get().contains(&e.position) {
                     r.palette.open = false;
                     w.focus(&r.focus);
                     cx.notify();
