@@ -24,8 +24,49 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if target.is_none() {
+            self.pending_restart = None;
+        }
         let target = target.map_or(CloseTarget::Window, |id| CloseTarget::Tabs([id].into()));
         self.confirm_close(target, window, cx)
+    }
+
+    pub(super) fn request_restart(
+        &mut self,
+        target: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.confirming_close {
+            window.activate_window();
+            return;
+        }
+        self.pending_restart = Some(target);
+        if self.confirm_close(CloseTarget::Window, window, cx) {
+            self.complete_window_close(window, cx);
+        } else if self.confirming_close {
+            window.activate_window();
+        } else {
+            self.pending_restart = None;
+            window.activate_window();
+        }
+    }
+
+    fn complete_window_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(target) = self.pending_restart.take() {
+            crate::persistence::flush_blocking();
+            let args = if self.welcome.read(cx).prefs.restore_on_startup {
+                Vec::new()
+            } else {
+                self.open_document_paths()
+            };
+            if let Err(error) = crate::update::spawn_restart(&target, &args) {
+                self.report(error, cx);
+                window.activate_window();
+                return;
+            }
+        }
+        window.remove_window();
     }
 
     pub(super) fn request_close_group(
@@ -75,7 +116,11 @@ impl Workspace {
                 let cancel = answer.await.ok() == Some(1);
                 let _ = workspace.update_in(cx, |ws, window, cx| {
                     ws.confirming_close = false;
+                    let whole_window = matches!(target, CloseTarget::Window);
                     if !cancel {
+                        if whole_window {
+                            ws.pending_restart = None;
+                        }
                         return;
                     }
                     for (reader, job) in exports {
@@ -89,9 +134,10 @@ impl Workspace {
                             }
                         });
                     }
-                    let whole_window = matches!(target, CloseTarget::Window);
                     if ws.confirm_close(target, window, cx) && whole_window {
-                        window.remove_window();
+                        ws.complete_window_close(window, cx);
+                    } else if whole_window && !ws.confirming_close {
+                        ws.pending_restart = None;
                     }
                 });
             })
@@ -191,7 +237,11 @@ impl Workspace {
             }
             let _ = workspace.update_in(cx, |ws, window, cx| {
                 ws.confirming_close = false;
+                let whole_window = matches!(target, CloseTarget::Window);
                 if !proceed {
+                    if whole_window {
+                        ws.pending_restart = None;
+                    }
                     return;
                 }
                 // External open requests may have added a document while the dialog was open.
@@ -207,7 +257,11 @@ impl Workspace {
                                 && (choice != Some(1) || !dirty.contains(&t.reader)))
                     })
                 {
-                    ws.confirm_close(target, window, cx);
+                    if ws.confirm_close(target, window, cx) && whole_window {
+                        ws.complete_window_close(window, cx);
+                    } else if whole_window && !ws.confirming_close {
+                        ws.pending_restart = None;
+                    }
                     return;
                 }
                 if choice == Some(1) {
@@ -221,14 +275,17 @@ impl Workspace {
                             if let Some(index) = ws.tabs.iter().position(|t| t.reader == *reader) {
                                 ws.activate(index, window, cx);
                             }
+                            if whole_window {
+                                ws.pending_restart = None;
+                            }
                             ws.report(e, cx);
                             return;
                         }
                     }
                 }
                 ws.finish_close(&target, window, cx);
-                if matches!(target, CloseTarget::Window) {
-                    window.remove_window();
+                if whole_window {
+                    ws.complete_window_close(window, cx);
                 }
             });
         })

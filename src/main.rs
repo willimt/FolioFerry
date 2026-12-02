@@ -36,6 +36,7 @@ fn show_error(message: String) {
 }
 
 fn main() {
+    update::wait_for_previous_instance();
     let paths: Vec<_> = std::env::args_os().skip(1).map(PathBuf::from).collect();
     let requests = match instance::connect(&paths, update::launch_active) {
         Ok(Some(requests)) => requests,
@@ -54,6 +55,7 @@ fn main() {
     // A launch forwarded to an older running reader must not migrate its live profile.
     let prefs = preferences::Preferences::load().unwrap_or_default();
     i18n::set_language(prefs.language);
+    window_state::init_process_app_id();
     Application::new().run(move |cx: &mut App| {
         settings_ui::updates::init(&prefs, cx);
         cx.on_window_closed(|cx| {
@@ -85,6 +87,7 @@ fn main() {
             state.configure_window(&mut options, cx);
         }
         match cx.open_window(options, move |window, cx| {
+            window_state::apply_taskbar_identity(window);
             if let Some(state) = &initial {
                 state.restore_frame(window, cx);
                 if state.fullscreen() {

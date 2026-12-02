@@ -91,6 +91,7 @@ pub(super) enum TabRequest {
     ToggleFullscreen,
     Cycle(bool),
     Close,
+    RestartForUpdate(PathBuf),
     Opened,
     AnnotationsChanged(bool),
     Failed(String),
@@ -104,6 +105,10 @@ impl Reader {
 
     pub(crate) fn request_draft_cleanup(&self, cx: &mut Context<Self>) {
         cx.emit(TabRequest::ClearUnusedDrafts);
+    }
+
+    pub(crate) fn request_update_restart(&self, target: PathBuf, cx: &mut Context<Self>) {
+        cx.emit(TabRequest::RestartForUpdate(target));
     }
 
     pub(crate) fn open_from_settings(
@@ -149,6 +154,7 @@ pub(crate) struct Workspace {
     active: usize,
     restoring_recent: bool,
     confirming_close: bool,
+    pending_restart: Option<PathBuf>,
     tab_menu: Option<TabMenu>,
 }
 
@@ -185,6 +191,7 @@ impl Workspace {
             active: 0,
             restoring_recent: false,
             confirming_close: false,
+            pending_restart: None,
             tab_menu: None,
         };
         window.focus(&this.welcome.read(cx).focus);
@@ -694,6 +701,9 @@ impl Workspace {
             }
             TabRequest::Close => {
                 self.request_close(Some(reader.entity_id()), window, cx);
+            }
+            TabRequest::RestartForUpdate(target) => {
+                self.request_restart(target.clone(), window, cx);
             }
             TabRequest::AnnotationsChanged(dirty) => {
                 if let Some(tab) = self.tabs.iter_mut().find(|tab| &tab.reader == reader) {

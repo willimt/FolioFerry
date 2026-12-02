@@ -5,13 +5,22 @@ use gpui::{App, Bounds, Window, WindowBounds, WindowOptions, point, px, size};
 use serde::{Deserialize, Serialize};
 use windows::{
     Win32::{
-        Foundation::{HWND, LPARAM, POINT, RECT},
+        Foundation::{HWND, LPARAM, POINT, PROPERTYKEY, RECT},
         Graphics::Gdi::{
             EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTONEAREST,
             MONITOR_DEFAULTTOPRIMARY, MONITORINFOEXW, MonitorFromPoint, MonitorFromWindow,
         },
+        Storage::EnhancedStorage::{
+            PKEY_AppUserModel_ID, PKEY_AppUserModel_RelaunchCommand,
+            PKEY_AppUserModel_RelaunchDisplayNameResource, PKEY_AppUserModel_RelaunchIconResource,
+        },
+        System::Com::StructuredStorage::PROPVARIANT,
         UI::{
             HiDpi::{GetDpiForMonitor, GetSystemMetricsForDpi, MDT_EFFECTIVE_DPI},
+            Shell::{
+                PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow},
+                SetCurrentProcessExplicitAppUserModelID,
+            },
             WindowsAndMessaging::{
                 GetWindowPlacement, GetWindowRect, IsIconic, IsWindow, IsZoomed, SM_CXPADDEDBORDER,
                 SM_CXSIZEFRAME, SW_SHOWMAXIMIZED, SW_SHOWNORMAL, SetWindowPlacement,
@@ -19,10 +28,51 @@ use windows::{
             },
         },
     },
-    core::BOOL,
+    core::{BOOL, HSTRING},
 };
 
 const FILE_NAME: &str = "window-state.json";
+
+pub(crate) fn init_process_app_id() {
+    if let Some(identity) = crate::update::taskbar_identity() {
+        let _ =
+            unsafe { SetCurrentProcessExplicitAppUserModelID(&HSTRING::from(&identity.app_id)) };
+    }
+}
+
+fn set_window_string_property(store: &IPropertyStore, key: &PROPERTYKEY, value: &str) {
+    let propvar = PROPVARIANT::from(value);
+    let _ = unsafe { store.SetValue(key, &propvar) };
+}
+
+fn apply_taskbar_identity_to_hwnd(hwnd: HWND, identity: &crate::update::TaskbarIdentity) {
+    let Ok(store) = (unsafe { SHGetPropertyStoreForWindow::<IPropertyStore>(hwnd) }) else {
+        return;
+    };
+    set_window_string_property(&store, &PKEY_AppUserModel_ID, &identity.app_id);
+    set_window_string_property(
+        &store,
+        &PKEY_AppUserModel_RelaunchCommand,
+        &identity.relaunch_command,
+    );
+    set_window_string_property(
+        &store,
+        &PKEY_AppUserModel_RelaunchDisplayNameResource,
+        &identity.display_name,
+    );
+    set_window_string_property(
+        &store,
+        &PKEY_AppUserModel_RelaunchIconResource,
+        &identity.icon_resource,
+    );
+    let _ = unsafe { store.Commit() };
+}
+
+pub(crate) fn apply_taskbar_identity(window: &Window) {
+    if let (Ok(hwnd), Some(identity)) = (native_handle(window), crate::update::taskbar_identity()) {
+        apply_taskbar_identity_to_hwnd(hwnd, &identity);
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct WindowState {
@@ -376,5 +426,53 @@ mod tests {
             }
         );
         assert!(WindowState::from_rect(&primary, RECT::default(), false).is_none());
+    }
+
+    #[test]
+    fn taskbar_identity_properties_round_trip_on_win32_window() {
+        use windows::Win32::{
+            System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx},
+            UI::WindowsAndMessaging::{
+                CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WINDOW_STYLE,
+            },
+        };
+        use windows::core::{BSTR, w};
+
+        let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let hwnd = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE::default(),
+                w!("STATIC"),
+                w!("PaperSailIdentityTest"),
+                WINDOW_STYLE::default(),
+                0,
+                0,
+                100,
+                100,
+                None,
+                None,
+                None,
+                None,
+            )
+        }
+        .unwrap();
+        let identity = crate::update::TaskbarIdentity {
+            app_id: "willimt.PaperSail".into(),
+            relaunch_command: r#""C:\Program Files\PaperSail\PaperSail.exe""#.into(),
+            display_name: "PaperSail".into(),
+            icon_resource: r"C:\Program Files\PaperSail\PaperSail.exe,0".into(),
+        };
+        apply_taskbar_identity_to_hwnd(hwnd, &identity);
+
+        let store = unsafe { SHGetPropertyStoreForWindow::<IPropertyStore>(hwnd) }.unwrap();
+        let app_id = unsafe { store.GetValue(&PKEY_AppUserModel_ID) }.unwrap();
+        assert_eq!(BSTR::try_from(&app_id).unwrap(), "willimt.PaperSail");
+        let relaunch = unsafe { store.GetValue(&PKEY_AppUserModel_RelaunchCommand) }.unwrap();
+        assert_eq!(
+            BSTR::try_from(&relaunch).unwrap(),
+            r#""C:\Program Files\PaperSail\PaperSail.exe""#
+        );
+        drop(store);
+        unsafe { DestroyWindow(hwnd) }.unwrap();
     }
 }

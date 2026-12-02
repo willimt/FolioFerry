@@ -393,7 +393,7 @@ impl Reader {
                             .flex()
                             .items_center()
                             .pl(px(2. + 10. * entry.depth.min(6) as f32))
-                            .pr_1()
+                            .pr_2()
                             .text_size(gpui::rems(13. / 16.))
                             .rounded_sm()
                             .text_color(c.ink)
@@ -491,14 +491,6 @@ impl Reader {
                                     )
                                 }),
                         )
-                        .when_some(target, |row, target| {
-                            row.child(reader.reference_target_button(
-                                ("chapter-reference", i),
-                                ReferenceTarget::Link(target),
-                                c,
-                                cx,
-                            ))
-                        })
                     })
                     .collect()
             }),

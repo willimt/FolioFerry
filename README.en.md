@@ -1,79 +1,118 @@
-# PaperSail
+<div align="center">
+  <img src="assets/icons/PaperSail.png" alt="PaperSail icon" width="72" />
+  <h1>PaperSail</h1>
+  <p>A native Windows x64 PDF reader built with Rust, GPUI, and PDFium.<br />Fast startup, low memory overhead, split reference reading, offline word lookup, and reversible PDF annotations.</p>
+  <p>
+    <a href="README.md">简体中文</a> ·
+    <strong>English</strong> ·
+    <a href="#install-on-windows">Download</a> ·
+    <a href="https://github.com/willimt/PaperSail/releases/latest">Latest Release</a> ·
+    <a href="https://github.com/willimt/PaperSail/issues">Report Issue</a>
+  </p>
+</div>
 
-[简体中文](README.md) · **English**
+---
 
-PaperSail is a native Windows x64 PDF reader built with Rust, GPUI, and PDFium—designed for crisp page rendering, low memory overhead, side-by-side reference reading, offline dictionary lookup, and reversible PDF annotations.
+[Highlights](#highlights) · [Install on Windows](#install-on-windows) · [Shortcuts & Controls](#shortcuts--controls) · [Settings, Privacy & Updates](#settings-privacy--updates) · [Build from Source](#build-from-source) · [Author & Notices](#author--notices)
 
-**[Download for Windows x64](https://github.com/willimt/PaperSail/releases/latest)** · [Release notes](https://github.com/willimt/PaperSail/releases) · [Build from source](#build-from-source)
+## Highlights
 
-![Page 2 of River Atlas on the left, with the river diagram it cites from page 1 pinned on the right](docs/design/reference-reading.png)
+### Reading & Side-by-Side Reference
 
-> **What's new in v1.6.2:** Inline text boxes now support per-box preset & custom color picking and left/right width resizing with automatic re-wrapping; text selection highlights now unify same-line character and punctuation heights seamlessly with soft rounded edges (building on v1.6.1's draggable scrollbar, mouse side-button navigation, and clear region capture). [View v1.6.2 release notes](https://github.com/willimt/PaperSail/releases/tag/v1.6.2).
+![PaperSail split reference pane showing Page 2 on the left and Page 1 pinned on the right with independent zoom and a draggable scrollbar](docs/design/reference-reading.png)
+
+- **Multi-tab workspace & four layouts:** Read in continuous scroll, single-page, two-page facing, or facing-with-cover modes, with enhanced small-text contrast, fullscreen (`F11`), and Zen mode (`Ctrl+Shift+J`).
+- **Draggable progress scrollbar & jump history:** Drag along the right-edge vertical scrollbar for instant page scrubbing; browse outlines, personal bookmarks, and thumbnails, or step backward and forward through jump history with `Alt+←` / `Alt+→` or **mouse side buttons (X1 / X2)**.
+- **Split reference pane:** Right-click any outline item (or trigger from the toolbar / search results) to pin a section or diagram beside your main reading flow with independent zoom and scrolling.
+- **Priority-scheduled PDF worker:** Visible renders, text selection, link navigation, and saves take priority over background thumbnails and full-text indexing; high zoom levels render through a bounded tile cache.
+
+### Selection, Search & Offline Lookup
+
+![PaperSail smooth rounded text selection highlight with the inline offline English-Chinese dictionary popup](docs/design/offline-lookup.png)
+
+- **Seamless text selection highlights:** Characters and punctuation on the same line unify cleanly to a consistent line height with soft rounded corners.
+- **In-document search & clear region capture:** Find text with contextual hit previews (`Ctrl+F`). The region snapshot tool dims only the outer area so the captured selection remains crisp and unobstructed while exporting high-DPI PNGs or copying to the clipboard.
+- **Offline English lookup & custom glossaries:** Select words or phrases and press `Ctrl+Shift+D` (or enable double-click lookup in **Settings → Dictionary**) for instant definitions from `dictionaries/sumatra-text-v1.pack.gz` (overrideable via `PAPERSAIL_DICTIONARY_PACK`), with support for importing priority UTF-8 TSV glossaries. [Dictionary notice](assets/dictionary/SumatraDict-NOTICE.txt)
+
+### Annotations & Document Tools
+
+![PaperSail dark Zed workspace with multiple tabs, page thumbnail sidebar, and annotation & signature tools panel](docs/design/reader-workspace.png)
+
+- **Rich markup & resizable text boxes:** Add highlights, underlines/strikethrough/squiggly lines, sticky notes, freehand ink, and shapes. Inline text boxes support per-box font choice, preset color swatches, the Windows custom color picker, and left/right edge dragging to resize and re-wrap text.
+- **Handwritten signatures, password unlock & saving:** Store up to 3 handwritten signature slots in Settings and stamp them onto pages; unlock password-protected PDFs and save annotated copies (`Ctrl+S`) or write back to the original file.
+- **Page organizer & non-blocking print:** Rotate, reorder, delete, or merge pages from the tools panel. The native Windows print dialog runs on a dedicated thread so reading stays responsive.
 
 ## Install on Windows
 
-PaperSail targets **64-bit Windows 10 and 11** and runs locally with zero runtime setup.
+Requires **64-bit Windows 10 or 11** with zero external runtime setup.
 
-| Package | Details |
+| Package | Download & Details |
 | --- | --- |
-| [Installer (`PaperSail-windows-x64-setup.exe`, v1.6.2)](https://github.com/willimt/PaperSail/releases/download/v1.6.2/PaperSail-windows-x64-setup.exe) | Guided setup with customizable install location, Start menu shortcut, Windows **Installed apps** uninstall support, and `/VERYSILENT` unattended installation. |
-| [Portable ZIP (`PaperSail-windows-x64.zip`, v1.6.2)](https://github.com/willimt/PaperSail/releases/download/v1.6.2/PaperSail-windows-x64.zip) | Extract the archive and launch `PaperSail.exe`. Keep `pdfium.dll`, `dictionaries\`, and `licenses\` alongside the executable. |
+| Installer (Recommended) | [Download `PaperSail-windows-x64-setup.exe`](https://github.com/willimt/PaperSail/releases/latest/download/PaperSail-windows-x64-setup.exe)<br />Guided setup with custom directory selection, Start Menu / Desktop shortcuts, Windows **Installed apps** uninstallation, and `/VERYSILENT` unattended installs. |
+| Portable ZIP | [Download `PaperSail-windows-x64.zip`](https://github.com/willimt/PaperSail/releases/latest/download/PaperSail-windows-x64.zip)<br />Extract and run `PaperSail.exe` (keep `pdfium.dll`, `dictionaries\`, and `licenses\` alongside the executable). |
 
-## Key capabilities
+> Browse all release notes and checksums on [GitHub Releases](https://github.com/willimt/PaperSail/releases).
 
-- **Multi-tab & reference reading.** Switch between continuous scroll, single-page, facing, and facing-with-cover layouts, or enter Zen mode / fullscreen (`Ctrl+Shift+J` / `F11`). Pin any diagram or section in a split reference pane with independent zoom and scrolling.
-- **Priority-scheduled PDF worker.** Visible page renders, text selection, link resolution, and saves take priority over background thumbnails and search; zoomed pages render via a bounded tile cache.
-- **Search, outlines & region capture.** Search document text with hit previews (`Ctrl+F`), navigate outlines, bookmarks, and jump history (`Alt+←` / `Alt+→`), or export high-DPI page regions to PNG or the clipboard.
-- **Offline dictionary lookup.** Select words or phrases and press `Ctrl+Shift+D` (or enable double-click lookup in **Settings → Dictionaries & Lookup**) for inline definitions powered by `dictionaries/sumatra-text-v1.pack.gz` (overrideable via `PAPERSAIL_DICTIONARY_PACK`). Import custom UTF-8 TSV glossaries that take priority over bundled entries. [Dictionary source notice](assets/dictionary/SumatraDict-NOTICE.txt)
+## Shortcuts & Controls
 
-![The dark reading workspace with tabs, a chapter outline and annotation tools](docs/design/reader-workspace.png)
+Search every command or keybinding live inside **Settings (`Ctrl+,`) → Keyboard shortcuts**.
 
-- **Annotations, signatures & document tools.** Highlight text, add notes, draw ink/shapes, place font-independent text boxes, stamp up to 3 saved handwritten signatures, fill forms, reorder/delete/rotate/merge pages, unlock encrypted PDFs, and print with non-blocking OS print dialogs.
-
-## Settings, storage & security
-
-Press `Ctrl+,` to open **Settings**. Switch between English and Simplified Chinese, pick **Zed**, **Mist Blue**, **Warm Ink**, or custom themes with system/light/dark appearance, and choose any installed UI font at 8–16 pt. [Appearance settings screenshot](docs/design/native-settings-window.png)
-
-- **Local-only execution.** Rendering, search, form editing, and dictionary lookups stay on your device; network requests happen only during update checks/downloads.
-- **Configurable app data directory.** Settings, history, bookmarks, signatures, and drafts default to `%LOCALAPPDATA%\PaperSail` (override with `PAPERSAIL_DATA_DIR`). Inspect or open the active path under **Settings → Files & privacy → App data folder**.
-- **DPAPI-encrypted drafts & cleanup.** Unsaved annotation drafts are encrypted locally with Windows DPAPI (`CryptProtectData`). Drafts older than 90 days are pruned automatically on startup, and orphaned drafts can be cleared manually under **Files & privacy**.
-- **Verified incremental updates.** Updates download missing blocks concurrently with live progress and cancellation, verify SHA-256 digests (and optional ECDSA P-256 manifest signatures via Windows CNG when compiled with `PAPERSAIL_UPDATE_PUBKEY`), mark verified installs, and prune older versions automatically.
-
-## Keyboard shortcuts
-
-Search every action or shortcut under **Settings → Keyboard shortcuts** (`↑`/`↓`, `Page Up`/`Page Down`, `Home`/`End`).
-
-| Action | Keys |
+| Action | Shortcut / Input |
 | --- | --- |
 | Open PDF / close tab / reopen closed tab | `Ctrl+O` / `Ctrl+W` / `Ctrl+Shift+T` |
 | Next tab / previous tab | `Ctrl+Tab` / `Ctrl+Shift+Tab` |
 | Find text / go to page | `Ctrl+F` / `Ctrl+G` |
-| Back / forward in jump history | `Alt+←` / `Alt+→` |
+| Back / forward in jump history | `Alt+←` / `Alt+→` or Mouse Back / Forward side buttons |
 | Bookmark page / look up selection | `Ctrl+D` / `Ctrl+Shift+D` |
-| Continuous / single / two pages / cover | `Ctrl+1` / `Ctrl+2` / `Ctrl+3` / `Ctrl+4` |
+| Continuous / single / facing / facing with cover | `Ctrl+1` / `Ctrl+2` / `Ctrl+3` / `Ctrl+4` |
 | Zen mode / fullscreen / sidebar | `Ctrl+Shift+J` / `F11` / `F12` |
 | Undo / redo annotation edit | `Ctrl+Z` / `Ctrl+Y` |
 | Save annotated copy / print | `Ctrl+S` / `Ctrl+P` |
-| Command palette / settings | `Ctrl+Shift+P` / `Ctrl+,` |
+| Command palette / Settings | `Ctrl+Shift+P` / `Ctrl+,` |
 
-## Build from source
+## Settings, Privacy & Updates
 
-On x64 Windows, install the stable Rust MSVC toolchain, the Visual Studio **Desktop development with C++** workload, and the Windows SDK, then run in PowerShell:
+![PaperSail native Settings window featuring Appearance, Reading, Annotations, Dictionary, Files & privacy, Keyboard shortcuts, and Updates & About](docs/design/native-settings-window.png)
+
+Press `Ctrl+,` to open Settings. Switch between **Simplified Chinese / English**, choose **Zed**, **Mist Blue**, **Warm Ink**, or custom palettes with system/light/dark appearance, and select any installed UI font at 8–16 pt.
+
+- **100% local offline core:** Parsing, rendering, search, annotation editing, and word lookup happen locally; network access is used only when checking or downloading updates.
+- **Configurable app data directory:** Preferences, reading positions, bookmarks, signatures, and drafts default to `%LOCALAPPDATA%\PaperSail` (override with `PAPERSAIL_DATA_DIR`), accessible under **Settings → Files & privacy**.
+- **DPAPI-encrypted drafts:** Unsaved annotation edits are stored locally encrypted with Windows DPAPI (`CryptProtectData`), with automatic 90-day pruning on startup and manual cleanup for unused drafts.
+- **Verified incremental updates & one-click restart:**
+  - Both installer and portable builds download missing blocks concurrently with SHA-256 verification (and optional Windows CNG ECDSA P-256 manifest signatures when compiled with `PAPERSAIL_UPDATE_PUBKEY`).
+  - Once staged, click **Restart now** directly in Settings to flush reading state, handle any unsaved prompt cleanly, and relaunch into the new version.
+  - Consistent Windows `AppUserModelID` and root-launcher redirection ensure Taskbar, Desktop, and Start Menu shortcuts always open the active updated version.
+
+## Build from Source
+
+### Local Build & Tests
+
+On Windows x64, install the **stable Rust MSVC toolchain**, Visual Studio **Desktop development with C++**, and the Windows SDK, then run from the repository root:
 
 ```powershell
 .\scripts\get-pdfium.ps1
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 cargo run --locked
 ```
 
-To package portable and installer builds (requires Inno Setup 6.5+ for the installer):
+`get-pdfium.ps1` downloads the pinned PDFium release, verifies its SHA-256 digest, and extracts it into `vendor/pdfium/`.
+
+### Release Packaging
+
+Build both the portable archive and Windows installer (requires Inno Setup 6.5+ for the installer):
 
 ```powershell
 .\scripts\build-release.ps1
 ```
 
-Outputs are written to `%LOCALAPPDATA%\PaperSail\Releases\Current` (`PaperSail\PaperSail.exe`, `PaperSail-windows-x64.zip`, and `PaperSail-windows-x64-setup.exe`). Pass `-Offline` when Cargo crates and PDFium are already cached. See [Maintainer guide (Chinese)](docs/README.md) and [Scripts](scripts/) for CI, feed signing, and packaging options.
+Artifacts are written to `%LOCALAPPDATA%\PaperSail\Releases\Current` (`PaperSail\PaperSail.exe`, `PaperSail-windows-x64.zip`, and `PaperSail-windows-x64-setup.exe`). Pass `-Offline` when Cargo dependencies and PDFium are already cached. See [Maintainer Guide (Chinese)](docs/README.md) and [Development Plan (Chinese)](docs/开发计划.md) for module architecture, CI workflows, and update-feed signing details.
 
-## Author and third-party notices
+## Author & Notices
 
-PaperSail is independently developed by **willimt**. © 2026 willimt. Each distribution includes `licenses\` with notices for PDFium, Rust crates, and dictionary sources (accessible in **Settings → Updates & About**). [SumatraDict notice](assets/dictionary/SumatraDict-NOTICE.txt) · [ECDICT notice](assets/dictionary/ECDICT-NOTICE.txt) · [Report an issue](https://github.com/willimt/PaperSail/issues)
+PaperSail is independently built by **willimt** (© 2026 willimt). Every distribution includes `licenses\` with third-party attributions for PDFium, Rust dependencies, and dictionary sources (also accessible via **Settings → Updates & About → View licenses**):
+
+- [SumatraDict Source Notice](assets/dictionary/SumatraDict-NOTICE.txt)
+- [ECDICT License Notice](assets/dictionary/ECDICT-NOTICE.txt)

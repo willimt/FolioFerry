@@ -67,7 +67,7 @@ const CATEGORIES: [SettingsCategory; 7] = [
     SettingsCategory {
         label: "更新与关于",
         icon: "\u{e946}",
-        keywords: "papersail 版本更新 github 仓库 打开仓库 版权 willimt 自动检查更新 更新清单地址 安装增量更新 第三方许可 查看许可 updates about software updates check for updates automatically manifest url install update github repository copyright project open repository third-party licenses view licenses",
+        keywords: "papersail 版本更新 github 仓库 打开仓库 版权 willimt 自动检查更新 更新清单地址 安装增量更新 立即重启 第三方许可 查看许可 updates about software updates check for updates automatically manifest url install update restart github repository copyright project open repository third-party licenses view licenses",
     },
 ];
 
@@ -135,7 +135,12 @@ fn button(
         .into_any_element()
 }
 
-fn button_style(label: &'static str, selected: bool, colors: Colors) -> Stateful<Div> {
+fn control_style(
+    label: &'static str,
+    selected: bool,
+    colors: Colors,
+    hover_border: u32,
+) -> Stateful<Div> {
     div()
         .id(label)
         .tab_index(0)
@@ -159,10 +164,14 @@ fn button_style(label: &'static str, selected: bool, colors: Colors) -> Stateful
         .hover(move |style| {
             style
                 .bg(rgb(colors.selected))
-                .border_color(rgb(colors.muted))
+                .border_color(rgb(hover_border))
         })
         .focus(move |style| style.border_color(rgb(colors.accent)))
         .child(tr(label))
+}
+
+fn button_style(label: &'static str, selected: bool, colors: Colors) -> Stateful<Div> {
+    control_style(label, selected, colors, colors.muted)
 }
 
 fn choice_group(colors: Colors) -> Div {
@@ -179,13 +188,12 @@ fn choice_group(colors: Colors) -> Div {
 }
 
 fn choice_style(label: &'static str, selected: bool, colors: Colors) -> Stateful<Div> {
-    button_style(label, selected, colors)
+    control_style(label, selected, colors, colors.line)
         .h(px(23.))
         .px(px(7.))
         .bg(rgb(if selected { colors.paper } else { colors.panel }))
         .border_color(rgb(if selected { colors.line } else { colors.panel }))
         .text_color(rgb(if selected { colors.text } else { colors.muted }))
-        .hover(move |s| s.bg(rgb(colors.selected)).border_color(rgb(colors.line)))
         .when(selected, |d| d.font_weight(FontWeight::SEMIBOLD))
 }
 

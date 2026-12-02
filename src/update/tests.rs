@@ -568,3 +568,84 @@ fn signed_release_requires_valid_detached_signature() {
     .unwrap();
     assert_eq!(ok.unwrap().version(), "1.6.0");
 }
+
+#[test]
+fn versioned_launchers_redirect_to_newer_active_without_relaunch_loop() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let feed = Feed::local();
+    let mut files = vec![
+        ("PaperSail.exe".into(), vec![10; 128]),
+        ("pdfium.dll".into(), vec![20; 128]),
+        ("vcruntime140.dll".into(), vec![30; 64]),
+        ("PaperSail.portable".into(), vec![]),
+    ];
+    for (path, bytes) in &files {
+        fs::write(root.join(path), bytes).unwrap();
+    }
+
+    feed.publish(&CURRENT, "1.1.0", &files, 2);
+    let r1 = check_with_route(&feed.url, "1.0.0", Route::System)
+        .unwrap()
+        .unwrap();
+    install(r1, root).unwrap();
+    let (v1_dir, _) = active_version(root).unwrap();
+
+    files[0].1[0] = 11;
+    feed.publish(&CURRENT, "1.2.0", &files, 2);
+    let r2 = check_with_route(&feed.url, "1.1.0", Route::System)
+        .unwrap()
+        .unwrap();
+    install(r2, &v1_dir).unwrap();
+    let (v2_dir, _) = active_version(root).unwrap();
+    let expected = v2_dir.join("PaperSail.exe");
+
+    // Launching either the stable root exe or a stale pinned versioned exe redirects to v2.
+    assert_eq!(
+        active_launch_target(&root.join("PaperSail.exe"), "1.0.0").as_deref(),
+        Some(expected.as_path())
+    );
+    assert_eq!(
+        active_launch_target(&v1_dir.join("PaperSail.exe"), "1.1.0").as_deref(),
+        Some(expected.as_path())
+    );
+
+    // Already running inside the active directory never relaunches itself.
+    assert_eq!(
+        active_launch_target(&v2_dir.join("PaperSail.exe"), "1.1.0"),
+        None
+    );
+    assert_eq!(
+        active_launch_target(&v2_dir.join("PaperSail.exe"), "1.2.0"),
+        None
+    );
+}
+
+#[test]
+fn taskbar_identity_targets_the_root_launcher_even_from_versioned_executables() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let root_exe = root.join("PaperSail.exe");
+    let versioned_dir = root.join("PaperSailVersions").join("a".repeat(64));
+    fs::create_dir_all(&versioned_dir).unwrap();
+    let versioned_exe = versioned_dir.join("PaperSail.exe");
+    fs::write(&versioned_exe, []).unwrap();
+
+    // Missing marker or root exe yields no packaged taskbar identity.
+    assert_eq!(taskbar_identity_for(&root_exe), None);
+    fs::write(root.join("PaperSail.portable"), []).unwrap();
+    assert_eq!(taskbar_identity_for(&versioned_exe), None);
+
+    fs::write(&root_exe, []).unwrap();
+    let expected = TaskbarIdentity {
+        app_id: "willimt.PaperSail".into(),
+        relaunch_command: format!("\"{}\"", root_exe.display()),
+        display_name: "PaperSail".into(),
+        icon_resource: format!("{},0", root_exe.display()),
+    };
+    assert_eq!(taskbar_identity_for(&root_exe).as_ref(), Some(&expected));
+    assert_eq!(
+        taskbar_identity_for(&versioned_exe).as_ref(),
+        Some(&expected)
+    );
+}

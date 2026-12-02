@@ -57,8 +57,8 @@ Source: "{#PayloadDir}\dictionaries\sumatra-text-v1.pack.gz"; DestDir: "{app}\di
 Source: "{#PayloadDir}\licenses\*"; DestDir: "{app}\licenses"; Flags: ignoreversion recursesubdirs
 
 [Icons]
-Name: "{group}\{cm:ProductName}"; Filename: "{app}\PaperSail.exe"; Check: CanCreateStartMenuShortcut
-Name: "{userdesktop}\{cm:ProductName}"; Filename: "{app}\PaperSail.exe"; Tasks: desktopicon
+Name: "{group}\{cm:ProductName}"; Filename: "{app}\PaperSail.exe"; AppUserModelID: "willimt.PaperSail"; Check: CanCreateStartMenuShortcut
+Name: "{userdesktop}\{cm:ProductName}"; Filename: "{app}\PaperSail.exe"; AppUserModelID: "willimt.PaperSail"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\PaperSail.exe"; Description: "{cm:LaunchProgram,{cm:ProductName}}"; Flags: nowait postinstall skipifsilent runascurrentuser; BeforeInstall: RestoreReaderTemp; AfterInstall: RestoreSetupTemp

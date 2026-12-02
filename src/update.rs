@@ -894,32 +894,104 @@ fn active_version(root: &Path) -> Result<(PathBuf, Manifest), String> {
     Ok((path, manifest))
 }
 
+const RESTART_WAIT_PID_ENV: &str = "PAPERSAIL_RESTART_WAIT_PID";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TaskbarIdentity {
+    pub app_id: String,
+    pub relaunch_command: String,
+    pub display_name: String,
+    pub icon_resource: String,
+}
+
+pub(crate) fn taskbar_identity_for(current_exe: &Path) -> Option<TaskbarIdentity> {
+    let running_dir = current_exe.parent()?;
+    let root = install_root(running_dir);
+    let layout = installed_layout(root)?;
+    let launcher = root.join(layout.executable);
+    if !launcher.is_file() {
+        return None;
+    }
+    Some(TaskbarIdentity {
+        app_id: format!("willimt.{}", layout.product),
+        relaunch_command: format!("\"{}\"", launcher.display()),
+        display_name: layout.product.to_owned(),
+        icon_resource: format!("{},0", launcher.display()),
+    })
+}
+
+pub(crate) fn taskbar_identity() -> Option<TaskbarIdentity> {
+    let exe = std::env::current_exe().ok()?;
+    taskbar_identity_for(&exe)
+}
+
+fn active_launch_target(current_exe: &Path, current_version: &str) -> Option<PathBuf> {
+    let running_dir = current_exe.parent()?;
+    let root = install_root(running_dir);
+    let layout = installed_layout(root)?;
+    let (active_dir, manifest) = active_version(root).ok()?;
+    if same_file::is_same_file(running_dir, &active_dir).unwrap_or(running_dir == active_dir) {
+        return None;
+    }
+    let rev = active_dir.file_name().and_then(|s| s.to_str())?;
+    let active_ver = Version::parse(&manifest.version).ok()?;
+    let current_ver = Version::parse(current_version).ok()?;
+    if active_ver <= current_ver || verify_for_launch(&active_dir, rev, &manifest).is_err() {
+        return None;
+    }
+    Some(active_dir.join(layout.executable))
+}
+
 pub fn launch_active() -> bool {
     let Ok(exe) = std::env::current_exe() else {
         return false;
     };
-    let Some(root) = exe.parent() else {
+    let Some(target) = active_launch_target(&exe, env!("CARGO_PKG_VERSION")) else {
         return false;
     };
-    if root != install_root(root) {
-        return false;
-    }
-    let Some(layout) = installed_layout(root) else {
-        return false;
-    };
-    let Ok((path, m)) = active_version(root) else {
-        return false;
-    };
-    let Some(rev) = path.file_name().and_then(|s| s.to_str()) else {
-        return false;
-    };
-    if Version::parse(&m.version).unwrap() <= Version::parse(env!("CARGO_PKG_VERSION")).unwrap()
-        || verify_for_launch(&path, rev, &m).is_err()
-    {
-        return false;
-    }
-    Command::new(path.join(layout.executable))
+    Command::new(target)
+        .env_remove(RESTART_WAIT_PID_ENV)
         .args(std::env::args_os().skip(1))
         .spawn()
         .is_ok()
+}
+
+pub fn wait_for_previous_instance() {
+    use windows::Win32::{
+        Foundation::CloseHandle,
+        System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject},
+    };
+    let Some(pid) = std::env::var(RESTART_WAIT_PID_ENV)
+        .ok()
+        .and_then(|value| value.trim().parse::<u32>().ok())
+        .filter(|&pid| pid != 0 && pid != std::process::id())
+    else {
+        return;
+    };
+    unsafe {
+        if let Ok(handle) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
+            let _ = WaitForSingleObject(handle, 15_000);
+            let _ = CloseHandle(handle);
+        }
+    }
+}
+
+pub(crate) fn restart_target() -> Result<PathBuf, String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    active_launch_target(&exe, env!("CARGO_PKG_VERSION"))
+        .ok_or_else(|| tr("未找到已准备的新版本，请重新检查并安装更新。").into())
+}
+
+pub(crate) fn spawn_restart(target: &Path, paths: &[PathBuf]) -> Result<(), String> {
+    Command::new(target)
+        .env(RESTART_WAIT_PID_ENV, std::process::id().to_string())
+        .args(paths)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| {
+            crate::tr_format!(
+                "无法启动新版本：{e}",
+                "Could not start the updated version: {e}"
+            )
+        })
 }

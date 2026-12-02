@@ -132,7 +132,11 @@ pub(super) fn english(source: &str) -> Option<&'static str> {
         "更新清单地址" => "Update manifest URL",
         "检查更新" => "Check for updates",
         "安装增量更新" => "Install update",
+        "立即重启" => "Restart now",
         "取消安装" => "Cancel install",
+        "未找到已准备的新版本，请重新检查并安装更新。" => {
+            "No prepared update was found. Check for and install the update again."
+        }
         "仅官方更新源支持直连重试。" => {
             "Direct retry is only available for the official update feed."
         }

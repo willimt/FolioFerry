@@ -46,6 +46,7 @@ enum UpdateStatus {
     CheckFailed { error: String, retry_direct: bool },
     Installing(Option<update::InstallProgress>),
     InstallFailed(String),
+    RestartFailed(String),
 }
 
 impl UpdateStatus {
@@ -98,6 +99,10 @@ impl UpdateStatus {
             Self::InstallFailed(error) => crate::tr_format!(
                 "安装失败：{error}。当前版本仍可使用。",
                 "Could not install the update: {error}. The current version is still available."
+            ),
+            Self::RestartFailed(error) => crate::tr_format!(
+                "无法重启以应用更新：{error}。请手动关闭并重新打开 PaperSail。",
+                "Could not restart to apply the update: {error}. Close and reopen PaperSail manually."
             ),
         }
     }
@@ -453,6 +458,19 @@ pub(super) fn section(c: Colors, auto_check: bool, window: &Window, cx: &Context
                     apply.update(cx, |s, cx| s.install(cx));
                 },
             ));
+        } else if !edited && s.staged_version.is_some() {
+            actions = actions.child(button_style("立即重启", true, c).on_click(cx.listener(
+                |reader, _, _, cx| match update::restart_target() {
+                    Ok(target) => reader.request_update_restart(target, cx),
+                    Err(error) => {
+                        let center = cx.global::<Center>().0.clone();
+                        center.update(cx, |s, cx| {
+                            s.status = UpdateStatus::RestartFailed(error);
+                            cx.notify();
+                        });
+                    }
+                },
+            )));
         }
         if !edited
             && update::is_official_feed(&s.feed)
