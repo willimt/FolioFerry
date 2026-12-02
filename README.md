@@ -14,10 +14,10 @@ PaperSail 是一个面向 Windows x64 的原生 PDF 阅读器，基于 Rust、GP
 
 | 获取方式 | 说明与下载地址 |
 | --- | --- |
-| 安装版（推荐） | [下载 `PaperSail-windows-x64-setup.exe`（v1.6.1）](https://github.com/willimt/PaperSail/releases/download/v1.6.1/PaperSail-windows-x64-setup.exe)。运行向导可选择安装目录，安装后支持从开始菜单启动及在 Windows「已安装的应用」中卸载，并支持 `/VERYSILENT` 静默安装。 |
-| 便携版 | [下载 `PaperSail-windows-x64.zip`（v1.6.1）](https://github.com/willimt/PaperSail/releases/download/v1.6.1/PaperSail-windows-x64.zip)。完整解压后运行 `PaperSail.exe`；请保留同目录下的 `pdfium.dll`、`dictionaries\` 与 `licenses\`。 |
+| 安装版（推荐） | [下载 `PaperSail-windows-x64-setup.exe`（v1.6.2）](https://github.com/willimt/PaperSail/releases/download/v1.6.2/PaperSail-windows-x64-setup.exe)。运行向导可选择安装目录，安装后支持从开始菜单启动及在 Windows「已安装的应用」中卸载，并支持 `/VERYSILENT` 静默安装。 |
+| 便携版 | [下载 `PaperSail-windows-x64.zip`（v1.6.2）](https://github.com/willimt/PaperSail/releases/download/v1.6.2/PaperSail-windows-x64.zip)。完整解压后运行 `PaperSail.exe`；请保留同目录下的 `pdfium.dll`、`dictionaries\` 与 `licenses\`。 |
 
-> **v1.6.1 更新亮点**：新增阅读区右侧可拖拽垂直进度滚动条（支持点击跳转与实时页码指示）、支持鼠标左侧前进/后退侧键切换跳转历史，并优化区域截图遮罩使选区内部内容清晰无遮挡（延续 v1.6.0 外置紧凑词典、CNG 更新验签、Zed 风格界面打磨等全部改进）。[查看 v1.6.1 发行说明](https://github.com/willimt/PaperSail/releases/tag/v1.6.1)
+> **v1.6.2 更新亮点**：文本框新增预设色块与系统拾色器改色，并支持左右拖拽自由调整文本框宽度与自动重排；优化文本选区算法与渲染，同行字符与标点统一高度、消除接缝并采用柔和微圆角高亮（延续 v1.6.1 右侧进度滚动条与鼠标侧键前进/后退等全部能力）。[查看 v1.6.2 发行说明](https://github.com/willimt/PaperSail/releases/tag/v1.6.2)
 
 ## 核心能力
 

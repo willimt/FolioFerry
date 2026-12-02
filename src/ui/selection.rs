@@ -492,8 +492,7 @@ impl Reader {
                 let Ok(i) = result.pages.binary_search_by_key(&page, |(page, _)| *page) else {
                     return;
                 };
-                for run in &result.pages[i].1 {
-                    let rect = run.band;
+                for rect in merge_selection_rects(&result.pages[i].1) {
                     let origin = point(
                         bounds.left() + bounds.size.width * rect.left,
                         bounds.top() + bounds.size.height * rect.top,
@@ -502,12 +501,87 @@ impl Reader {
                         bounds.left() + bounds.size.width * rect.right,
                         bounds.top() + bounds.size.height * rect.bottom,
                     );
-                    window.paint_quad(fill(Bounds::from_corners(origin, end), rgba(0x4189d65c)));
+                    window.paint_quad(
+                        fill(Bounds::from_corners(origin, end), rgba(0x3b82f640))
+                            .corner_radii(px(2.)),
+                    );
                 }
             },
         )
         .absolute()
         .inset_0()
         .size_full()
+    }
+}
+
+fn merge_selection_rects(
+    runs: &[crate::pdf::selection::SelectedRun],
+) -> Vec<crate::pdf::SearchRect> {
+    let mut merged: Vec<crate::pdf::SearchRect> = Vec::with_capacity(runs.len());
+    for run in runs {
+        let rect = run.band;
+        if let Some(prev) = merged.last_mut()
+            && (prev.top - rect.top).abs() <= 0.002
+            && (prev.bottom - rect.bottom).abs() <= 0.002
+            && rect.left <= prev.right + 0.003
+            && rect.right >= prev.left - 0.003
+        {
+            prev.left = prev.left.min(rect.left);
+            prev.top = prev.top.min(rect.top);
+            prev.right = prev.right.max(rect.right);
+            prev.bottom = prev.bottom.max(rect.bottom);
+        } else {
+            merged.push(rect);
+        }
+    }
+    merged
+}
+
+#[cfg(test)]
+mod tests {
+    use super::merge_selection_rects;
+    use crate::pdf::{SearchRect, selection::SelectedRun};
+
+    #[test]
+    fn merge_selection_rects_combines_same_line_runs_and_keeps_lines_separate() {
+        let band = |l, t, r, b| SelectedRun {
+            ink: SearchRect {
+                left: l,
+                top: t,
+                right: r,
+                bottom: b,
+            },
+            band: SearchRect {
+                left: l,
+                top: t,
+                right: r,
+                bottom: b,
+            },
+        };
+        let merged = merge_selection_rects(&[
+            band(0.10, 0.20, 0.40, 0.25),
+            band(0.40, 0.20, 0.43, 0.25),
+            band(0.43, 0.20, 0.70, 0.25),
+            band(0.10, 0.28, 0.65, 0.33),
+        ]);
+        assert_eq!(merged.len(), 2);
+        assert_eq!(
+            (
+                merged[0].left,
+                merged[0].right,
+                merged[0].top,
+                merged[0].bottom
+            ),
+            (0.10, 0.70, 0.20, 0.25)
+        );
+        assert_eq!(
+            (
+                merged[1].left,
+                merged[1].right,
+                merged[1].top,
+                merged[1].bottom
+            ),
+            (0.10, 0.65, 0.28, 0.33)
+        );
     }
 }

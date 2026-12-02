@@ -190,9 +190,11 @@ pub(super) fn english(source: &str) -> Option<&'static str> {
         "插入文本框" => "Insert text box",
         "单击页面输入文字 · Esc 取消" => "Click the page to type · Esc to cancel",
         "拖动移动文本框" => "Drag to move the text box",
+        "拖动调整宽度" => "Drag to resize width",
         "文字超出页面，请移动文本框或缩短内容。" => {
             "The text extends beyond the page. Move the box or shorten the text."
         }
+        "自定义颜色" => "Custom color",
         "保存文本框（Ctrl+Enter）" => "Apply text box (Ctrl+Enter)",
         "文本框请输入 1 到 256 个字符。" => "Enter between 1 and 256 characters.",
         "文档工具已停止" => "Document tools have stopped",

@@ -2,17 +2,32 @@ use super::*;
 use crate::find_input::QueryChanged;
 use crate::pdf::graphics::TextLayout;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DragMode {
+    Move,
+    ResizeLeft,
+    ResizeRight,
+}
+
+struct TextBoxDrag {
+    mode: DragMode,
+    start: Vertex,
+    original: TextLayout,
+}
+
 pub(super) struct PageTextEditor {
     pub(super) id: Option<TextBoxId>,
     page: usize,
     original: Option<Graphic>,
     initial: TextLayout,
+    initial_color: [u8; 3],
     layout: TextLayout,
     color: [u8; 3],
     input: Entity<FindInput>,
     shaper: Arc<WindowTextSystem>,
     dirty: bool,
-    drag: Option<(Vertex, TextLayout)>,
+    picking_color: bool,
+    drag: Option<TextBoxDrag>,
     _changes: Subscription,
 }
 
@@ -29,6 +44,25 @@ fn translated(mut layout: TextLayout, dx: f32, dy: f32) -> TextLayout {
     let dx = dx.clamp(-l, (1. - r).max(-l));
     let dy = dy.clamp(-t, (1. - b).max(-t));
     layout.bounds = [l + dx, t + dy, r + dx, b + dy];
+    layout
+}
+
+fn resized_width(
+    mut layout: TextLayout,
+    edge_left: bool,
+    dx: f32,
+    page_w: f32,
+    page_h: f32,
+) -> TextLayout {
+    let [l, t, r, _] = layout.bounds;
+    let min_w = ((3. * layout.font_size).max(36.) / page_w.max(1.)).min(1.);
+    let (new_l, new_r) = if edge_left {
+        ((l + dx).clamp(0., (r - min_w).max(0.)), r)
+    } else {
+        (l, (r + dx).clamp((l + min_w).min(1.), 1.))
+    };
+    let min_h = (layout.font_size * lettering::LINE_SPACING / page_h.max(1.)).min(1. - t);
+    layout.bounds = [new_l, t, new_r, (t + min_h).min(1.)];
     layout
 }
 
@@ -73,6 +107,12 @@ impl PageTextEditor {
             .unwrap_or("")
     }
 
+    fn is_dirty(&self, cx: &App) -> bool {
+        self.layout != self.initial
+            || self.color != self.initial_color
+            || self.input.read(cx).value() != self.caption()
+    }
+
     fn graphic(&self, size: (f64, f64), cx: &App) -> Result<Option<Graphic>, String> {
         let text = self.input.read(cx).value();
         if text.trim().is_empty() {
@@ -83,18 +123,21 @@ impl PageTextEditor {
             };
         }
         let [l, t, r, b] = self.layout.bounds;
+        let same_width = ((r - l) - (self.initial.bounds[2] - self.initial.bounds[0])).abs() < 1e-5;
         if text == self.caption()
             && self.layout.family == self.initial.family
             && self.layout.font_size == self.initial.font_size
+            && same_width
             && let Some(mut g) = self.original.clone()
         {
-            // Keep the original glyph shapes and line breaks during a pure move.
+            // Keep the original glyph shapes and line breaks during a pure move or recolor.
             let dx = l - self.initial.bounds[0];
             let dy = t - self.initial.bounds[1];
             for pt in g.paths.iter_mut().flatten() {
                 pt[0] = (pt[0] + dx).clamp(0., 1.);
                 pt[1] = (pt[1] + dy).clamp(0., 1.);
             }
+            g.color = self.color;
             g.text_layout = Some(self.layout.clone());
             return Ok(Some(g));
         }
@@ -109,7 +152,11 @@ impl PageTextEditor {
         let height = lettering::height(&lines, self.layout.font_size);
         let mut paths = lettering::outline(&lines, &self.layout.family, self.layout.font_size)?;
         let mut layout = self.layout.clone();
-        let needed = (height / h).max(b - t);
+        let needed = if same_width {
+            (height / h).max(b - t)
+        } else {
+            height / h
+        };
         if needed > 1. {
             return Err(tr("文字超出页面，请移动文本框或缩短内容。").into());
         }
@@ -158,7 +205,7 @@ impl Reader {
             return true;
         };
         e.input.update(cx, |i, cx| i.finish_composition(cx));
-        let dirty = e.layout != e.initial || e.input.read(cx).value() != e.caption();
+        let dirty = e.is_dirty(cx);
         if dirty {
             match e.graphic(self.sizes[e.page], cx) {
                 Ok(Some(g)) => {
@@ -302,7 +349,7 @@ impl Reader {
             if let Some(e) = &mut r.markup.text_editor
                 && e.input == input
             {
-                e.dirty = e.initial != e.layout || input.read(cx).value() != e.caption();
+                e.dirty = e.is_dirty(cx);
                 r.notify_annotation_change(cx);
             }
         });
@@ -313,9 +360,11 @@ impl Reader {
             input,
             page: p.page,
             initial: initial.clone(),
+            initial_color: color,
             layout: initial,
             color,
             dirty: false,
+            picking_color: false,
             drag: None,
             _changes: changes,
             shaper: w.text_system().clone(),
@@ -329,16 +378,29 @@ impl Reader {
         let Some(editor) = &self.markup.text_editor else {
             return false;
         };
-        let Some((start, original)) = editor.drag.as_ref() else {
+        let Some(drag) = &editor.drag else {
             return false;
         };
-        let Some(pt) = self.clamped_page_point(editor.page, pos) else {
+        let mode = drag.mode;
+        let start = drag.start;
+        let original = drag.original.clone();
+        let page = editor.page;
+        let Some(pt) = self.clamped_page_point(page, pos) else {
             return true;
         };
-        let layout = translated(original.clone(), pt[0] - start[0], pt[1] - start[1]);
+        let (pw, ph) = self.sizes[page];
+        let layout = match mode {
+            DragMode::Move => translated(original, pt[0] - start[0], pt[1] - start[1]),
+            DragMode::ResizeLeft => {
+                resized_width(original, true, pt[0] - start[0], pw as f32, ph as f32)
+            }
+            DragMode::ResizeRight => {
+                resized_width(original, false, pt[0] - start[0], pw as f32, ph as f32)
+            }
+        };
         let e = self.markup.text_editor.as_mut().unwrap();
         e.layout = layout;
-        e.dirty = e.layout != e.initial || e.input.read(cx).value() != e.caption();
+        e.dirty = e.is_dirty(cx);
         cx.notify();
         true
     }
@@ -386,10 +448,13 @@ impl Reader {
                 lettering::height(&lines, e.layout.font_size) * scale
             })
         };
-        let text_height = ((b - t) * slot.height)
-            .max(height)
-            .clamp(line_h, line_h * 8.)
-            + 2.;
+        let same_width = ((r - l) - (e.initial.bounds[2] - e.initial.bounds[0])).abs() < 1e-5;
+        let base_h = if same_width {
+            ((b - t) * slot.height).max(height)
+        } else {
+            height
+        };
+        let text_height = base_h.clamp(line_h, line_h * 8.) + 2.;
         let text_height = text_height.min((slot.height - toolbar_h - gap).max(1.));
         let text_top = (t * slot.height).min((slot.height - text_height).max(0.));
         // Add breathing room outside the PDF text bounds so the caret and line breaks
@@ -402,7 +467,7 @@ impl Reader {
         let body_top = text_top - inset_t;
         let body_width = width + inset_l + inset_r;
         let body_height = text_height + inset_t + inset_b;
-        let toolbar_w = 84_f32.min(slot.width);
+        let toolbar_w = 198_f32.min(slot.width);
         let toolbar_left = body_left.min(slot.width - toolbar_w);
         let toolbar_top = if body_top >= toolbar_h + gap {
             body_top - toolbar_h - gap
@@ -412,18 +477,21 @@ impl Reader {
         let top = body_top.min(toolbar_top);
         let handle = div()
             .id("move-inline-text-box")
-            .w(px(toolbar_w * 0.27))
+            .flex_none()
+            .w(px(20.))
             .h_full()
             .rounded(px(3.))
             .hover(|d| d.bg(c.muted.opacity(0.10)))
             .flex()
             .items_center()
             .justify_center()
-            .cursor(if e.drag.is_some() {
-                CursorStyle::ClosedHand
-            } else {
-                CursorStyle::OpenHand
-            })
+            .cursor(
+                if e.drag.as_ref().is_some_and(|d| d.mode == DragMode::Move) {
+                    CursorStyle::ClosedHand
+                } else {
+                    CursorStyle::OpenHand
+                },
+            )
             .tooltip(move |_, cx| {
                 cx.new(|_| tabs::HeaderTip(tr("拖动移动文本框").into(), c))
                     .into()
@@ -434,7 +502,11 @@ impl Reader {
                     if let Some(p) = s.clamped_page_point(page, event.position)
                         && let Some(ed) = &mut s.markup.text_editor
                     {
-                        ed.drag = Some((p, ed.layout.clone()));
+                        ed.drag = Some(TextBoxDrag {
+                            mode: DragMode::Move,
+                            start: p,
+                            original: ed.layout.clone(),
+                        });
                         w.focus(&ed.input.focus_handle(cx));
                         cx.stop_propagation();
                         cx.notify();
@@ -453,16 +525,17 @@ impl Reader {
                             .children((0..2).map(|_| div().size(px(2.)).rounded_full().bg(c.muted)))
                     })),
             );
-        let bar = div()
+        let mut bar = div()
             .absolute()
             .left_0()
             .top(px(toolbar_top - top))
             .w(px(toolbar_w))
             .h(px(toolbar_h))
+            .overflow_hidden()
             .flex()
             .items_center()
-            .justify_between()
-            .px(px(2.))
+            .gap(px(2.))
+            .px(px(4.))
             .bg(c.paper)
             .rounded(px(6.))
             .shadow_sm()
@@ -470,7 +543,65 @@ impl Reader {
             .border_color(c.line)
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(handle)
+            .child(handle);
+        for (i, (&ink, label)) in super::INKS
+            .iter()
+            .zip(["墨黑", "朱红", "靛蓝", "松绿"])
+            .enumerate()
+        {
+            let selected = e.color == ink;
+            let swatch =
+                rgb((u32::from(ink[0]) << 16) | (u32::from(ink[1]) << 8) | u32::from(ink[2]));
+            bar = bar.child(
+                div()
+                    .id(("inline-text-swatch", i))
+                    .flex_none()
+                    .size(px(18.))
+                    .rounded(px(4.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .hover(move |d| d.bg(c.muted.opacity(0.12)))
+                    .tooltip(move |_, cx| cx.new(|_| tabs::HeaderTip(tr(label).into(), c)).into())
+                    .on_click(cx.listener(move |s, _, w, cx| {
+                        if let Some(ed) = &mut s.markup.text_editor {
+                            ed.color = ink;
+                            ed.dirty = ed.is_dirty(cx);
+                            w.focus(&ed.input.focus_handle(cx));
+                            s.notify_annotation_change(cx);
+                        }
+                    }))
+                    .child(
+                        div()
+                            .size(px(12.))
+                            .rounded_full()
+                            .bg(swatch)
+                            .border_1()
+                            .border_color(if selected {
+                                c.accent
+                            } else {
+                                c.ink.opacity(0.20)
+                            })
+                            .when(selected, |d| d.border_2()),
+                    ),
+            );
+        }
+        let custom_color = !super::INKS.contains(&e.color);
+        bar = bar
+            .child(
+                self.header_button(
+                    ("inline-text-color", "\u{e790}", tr("自定义颜色")),
+                    None,
+                    custom_color,
+                    c,
+                    Self::choose_text_color,
+                    cx,
+                )
+                .h(px(22.))
+                .w(px(22.)),
+            )
+            .child(div().flex_none().w(px(1.)).h(px(14.)).mx(px(1.)).bg(c.line))
             .child(
                 self.header_button(
                     ("inline-font", "\u{e8d2}", tr("字体和字号")),
@@ -481,7 +612,7 @@ impl Reader {
                     cx,
                 )
                 .h(px(22.))
-                .w(px(toolbar_w * 0.30)),
+                .w(px(22.)),
             )
             .child(
                 self.header_button(
@@ -503,7 +634,7 @@ impl Reader {
                 .bg(c.selection_background(0.12))
                 .text_color(c.accent)
                 .h(px(22.))
-                .w(px(toolbar_w * 0.30)),
+                .w(px(22.)),
             );
         let [red, green, blue] = e.color;
         let ink = rgb((u32::from(red) << 16) | (u32::from(green) << 8) | u32::from(blue));
@@ -528,12 +659,75 @@ impl Reader {
             .text_size(px(font_px))
             .text_color(if value.is_empty() { rgb(0x626b77) } else { ink })
             .child(e.input.clone());
+        let resize_handle = |id: &'static str, mode: DragMode, x_pos: f32, always_visible: bool| {
+            let active = e.drag.as_ref().is_some_and(|d| d.mode == mode);
+            div()
+                .id(id)
+                .absolute()
+                .left(px(x_pos))
+                .top(px(body_top - top))
+                .w(px(7.))
+                .h(px(body_height))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor(CursorStyle::ResizeLeftRight)
+                .group(id)
+                .tooltip(move |_, cx| {
+                    cx.new(|_| tabs::HeaderTip(tr("拖动调整宽度").into(), c))
+                        .into()
+                })
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |s, event: &MouseDownEvent, w, cx| {
+                        if let Some(p) = s.clamped_page_point(page, event.position)
+                            && let Some(ed) = &mut s.markup.text_editor
+                        {
+                            ed.drag = Some(TextBoxDrag {
+                                mode,
+                                start: p,
+                                original: ed.layout.clone(),
+                            });
+                            w.focus(&ed.input.focus_handle(cx));
+                            cx.stop_propagation();
+                            cx.notify();
+                        }
+                    }),
+                )
+                .child(
+                    div()
+                        .w(px(2.5))
+                        .h(px(14_f32.min((body_height - 4.).max(4.))))
+                        .rounded_full()
+                        .bg(if active {
+                            c.accent
+                        } else if always_visible {
+                            c.accent.opacity(0.65)
+                        } else {
+                            transparent_black()
+                        })
+                        .group_hover(id, move |d| d.bg(c.accent)),
+                )
+        };
+        let left_handle = resize_handle(
+            "resize-text-box-left",
+            DragMode::ResizeLeft,
+            body_left - toolbar_left,
+            false,
+        );
+        let right_handle = resize_handle(
+            "resize-text-box-right",
+            DragMode::ResizeRight,
+            body_left - toolbar_left + body_width - 7.,
+            true,
+        );
         let identity = e.input.entity_id();
         let finish =
             move |s: &mut Self, _: &MouseDownEvent, w: &mut Window, cx: &mut Context<Self>| {
                 if let Some(ed) = &s.markup.text_editor
                     && ed.input.entity_id() == identity
                     && ed.drag.is_none()
+                    && !ed.picking_color
                 {
                     let was_focused = ed.input.focus_handle(cx).is_focused(w);
                     if s.commit_text_box(cx) {
@@ -559,11 +753,88 @@ impl Reader {
                 .on_mouse_down(MouseButton::Left, cx.listener(finish))
                 .on_mouse_down_out(cx.listener(finish))
                 .child(body)
+                .child(left_handle)
+                .child(right_handle)
                 .child(bar),
         )
     }
 }
 impl Reader {
+    fn choose_text_color(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(e) = self.markup.text_editor.as_mut() else {
+            return;
+        };
+        let identity = e.input.entity_id();
+        let current = e.color;
+        let owner = match crate::settings_ui::window::native_handle(w) {
+            Ok(hwnd) => hwnd.0 as usize,
+            Err(error) => {
+                self.message = error.to_string();
+                cx.notify();
+                return;
+            }
+        };
+        e.picking_color = true;
+        let task = cx.background_executor().spawn(async move {
+            use windows::Win32::{
+                Foundation::{COLORREF, HWND},
+                UI::Controls::Dialogs::{
+                    CC_FULLOPEN, CC_RGBINIT, CHOOSECOLORW, ChooseColorW, CommDlgExtendedError,
+                },
+            };
+            let mut cust = [COLORREF(0x00ff_ffff); 16];
+            let initial = u32::from(current[0])
+                | (u32::from(current[1]) << 8)
+                | (u32::from(current[2]) << 16);
+            let mut dialog = CHOOSECOLORW {
+                lStructSize: std::mem::size_of::<CHOOSECOLORW>() as u32,
+                hwndOwner: HWND(owner as _),
+                rgbResult: COLORREF(initial),
+                lpCustColors: cust.as_mut_ptr(),
+                Flags: CC_RGBINIT | CC_FULLOPEN,
+                ..Default::default()
+            };
+            if unsafe { ChooseColorW(&mut dialog) }.as_bool() {
+                let raw = dialog.rgbResult.0;
+                Ok(Some([raw as u8, (raw >> 8) as u8, (raw >> 16) as u8]))
+            } else {
+                let code = unsafe { CommDlgExtendedError() }.0;
+                if code == 0 { Ok(None) } else { Err(code) }
+            }
+        });
+        cx.spawn_in(w, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |r, w, cx| {
+                let Some(e) = r
+                    .markup
+                    .text_editor
+                    .as_mut()
+                    .filter(|e| e.input.entity_id() == identity)
+                else {
+                    return;
+                };
+                e.picking_color = false;
+                w.focus(&e.input.focus_handle(cx));
+                match result {
+                    Ok(Some(color)) => {
+                        e.color = color;
+                        e.dirty = e.is_dirty(cx);
+                        r.notify_annotation_change(cx);
+                    }
+                    Err(code) => {
+                        r.message = crate::tr_format!(
+                            "无法打开颜色选择器（{code}）。",
+                            "Could not open the color picker ({code})."
+                        );
+                        cx.notify();
+                    }
+                    Ok(None) => cx.notify(),
+                }
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn choose_text_font(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let Some(e) = self.markup.text_editor.as_ref() else {
             return;
@@ -593,7 +864,7 @@ impl Reader {
                     Ok(Some((family, size))) => {
                         e.layout.family = family;
                         e.layout.font_size = size;
-                        e.dirty = e.initial != e.layout || e.input.read(cx).value() != e.caption();
+                        e.dirty = e.is_dirty(cx);
                         r.notify_annotation_change(cx);
                     }
                     Err(err) => {
@@ -610,7 +881,7 @@ impl Reader {
 
 #[cfg(test)]
 mod tests {
-    use super::{layout_at, translated};
+    use super::{layout_at, resized_width, translated};
 
     #[test]
     fn placing_near_the_right_edge_uses_the_remaining_width() {
@@ -630,5 +901,23 @@ mod tests {
         assert!((r - l - (initial.bounds[2] - initial.bounds[0])).abs() < 1e-6);
         assert!((b - t - (initial.bounds[3] - initial.bounds[1])).abs() < 1e-6);
         assert_eq!(initial.font_size, moved.font_size);
+    }
+
+    #[test]
+    fn resizing_width_clamps_to_page_edges_and_minimum_width() {
+        let initial = layout_at([0.3, 0.2], 600., 800.);
+        let wider_right = resized_width(initial.clone(), false, 2., 600., 800.);
+        assert_eq!(wider_right.bounds[0], initial.bounds[0]);
+        assert_eq!(wider_right.bounds[2], 1.);
+
+        let narrow_right = resized_width(initial.clone(), false, -2., 600., 800.);
+        assert!((narrow_right.bounds[2] - narrow_right.bounds[0] - 36. / 600.).abs() < 1e-6);
+
+        let wider_left = resized_width(initial.clone(), true, -2., 600., 800.);
+        assert_eq!(wider_left.bounds[0], 0.);
+        assert_eq!(wider_left.bounds[2], initial.bounds[2]);
+
+        let narrow_left = resized_width(initial.clone(), true, 2., 600., 800.);
+        assert!((narrow_left.bounds[2] - narrow_left.bounds[0] - 36. / 600.).abs() < 1e-6);
     }
 }

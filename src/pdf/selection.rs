@@ -211,18 +211,13 @@ impl PdfDocument {
                         selection.text.push_str("\r\n");
                     }
                     selection.text.push_str(text);
+                    let unified = bands::unify_line_bands(&runs);
                     let mut rects = Vec::with_capacity(runs.len());
-                    for (i, run) in runs.iter().enumerate() {
+                    for (i, (run, bounds)) in runs.iter().zip(unified).enumerate() {
                         if i % 1024 == 0 && canceled() {
                             return Err(tr("已取消文字选择").into());
                         }
-                        let neighbors = i
-                            .checked_sub(1)
-                            .and_then(|n| runs.get(n))
-                            .into_iter()
-                            .chain(runs.get(i + 1));
-                        let band = project_rect(api, page.page.raw, run.padded_bounds(neighbors))?
-                            .unwrap_or(run.ink);
+                        let band = project_rect(api, page.page.raw, bounds)?.unwrap_or(run.ink);
                         rects.push(SelectedRun { ink: run.ink, band });
                     }
                     selection.pages.push((index, rects));
