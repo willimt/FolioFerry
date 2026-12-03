@@ -17,7 +17,7 @@ use windows::Win32::{
     },
 };
 
-pub(super) const RADIUS: f32 = 4.0;
+pub(crate) const RADIUS: f32 = 4.0;
 
 // Cropping a Windows 10 window to its client area also clips its nonclient
 // resize grips. Expose the same native sizing commands along the inner edge.

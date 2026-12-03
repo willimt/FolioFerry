@@ -91,6 +91,15 @@ impl Reader {
             cx,
         ))
         .child(self.document_action(
+            ("tool-markdown", "\u{e8a5}", tr("从 Markdown 生成 PDF…")),
+            c,
+            |r, _, cx| {
+                r.dismiss_doc_tools();
+                r.open_markdown(Vec::new(), cx);
+            },
+            cx,
+        ))
+        .child(self.document_action(
             ("tool-print", "\u{e749}", tr("打印")),
             c,
             |r, _, cx| {

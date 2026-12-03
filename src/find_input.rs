@@ -155,6 +155,13 @@ impl FindInput {
         self.history = TextHistory::default();
     }
 
+    pub fn set_value(&mut self, value: &str, cx: &mut Context<Self>) {
+        self.marked = None;
+        self.select_all(cx);
+        self.replace(None, value, false, None, cx);
+        self.history = TextHistory::default();
+    }
+
     fn selection(&self) -> Range<usize> {
         self.anchor.min(self.caret)..self.anchor.max(self.caret)
     }

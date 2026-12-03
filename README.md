@@ -1,7 +1,7 @@
 <div align="center">
   <img src="assets/icons/PaperSail.png" alt="PaperSail 图标" width="72" />
   <h1>PaperSail</h1>
-  <p>面向 Windows x64 的原生 PDF 阅读器，基于 Rust、GPUI 与 PDFium 构建。<br />轻量低内存、秒级启动，专注多文档对照阅读、离线查词与可逆原文档批注。</p>
+  <p>面向 Windows x64 的原生 PDF 阅读器与 Markdown 排版工作台，基于 Rust、GPUI 与 PDFium 构建。<br />轻量低内存、秒级启动，专注多文档对照阅读、离线查词、可逆原文档批注与 Markdown → Typst/PDF 出版级导出。</p>
   <p>
     <strong>简体中文</strong> ·
     <a href="README.en.md">English</a> ·
@@ -36,11 +36,25 @@
 
 ### 批注编辑与文档工具
 
-![PaperSail 深色 Zed 工作区：多标签阅读、左侧页面缩略图导航与右侧批注工具及签名面板](docs/design/reader-workspace.png)
+![PaperSail 深色 Zed 工作区：多标签阅读、左侧页面缩略图导航与右侧批注工具及签名面板|1000](docs/design/reader-workspace.png)
 
 - **完整批注与自由排版文本框**：支持多色荧光高亮、下划线/删除线/波浪线、附注、手绘笔迹与几何图形；页内文本框支持独立选择字体与字号、预设色块与系统拾色器改色，以及左右拖拽边缘自由拉伸宽度与自动重排。
 - **手写签名、加密解锁与修改保存**：支持在设置中预存 3 个手写签名位并一键插入页面；支持受密码保护 PDF 的解锁阅读，以及批注副本（`Ctrl+S`）与原文件写回保存。
 - **页面整理与非阻塞系统打印**：内置页面旋转、删除、重排、合并等文档工具；打印对话框在独立系统线程打开，提交打印作业时不阻塞当前阅读窗口。
+
+### Markdown 转 Typst / PDF 排版输出
+
+![PaperSail 原生 Markdown 转 Typst / PDF 转换窗口：左侧支持多文件队列，右侧提供模板切换、YAML Frontmatter 元数据编辑、输出设置与 Typst 引擎状态检测](docs/design/markdown-converter.png)
+
+- **多入口呼出与原地无感刷新**：直接将 `.md` / `.markdown` 文件拖入窗口，或从欢迎页、文档工具面板与命令面板（`Ctrl+Shift+P`）打开独立转换窗口；支持多文件批量队列，转换完成后自动在 PaperSail 打开或保留当前阅读位置原地刷新目标 PDF（若该标签页有未保存批注会自动拦截保护）。
+- **三套双语内置模板与自定义模板库**：内置 **正式规格书 / 手册**、**现代技术文档** 与 **简洁汇报 / 纪要**（中英文界面自适应）；支持导入单文件 `.typ` 或 `.zip` 模板包（自动校验防 Zip Slip 与路径穿越，并向 Typst 注入模板目录 `--font-path` 以加载自带字体），支持复制定制、导出 `.zip` 分享，以及占位符模式与通用 Typst 模板兼容模式。
+- **YAML Frontmatter 可视化编辑与无损写回**：自动解析文档头与首个一级标题生成封面、目录、副标题、作者与日期；支持将调整后的排版参数写回 Markdown Frontmatter，按块原样保留多行列表（如 `tags`）、嵌套字段、注释及 CRLF/LF 换行格式。
+- **富文本、Mermaid 图表与图文链接完整还原**：
+  - **离线 Mermaid 渲染**：随包内置 `tools/mermaid.min.js.gz`，在批量转换中复用单实例无头 Edge / Chrome（CDP）按 `2x` / `3x` 分辨率截图并用固定宽高比适配版心，支持超时保护与随时取消回退。
+  - **复杂 Markdown 排版**：支持 CJK 自适应列宽三线表/斑马纹表格（超长表格支持跨页续排）、任务清单、脚注、GFM Callout 提示框（`NOTE`/`TIP`/`IMPORTANT`/`WARNING`/`CAUTION`）以及常见 LaTeX 数学公式映射。
+  - **全场景图片处理**：支持相对路径、`file:///` 本地图片、内嵌 `data:image/`（Base64 位图与 SVG），并自动并发下载 Markdown 中的远程 `http(s)://` 图片（按文件魔数识别格式并基于 URL 哈希复用缓存，失败时安全降级为链接）；自动将段落中的大图拆分为居中防截断块避免两端对齐拉伸文字，同时兼容 Obsidian `|宽度` 写法。
+  - **页内章节锚点跳转**：自动为标题生成 `<md-h-N>` 标签，使 `[章节名](#流程图)`、URL 编码锚点及同名 `-1`/`-2` 锚点导出 PDF 后可点击直达对应章节；无效相对站内路径则安全退回普通文本。
+- **轻量引擎发现与一键下载**：主安装包不捆绑 `typst.exe` 以保持体积极简；按「环境变量 `PAPERSAIL_TYPST_BIN` / 手动指定 → 便携 `tools\` 目录 → `%LOCALAPPDATA%\PaperSail\tools\` → 系统 `PATH`」自动探测，缺失时支持应用内通过 WinHTTP 一键下载官方发行包并校验 SHA-256。
 
 ## 安装与下载
 
@@ -49,7 +63,7 @@
 | 获取方式 | 下载地址与说明 |
 | --- | --- |
 | 安装版（推荐） | [下载 `PaperSail-windows-x64-setup.exe`](https://github.com/willimt/PaperSail/releases/latest/download/PaperSail-windows-x64-setup.exe)<br />支持自定义安装目录、开始菜单/桌面快捷方式与 Windows「已安装的应用」卸载，亦支持 `/VERYSILENT` 静默部署。 |
-| 便携版 ZIP | [下载 `PaperSail-windows-x64.zip`](https://github.com/willimt/PaperSail/releases/latest/download/PaperSail-windows-x64.zip)<br />完整解压后直接运行 `PaperSail.exe`（请保持同目录下的 `pdfium.dll`、`dictionaries\` 与 `licenses\` 完整）。 |
+| 便携版 ZIP | [下载 `PaperSail-windows-x64.zip`](https://github.com/willimt/PaperSail/releases/latest/download/PaperSail-windows-x64.zip)<br />完整解压后直接运行 `PaperSail.exe`（请保持同目录下的 `pdfium.dll`、`dictionaries\`、`tools\` 与 `licenses\` 完整）。 |
 
 > 历史版本的完整变更日志与校验包可在 [GitHub Releases](https://github.com/willimt/PaperSail/releases) 查看。
 
@@ -76,7 +90,7 @@
 
 按 `Ctrl+,` 打开原生设置窗口，支持**简体中文 / English**、**Zed / 雾蓝 / 暖墨 / 自定义配色**、跟随系统明暗模式以及 8–16 pt 任意系统字体。
 
-- **全本地离线运行**：PDF 解析、渲染、搜索、批注编辑与查词均在本机完成；除主动或定时检查更新外不发起网络请求。
+- **全本地离线核心**：PDF 解析、渲染、搜索、批注编辑、查词与本地 Markdown/Mermaid 排版均在本机完成；仅在主动/定时检查更新、点击「自动下载 Typst」，或转换包含远程 `http(s)://` 图片链接的 Markdown 文档时才会按需发起网络请求。
 - **可配置本机数据目录**：偏好设置、阅读位置、书签、签名与离线草稿默认存放在 `%LOCALAPPDATA%\PaperSail`（可通过 `PAPERSAIL_DATA_DIR` 覆盖），可在「设置 → 文件与隐私」一键打开。
 - **DPAPI 加密草稿保护**：未正式写回原 PDF 的离线批注草稿通过 Windows DPAPI 加密保存在本机；启动时自动清理超过 90 天未修改的旧草稿，也可随时手动清理残留草稿。
 - **增量更新、一键重启与任务栏一致启动**：
@@ -116,3 +130,4 @@ PaperSail 由 **willimt** 独立开发与维护（© 2026 willimt）。每个发
 
 - [SumatraDict 来源说明](assets/dictionary/SumatraDict-NOTICE.txt)
 - [ECDICT 许可说明](assets/dictionary/ECDICT-NOTICE.txt)
+- [Mermaid 许可说明](assets/mermaid/MERMAID-NOTICE.txt)

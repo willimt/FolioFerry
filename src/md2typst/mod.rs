@@ -1,0 +1,292 @@
+pub mod frontmatter;
+pub mod http;
+pub mod mermaid;
+pub mod parser;
+pub mod pipeline;
+pub mod remote_images;
+pub mod templates;
+pub mod typst;
+
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum MermaidThemeId {
+    #[default]
+    FormalBlue,
+    ModernIndigo,
+    CleanSlate,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct TemplateDefaults {
+    pub show_cover: bool,
+    pub show_toc: bool,
+    pub toc_depth: u8,
+    pub shift_headings: bool,
+    pub review_nav_to_quote: bool,
+    pub mermaid_theme: MermaidThemeId,
+}
+
+impl Default for TemplateDefaults {
+    fn default() -> Self {
+        Self {
+            show_cover: true,
+            show_toc: true,
+            toc_depth: 2,
+            shift_headings: true,
+            review_nav_to_quote: false,
+            mermaid_theme: MermaidThemeId::FormalBlue,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TemplateConfig {
+    pub id: String,
+    pub name: String,
+    pub name_en: String,
+    pub description: String,
+    pub description_en: String,
+    pub version: String,
+    pub author: String,
+    pub tags: Vec<String>,
+    pub tags_en: Vec<String>,
+    pub builtin: bool,
+    pub entry: String,
+    pub dir_path: Option<std::path::PathBuf>,
+    pub has_placeholders: bool,
+    pub defaults: TemplateDefaults,
+}
+
+impl TemplateConfig {
+    pub fn display_name(&self) -> &str {
+        self.display_name_for(crate::i18n::language().is_english())
+    }
+
+    pub fn display_name_for(&self, english: bool) -> &str {
+        if english && !self.name_en.is_empty() {
+            &self.name_en
+        } else {
+            &self.name
+        }
+    }
+
+    pub fn display_description(&self) -> &str {
+        self.display_description_for(crate::i18n::language().is_english())
+    }
+
+    pub fn display_description_for(&self, english: bool) -> &str {
+        if english && !self.description_en.is_empty() {
+            &self.description_en
+        } else {
+            &self.description
+        }
+    }
+
+    pub fn display_tags(&self) -> &[String] {
+        self.display_tags_for(crate::i18n::language().is_english())
+    }
+
+    pub fn display_tags_for(&self, english: bool) -> &[String] {
+        if english && !self.tags_en.is_empty() {
+            &self.tags_en
+        } else {
+            &self.tags
+        }
+    }
+
+    pub fn display_author(&self) -> &str {
+        self.display_author_for(crate::i18n::language().is_english())
+    }
+
+    pub fn display_author_for(&self, english: bool) -> &str {
+        if english {
+            match self.author.as_str() {
+                "自定义" => "Custom",
+                "用户导入" => "Imported",
+                _ => &self.author,
+            }
+        } else {
+            &self.author
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocumentMetadata {
+    pub title: String,
+    pub subtitle: String,
+    pub author: String,
+    pub date: String,
+    pub show_cover: bool,
+    pub show_toc: bool,
+    pub toc_depth: u8,
+    pub shift_headings: bool,
+}
+
+impl Default for DocumentMetadata {
+    fn default() -> Self {
+        Self {
+            title: String::new(),
+            subtitle: String::new(),
+            author: String::new(),
+            date: format_today_cn(),
+            show_cover: true,
+            show_toc: true,
+            toc_depth: 2,
+            shift_headings: true,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileInspection {
+    pub file_path: std::path::PathBuf,
+    pub file_name: String,
+    pub metadata: DocumentMetadata,
+    pub has_frontmatter: bool,
+    pub mermaid_count: usize,
+    pub image_count: usize,
+    pub word_count: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DiagnosticSeverity {
+    Error,
+    Warning,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiagnosticItem {
+    pub severity: DiagnosticSeverity,
+    pub message: String,
+    pub file: Option<String>,
+    pub line: Option<u32>,
+    pub column: Option<u32>,
+    pub hint: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StageKind {
+    Inspect,
+    Markdown,
+    Mermaid,
+    Template,
+    Typst,
+    Done,
+    Error,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EventLevel {
+    Info,
+    Warn,
+    Error,
+    Success,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StageEvent {
+    pub file_path: std::path::PathBuf,
+    pub stage: StageKind,
+    pub message: String,
+    pub level: EventLevel,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TypstSource {
+    Configured,
+    PortableTools,
+    DataTools,
+    Path,
+    None,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TypstStatus {
+    pub available: bool,
+    pub path: String,
+    pub version: String,
+    pub source: TypstSource,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConversionOptions {
+    pub template_id: String,
+    pub metadata: DocumentMetadata,
+    pub output_mode: crate::preferences::MarkdownOutputMode,
+    pub custom_output_dir: String,
+    pub keep_typst: bool,
+    pub mermaid_scale: u8,
+    pub typst_path: String,
+    pub browser_path: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct ConversionResult {
+    pub success: bool,
+    pub typ_path: Option<std::path::PathBuf>,
+    pub pdf_path: Option<std::path::PathBuf>,
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub assets_dir: Option<std::path::PathBuf>,
+    pub diagnostics: Vec<DiagnosticItem>,
+    pub error_message: Option<String>,
+}
+
+pub fn is_markdown_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown"))
+}
+
+pub fn format_today_cn() -> String {
+    #[cfg(windows)]
+    {
+        #[repr(C)]
+        #[derive(Default)]
+        struct SystemTime {
+            year: u16,
+            month: u16,
+            day_of_week: u16,
+            day: u16,
+            hour: u16,
+            minute: u16,
+            second: u16,
+            milliseconds: u16,
+        }
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetLocalTime(system_time: *mut SystemTime);
+        }
+        let mut st = SystemTime::default();
+        unsafe { GetLocalTime(&mut st) };
+        if st.year > 0 {
+            return format!("{} 年 {} 月 {} 日", st.year, st.month, st.day);
+        }
+    }
+    "2026 年 1 月 1 日".to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_markdown_extensions_case_insensitively() {
+        assert!(is_markdown_path(Path::new("spec.md")));
+        assert!(is_markdown_path(Path::new("README.MD")));
+        assert!(is_markdown_path(Path::new("notes.Markdown")));
+        assert!(!is_markdown_path(Path::new("doc.pdf")));
+        assert!(!is_markdown_path(Path::new("doc.typ")));
+    }
+
+    #[test]
+    fn formats_local_chinese_date() {
+        let today = format_today_cn();
+        assert!(today.contains('年') && today.contains('月') && today.contains('日'));
+    }
+}

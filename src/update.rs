@@ -149,7 +149,10 @@ fn allowed_path(path: &str, layout: &ReleaseLayout) -> bool {
         || path == layout.marker
         || matches!(
             path,
-            "pdfium.dll" | "vcruntime140.dll" | "dictionaries/sumatra-text-v1.pack.gz"
+            "pdfium.dll"
+                | "vcruntime140.dll"
+                | "dictionaries/sumatra-text-v1.pack.gz"
+                | "tools/mermaid.min.js.gz"
         )
     {
         return true;

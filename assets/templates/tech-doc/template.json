@@ -1,0 +1,20 @@
+{
+  "id": "tech-doc",
+  "name": "现代技术文档",
+  "nameEn": "Modern Tech Doc",
+  "description": "现代工程方案与白皮书版式：深海蓝渐变色块封面、反白编号一级标题与左侧色条二级标题、浅蓝表头斑马纹表格、圆角代码块与彩色提示框。",
+  "descriptionEn": "Modern engineering proposal & whitepaper layout: deep-blue gradient cover, badge-numbered H1 & accent-bar H2, zebra tables with light-blue headers, rounded code blocks, and callouts.",
+  "version": "1.1.0",
+  "author": "MD2Typst",
+  "tags": ["渐变封面", "编号徽章", "无衬线", "代码块", "架构白皮书"],
+  "tagsEn": ["Gradient Cover", "Numbered Badges", "Sans-Serif", "Code Blocks", "Whitepaper"],
+  "entry": "template.typ",
+  "defaults": {
+    "showCover": true,
+    "showToc": true,
+    "tocDepth": 3,
+    "shiftHeadings": true,
+    "reviewNavToQuote": false,
+    "mermaidTheme": "modern-indigo"
+  }
+}

@@ -87,6 +87,42 @@ impl ViewMode {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MarkdownOutputMode {
+    #[default]
+    SameDir,
+    CustomDir,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MarkdownPreferences {
+    pub typst_path: String,
+    pub browser_path: String,
+    pub default_template_id: String,
+    pub output_mode: MarkdownOutputMode,
+    pub custom_output_dir: String,
+    pub keep_typst: bool,
+    pub open_after_convert: bool,
+    pub mermaid_scale: u8,
+}
+
+impl Default for MarkdownPreferences {
+    fn default() -> Self {
+        Self {
+            typst_path: String::new(),
+            browser_path: String::new(),
+            default_template_id: "formal-spec".into(),
+            output_mode: MarkdownOutputMode::SameDir,
+            custom_output_dir: String::new(),
+            keep_typst: true,
+            open_after_convert: true,
+            mermaid_scale: 2,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
@@ -111,6 +147,7 @@ pub struct Preferences {
     pub lookup_enabled: bool,
     pub show_phonetic: bool,
     pub match_lemma: bool,
+    pub markdown: MarkdownPreferences,
 }
 
 impl Default for Preferences {
@@ -137,6 +174,7 @@ impl Default for Preferences {
             lookup_enabled: false,
             show_phonetic: true,
             match_lemma: true,
+            markdown: MarkdownPreferences::default(),
         }
     }
 }

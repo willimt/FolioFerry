@@ -104,6 +104,37 @@ impl Reader {
                             .child("Ctrl+O"),
                     )
                     .on_click(cx.listener(|r, _, w, cx| r.pick(w, cx))),
+            )
+            .child(
+                div()
+                    .id("welcome-markdown")
+                    .tab_index(0)
+                    .cursor_pointer()
+                    .h(px(46.))
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .px(px(14.))
+                    .bg(c.panel)
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(c.line)
+                    .hover(move |s| s.bg(c.selection_background(0.09)).border_color(c.accent))
+                    .focus(move |s| s.border_color(c.accent))
+                    .child(super::header::symbol("\u{e8a5}", 15., c.muted))
+                    .child(
+                        div()
+                            .flex_1()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(tr("从 Markdown 生成 PDF")),
+                    )
+                    .child(
+                        div()
+                            .text_size(gpui::rems(11. / 16.))
+                            .text_color(c.muted)
+                            .child("Typst"),
+                    )
+                    .on_click(cx.listener(|r, _, _, cx| r.open_markdown(Vec::new(), cx))),
             );
         if !self.document_tab
             && self
@@ -125,7 +156,7 @@ impl Reader {
                 div()
                     .text_size(gpui::rems(12. / 16.))
                     .text_color(c.muted)
-                    .child(tr("也可以将 PDF 文件拖到窗口中打开。")),
+                    .child(tr("也可以将 PDF 或 Markdown 文件拖到窗口中。")),
             );
         } else {
             let list = div()

@@ -81,6 +81,8 @@ fn evict_previews(
 
 pub(super) enum TabRequest {
     Open(Vec<PathBuf>),
+    OpenMarkdown(Vec<PathBuf>),
+    OpenOrReloadPdf(PathBuf),
     OpenFromSettings(PathBuf),
     Settings(Option<usize>),
     PreferencesChanged,
@@ -148,6 +150,7 @@ pub(crate) struct Workspace {
     sidebar_width: Rc<Cell<Option<u16>>>,
     welcome: Entity<Reader>,
     settings: Option<WindowHandle<SettingsWindow>>,
+    markdown: Option<WindowHandle<super::md2typst::MarkdownWindow>>,
     tabs: Vec<DocumentTab>,
     recently_closed: RecentlyClosed,
     standby: Vec<gpui::EntityId>,
@@ -185,6 +188,7 @@ impl Workspace {
             sidebar_width,
             welcome,
             settings: None,
+            markdown: None,
             tabs: Vec::new(),
             recently_closed: RecentlyClosed::default(),
             standby: Vec::new(),
@@ -348,7 +352,48 @@ impl Workspace {
     }
 
     pub fn open_paths(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_batch(paths, OpenOrigin::User, window, cx);
+        let mut pdf_paths = Vec::new();
+        let mut md_paths = Vec::new();
+        for path in paths {
+            if crate::md2typst::is_markdown_path(&path) {
+                md_paths.push(path);
+            } else {
+                pdf_paths.push(path);
+            }
+        }
+        if !pdf_paths.is_empty() {
+            self.open_batch(pdf_paths, OpenOrigin::User, window, cx);
+        }
+        if !md_paths.is_empty() {
+            self.open_markdown_window(md_paths, window, cx);
+        }
+    }
+
+    fn open_markdown_window(
+        &mut self,
+        paths: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(handle) = self.markdown
+            && handle
+                .update(cx, |view, popup, cx| {
+                    view.reveal_and_add(paths.clone(), popup, cx)
+                })
+                .is_ok()
+        {
+            return;
+        }
+        match super::md2typst::MarkdownWindow::open(self.welcome.clone(), paths, window, cx) {
+            Ok(handle) => self.markdown = Some(handle),
+            Err(error) => self.report(
+                crate::tr_format!(
+                    "无法打开 Markdown 转换窗口：{error}",
+                    "Could not open Markdown converter: {error}"
+                ),
+                cx,
+            ),
+        }
     }
 
     pub(super) fn can_reopen_tab(&self) -> bool {
@@ -661,6 +706,34 @@ impl Workspace {
             }
             TabRequest::ReopenClosed => self.reopen_tab(window, cx),
             TabRequest::Open(paths) => self.open_paths(paths.clone(), window, cx),
+            TabRequest::OpenMarkdown(paths) => {
+                self.open_markdown_window(paths.clone(), window, cx);
+            }
+            TabRequest::OpenOrReloadPdf(path) => {
+                let abs = std::path::absolute(path).unwrap_or_else(|_| path.clone());
+                let identity = abs.canonicalize().unwrap_or_else(|_| abs.clone());
+                if let Some(existing) = self
+                    .tabs
+                    .iter()
+                    .position(|tab| same_path(&tab.identity, &identity))
+                {
+                    self.activate(existing, window, cx);
+                    if self.tabs[existing].dirty {
+                        self.tabs[existing].reader.update(cx, |r, cx| {
+                            r.message = tr("目标 PDF 已在 PaperSail 中打开且包含未保存的批注修改，磁盘文件已更新，请先保存或放弃修改后再重新打开。").into();
+                            cx.notify();
+                        });
+                    } else {
+                        self.tabs[existing].reader.update(cx, |r, cx| {
+                            r.reload_from_disk(abs, window, cx);
+                        });
+                    }
+                    window.activate_window();
+                } else {
+                    self.open_batch(vec![abs], OpenOrigin::User, window, cx);
+                    window.activate_window();
+                }
+            }
             TabRequest::OpenFromSettings(path) => {
                 self.open_paths(vec![path.clone()], window, cx);
                 window.activate_window();

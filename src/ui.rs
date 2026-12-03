@@ -28,6 +28,7 @@ mod keyboard;
 mod library;
 mod links;
 pub(super) mod markup;
+pub(crate) mod md2typst;
 mod notes;
 mod outline_panel;
 mod page_number;
@@ -350,6 +351,30 @@ impl Reader {
         cx.emit(TabRequest::Open(vec![path]));
     }
 
+    pub(crate) fn open_markdown(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        self.recent_open = false;
+        cx.emit(TabRequest::OpenMarkdown(paths));
+    }
+
+    pub(crate) fn open_or_reload_pdf(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        cx.emit(TabRequest::OpenOrReloadPdf(path));
+    }
+
+    pub(super) fn reload_from_disk(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.opening {
+            return;
+        }
+        self.reopen_view = Some(tabs::ClosedView::capture(self));
+        self.reset_images(Some(window), cx);
+        self.release_thumbnails(window, cx);
+        self.start_open(path, cx);
+    }
+
     fn start_open(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.start_open_with_password(path, None, cx);
     }
@@ -437,6 +462,7 @@ impl Reader {
                         r.notes = Default::default();
                         r.can_annotate = opened.can_annotate;
                         r.properties = opened.properties;
+                        crate::md2typst::pipeline::cleanup_stale_backup_for(&path);
                         r.path = Some(path);
                         r.count = sizes.len();
                         r.sizes = sizes;

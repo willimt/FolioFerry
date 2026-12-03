@@ -1,0 +1,20 @@
+{
+  "id": "brief-report",
+  "name": "简洁汇报 / 纪要",
+  "nameEn": "Brief Report / Minutes",
+  "description": "高信息密度工作简报版式：默认无封面、顶部青灰简报信息卡直出正文、胶囊编号章节线、清爽青绿表头表格，适合周报、会议纪要与评审备忘。",
+  "descriptionEn": "High-density brief layout: no cover by default, slate header card directly into body, pill-numbered section rules, and crisp teal-header tables for weekly reports, minutes, and memos.",
+  "version": "1.1.0",
+  "author": "MD2Typst",
+  "tags": ["简报信息卡", "无封面", "紧凑高效", "会议纪要", "周报"],
+  "tagsEn": ["Header Card", "No Cover", "Compact", "Minutes", "Weekly Report"],
+  "entry": "template.typ",
+  "defaults": {
+    "showCover": false,
+    "showToc": false,
+    "tocDepth": 2,
+    "shiftHeadings": true,
+    "reviewNavToQuote": false,
+    "mermaidTheme": "clean-slate"
+  }
+}

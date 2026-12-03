@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+mod markdown;
 mod reader;
 mod settings;
 mod workspace;
@@ -74,6 +75,7 @@ pub(crate) fn tr(source: &'static str) -> &'static str {
         workspace::english(source)
             .or_else(|| settings::english(source))
             .or_else(|| reader::english(source))
+            .or_else(|| markdown::english(source))
             .unwrap_or(source)
     } else {
         source

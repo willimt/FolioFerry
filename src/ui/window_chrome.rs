@@ -29,6 +29,15 @@ impl Reader {
     }
 
     pub(crate) fn settings_titlebar(&self, window: &Window, cx: &Context<Self>) -> Div {
+        self.tool_titlebar(tr("设置"), window, cx)
+    }
+
+    pub(crate) fn tool_titlebar(
+        &self,
+        title: &'static str,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Div {
         let colors = self.colors(window);
         div()
             .h(px(34.))
@@ -49,7 +58,7 @@ impl Reader {
                         .pl(px(14.))
                         .text_size(gpui::rems(13. / 16.))
                         .text_color(colors.ink)
-                        .child(tr("设置")),
+                        .child(title),
                 ),
             )
             .child(caption_controls(colors, window, cx))

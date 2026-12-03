@@ -1,7 +1,7 @@
 <div align="center">
   <img src="assets/icons/PaperSail.png" alt="PaperSail icon" width="72" />
   <h1>PaperSail</h1>
-  <p>A native Windows x64 PDF reader built with Rust, GPUI, and PDFium.<br />Fast startup, low memory overhead, split reference reading, offline word lookup, and reversible PDF annotations.</p>
+  <p>A native Windows x64 PDF reader and Markdown publishing studio built with Rust, GPUI, and PDFium.<br />Fast startup, low memory overhead, split reference reading, offline word lookup, reversible PDF annotations, and Markdown → Typst/PDF typesetting.</p>
   <p>
     <a href="README.md">简体中文</a> ·
     <strong>English</strong> ·
@@ -42,6 +42,20 @@
 - **Handwritten signatures, password unlock & saving:** Store up to 3 handwritten signature slots in Settings and stamp them onto pages; unlock password-protected PDFs and save annotated copies (`Ctrl+S`) or write back to the original file.
 - **Page organizer & non-blocking print:** Rotate, reorder, delete, or merge pages from the tools panel. The native Windows print dialog runs on a dedicated thread so reading stays responsive.
 
+### Markdown to Typst / PDF Publishing
+
+![PaperSail native Markdown to Typst / PDF converter window with batch file queue, template selector, YAML frontmatter metadata editor, output options, and Typst engine status](docs/design/markdown-converter.png)
+
+- **Multiple entry points & seamless tab reload:** Drag and drop `.md` / `.markdown` files onto the window, or open the dedicated converter window from the Welcome screen, Document Tools panel, or Command Palette (`Ctrl+Shift+P`). Batch-convert queued files and automatically open or refresh the resulting PDF in place while preserving your reading position (tabs with unsaved annotations are protected from accidental overwrite).
+- **Bilingual built-in templates & custom library:** Ships three built-in templates (**Formal Spec / Manual**, **Modern Tech Doc**, **Brief Report / Minutes**) localized in English and Simplified Chinese. Import standalone `.typ` files or `.zip` template bundles (with Zip Slip and manifest entry traversal guards plus automatic `--font-path` injection for bundled fonts), duplicate, export `.zip` packages, or use non-placeholder `.typ` templates in compatibility mode.
+- **Visual YAML frontmatter editing & lossless write-back:** Automatically reads document frontmatter and leading H1 titles for cover pages, TOC depth, subtitles, authors, and dates; saves metadata edits back to the source Markdown while preserving multi-line YAML lists (such as `tags`), nested maps, comments, and CRLF/LF line endings.
+- **Rich Markdown, Mermaid diagrams, images & in-document anchors:**
+  - **Offline Mermaid diagrams:** Renders Mermaid blocks off-screen at `2x` / `3x` scale via bundled `tools/mermaid.min.js.gz` and a reused headless Edge/Chrome CDP session with aspect-ratio print sizing, read timeouts, and graceful fallback on cancellation or missing browsers.
+  - **Structured document elements:** Supports CJK-balanced tables (multi-page repeating headers without rigid wrappers), task lists, footnotes, GFM callouts (`NOTE`/`TIP`/`IMPORTANT`/`WARNING`/`CAUTION`), and common LaTeX-to-Typst math expressions.
+  - **Complete image pipeline:** Handles relative paths, `file:///` URLs, inline `data:image/` Base64/SVG payloads, and concurrent WinHTTP downloading of remote `http(s)://` images (validated by magic bytes with deterministic URL-hash caching and clickable link fallbacks; missing local images also degrade gracefully with diagnostics). Large paragraph images are automatically promoted into centered non-breakable blocks to prevent justified-text stretching, and Obsidian `|width` hints are respected.
+  - **Clickable heading anchors:** Attaches Typst `<md-h-N>` labels to headings so `#section`, percent-encoded anchors, and duplicate `-1`/`-2` slugs navigate directly inside the exported PDF, while non-navigable relative links (such as `/blog/...`) render cleanly as plain text.
+- **Lean Typst engine discovery & one-click setup:** `typst.exe` is not bundled in the main archive to keep downloads small; PaperSail detects `PAPERSAIL_TYPST_BIN` / configured paths, portable `tools\`, `%LOCALAPPDATA%\PaperSail\tools\`, and `PATH`, or downloads and SHA-256 verifies the official `typst.exe` release inside the app.
+
 ## Install on Windows
 
 Requires **64-bit Windows 10 or 11** with zero external runtime setup.
@@ -49,7 +63,7 @@ Requires **64-bit Windows 10 or 11** with zero external runtime setup.
 | Package | Download & Details |
 | --- | --- |
 | Installer (Recommended) | [Download `PaperSail-windows-x64-setup.exe`](https://github.com/willimt/PaperSail/releases/latest/download/PaperSail-windows-x64-setup.exe)<br />Guided setup with custom directory selection, Start Menu / Desktop shortcuts, Windows **Installed apps** uninstallation, and `/VERYSILENT` unattended installs. |
-| Portable ZIP | [Download `PaperSail-windows-x64.zip`](https://github.com/willimt/PaperSail/releases/latest/download/PaperSail-windows-x64.zip)<br />Extract and run `PaperSail.exe` (keep `pdfium.dll`, `dictionaries\`, and `licenses\` alongside the executable). |
+| Portable ZIP | [Download `PaperSail-windows-x64.zip`](https://github.com/willimt/PaperSail/releases/latest/download/PaperSail-windows-x64.zip)<br />Extract and run `PaperSail.exe` (keep `pdfium.dll`, `dictionaries\`, `tools\`, and `licenses\` alongside the executable). |
 
 > Browse all release notes and checksums on [GitHub Releases](https://github.com/willimt/PaperSail/releases).
 
@@ -76,7 +90,7 @@ Search every command or keybinding live inside **Settings (`Ctrl+,`) → Keyboar
 
 Press `Ctrl+,` to open Settings. Switch between **Simplified Chinese / English**, choose **Zed**, **Mist Blue**, **Warm Ink**, or custom palettes with system/light/dark appearance, and select any installed UI font at 8–16 pt.
 
-- **100% local offline core:** Parsing, rendering, search, annotation editing, and word lookup happen locally; network access is used only when checking or downloading updates.
+- **100% local offline core:** Parsing, rendering, search, annotation editing, word lookup, and local Markdown/Mermaid typesetting run offline; network requests are only made when checking/downloading updates, running the optional one-click Typst download, or fetching remote `http(s)://` images referenced inside a converted Markdown document.
 - **Configurable app data directory:** Preferences, reading positions, bookmarks, signatures, and drafts default to `%LOCALAPPDATA%\PaperSail` (override with `PAPERSAIL_DATA_DIR`), accessible under **Settings → Files & privacy**.
 - **DPAPI-encrypted drafts:** Unsaved annotation edits are stored locally encrypted with Windows DPAPI (`CryptProtectData`), with automatic 90-day pruning on startup and manual cleanup for unused drafts.
 - **Verified incremental updates & one-click restart:**
@@ -116,3 +130,4 @@ PaperSail is independently built by **willimt** (© 2026 willimt). Every distrib
 
 - [SumatraDict Source Notice](assets/dictionary/SumatraDict-NOTICE.txt)
 - [ECDICT License Notice](assets/dictionary/ECDICT-NOTICE.txt)
+- [Mermaid License Notice](assets/mermaid/MERMAID-NOTICE.txt)

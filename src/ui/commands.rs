@@ -6,6 +6,7 @@ use viewport::ViewMode;
 #[derive(Clone, Copy)]
 enum Command {
     Open,
+    MarkdownToPdf,
     Recent,
     ReopenClosed,
     Settings,
@@ -81,6 +82,7 @@ impl Reader {
         }
         let entries = [
             (Open, "文件", "打开 PDF…", "Ctrl+O"),
+            (MarkdownToPdf, "文档", "从 Markdown 生成 PDF…", ""),
             (Recent, "文件", "最近打开", ""),
             (ReopenClosed, "文件", "恢复刚关闭的标签", "Ctrl+Shift+T"),
             (Settings, "工作区", "设置", "Ctrl+,"),
@@ -140,7 +142,7 @@ impl Reader {
             if self.count == 0
                 && !matches!(
                     cmd,
-                    Open | Recent | ReopenClosed | Settings | Updates | Focus
+                    Open | MarkdownToPdf | Recent | ReopenClosed | Settings | Updates | Focus
                 )
             {
                 continue;
@@ -168,6 +170,7 @@ impl Reader {
             }
             let (category, title) = (tr(group), tr(label));
             let alias = match cmd {
+                MarkdownToPdf => "markdown md typst pdf 转换",
                 Focus => "专注阅读 focus mode fullscreen",
                 Zen => "禅模式 zen mode",
                 Reference => "固定参考页 pin reference page",
@@ -208,6 +211,7 @@ impl Reader {
         cx.notify();
         match cmd {
             Open => self.pick(w, cx),
+            MarkdownToPdf => self.open_markdown(Vec::new(), cx),
             Recent => self.toggle_recent(w, cx),
             ReopenClosed => cx.emit(TabRequest::ReopenClosed),
             Settings => self.open_settings(None, cx),

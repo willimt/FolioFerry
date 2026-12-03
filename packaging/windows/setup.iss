@@ -54,6 +54,7 @@ Source: "{#PayloadDir}\vcruntime140.dll"; DestDir: "{app}"; Flags: ignoreversion
 ; This marker enables the reader's existing per-user incremental updater.
 Source: "{#PayloadDir}\PaperSail.portable"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PayloadDir}\dictionaries\sumatra-text-v1.pack.gz"; DestDir: "{app}\dictionaries"; Flags: ignoreversion
+Source: "{#PayloadDir}\tools\mermaid.min.js.gz"; DestDir: "{app}\tools"; Flags: ignoreversion
 Source: "{#PayloadDir}\licenses\*"; DestDir: "{app}\licenses"; Flags: ignoreversion recursesubdirs
 
 [Icons]

@@ -1,0 +1,20 @@
+{
+  "id": "formal-spec",
+  "name": "正式规格书 / 手册",
+  "nameEn": "Formal Spec / Manual",
+  "description": "经典国标工程规范版式：宋体小四 1.5 倍行距 + 黑体多级章节、双线庄重封面与下划线签署栏、罗马页码目录、跨页重复表头标准三线表。",
+  "descriptionEn": "Classic engineering spec layout: serif body (1.5× leading) with bold sans headings, double-rule cover with signature block, Roman-numeral TOC, and repeating-header three-line tables.",
+  "version": "1.1.0",
+  "author": "MD2Typst",
+  "tags": ["双线封面", "黑体标题", "宋体小四", "标准三线表", "规范手册"],
+  "tagsEn": ["Double-Rule Cover", "Bold Headings", "Serif Body", "Three-Line Table", "Spec Manual"],
+  "entry": "template.typ",
+  "defaults": {
+    "showCover": true,
+    "showToc": true,
+    "tocDepth": 2,
+    "shiftHeadings": true,
+    "reviewNavToQuote": true,
+    "mermaidTheme": "formal-blue"
+  }
+}

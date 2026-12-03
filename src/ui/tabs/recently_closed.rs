@@ -17,7 +17,7 @@ pub(in crate::ui) struct ClosedView {
 }
 
 impl ClosedView {
-    pub(super) fn capture(reader: &Reader) -> Self {
+    pub(in crate::ui) fn capture(reader: &Reader) -> Self {
         reader.reopen_view.unwrap_or_else(|| Self {
             position: reader.current_position(),
             reference: reader.reference_snapshot(),

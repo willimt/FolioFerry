@@ -40,7 +40,8 @@ try {
     $notices = Join-Path $out 'licenses'
     $pdfNotices = Join-Path $notices 'pdfium'
     $dictionaries = Join-Path $out 'dictionaries'
-    New-Item -ItemType Directory -Path $out, $notices, $pdfNotices, $dictionaries -Force | Out-Null
+    $tools = Join-Path $out 'tools'
+    New-Item -ItemType Directory -Path $out, $notices, $pdfNotices, $dictionaries, $tools -Force | Out-Null
     Copy-Item -LiteralPath (Join-Path $metadata.target_directory 'release/papersail.exe') -Destination (Join-Path $out 'PaperSail.exe') -Force
     Copy-Item -LiteralPath (Join-Path $vendor 'pdfium.dll') -Destination $out -Force
     $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
@@ -56,9 +57,11 @@ try {
     $legacyDictionary = Join-Path $notices 'freedict/freedict-en-zh.tsv'
     if (Test-Path -LiteralPath $legacyDictionary -PathType Leaf) { Remove-Item -LiteralPath $legacyDictionary }
     Copy-Item -LiteralPath (Join-Path $root 'assets/dictionary/SumatraDict-NOTICE.txt') -Destination $notices -Force
+    Copy-Item -LiteralPath (Join-Path $root 'assets/mermaid/MERMAID-NOTICE.txt') -Destination $notices -Force
     $oldPack = Join-Path $out 'dictionaries/ecdict-en-zh-v1.tsv.gz'
     if (Test-Path -LiteralPath $oldPack -PathType Leaf) { Remove-Item -LiteralPath $oldPack }
     Copy-Item -LiteralPath (Join-Path $root 'assets/dictionary/sumatra-text-v1.pack.gz') -Destination (Join-Path $dictionaries 'sumatra-text-v1.pack.gz') -Force
+    Copy-Item -LiteralPath (Join-Path $root 'assets/mermaid/mermaid.min.js.gz') -Destination (Join-Path $tools 'mermaid.min.js.gz') -Force
     foreach ($file in Get-ChildItem -LiteralPath (Join-Path $vendor 'licenses')) {
         Copy-Item -LiteralPath $file.FullName -Destination $pdfNotices -Force -Recurse
     }
@@ -80,7 +83,7 @@ try {
     } finally { $writer.Dispose() }
     $zip = Join-Path (Split-Path $out -Parent) 'PaperSail-windows-x64.zip'
     # The unpacked reader may have local reading history beside it. Package only shipped files.
-    $files = @('PaperSail.exe','pdfium.dll','vcruntime140.dll','PaperSail.portable','dictionaries/sumatra-text-v1.pack.gz' | ForEach-Object { Get-Item -LiteralPath (Join-Path $out $_) })
+    $files = @('PaperSail.exe','pdfium.dll','vcruntime140.dll','PaperSail.portable','dictionaries/sumatra-text-v1.pack.gz','tools/mermaid.min.js.gz' | ForEach-Object { Get-Item -LiteralPath (Join-Path $out $_) })
     $files += @(Get-ChildItem -LiteralPath $notices -Recurse -File)
     Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
     $stageZip = "$zip.$([guid]::NewGuid()).tmp"

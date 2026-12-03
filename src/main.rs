@@ -5,6 +5,7 @@ mod dictionary;
 mod find_input;
 mod i18n;
 mod instance;
+mod md2typst;
 mod pdf;
 mod persistence;
 mod preferences;

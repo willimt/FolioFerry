@@ -1,0 +1,262 @@
+use super::{MarkdownWindow, ThemeColors, open_with_system_path, ui_button};
+use crate::i18n::tr;
+use crate::md2typst::templates::TemplateManager;
+use gpui::{Context, Div, FontWeight, PathPromptOptions, SharedString, div, prelude::*, px, rgb};
+use std::path::Path;
+
+pub(super) fn render(win: &MarkdownWindow, c: ThemeColors, cx: &Context<MarkdownWindow>) -> Div {
+    let mut root = div().flex().flex_col().gap(px(10.)).child(
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(8.))
+            .child(
+                ui_button("tpl-import-typ", tr("导入 .typ…"), false, c).on_click(cx.listener(
+                    |_, _, _, cx| {
+                        let prompt = cx.prompt_for_paths(PathPromptOptions {
+                            files: true,
+                            directories: false,
+                            multiple: false,
+                            prompt: Some(tr("选择 .typ 模板文件").into()),
+                        });
+                        cx.spawn(async move |this, cx| {
+                            if let Ok(Ok(Some(paths))) = prompt.await
+                                && let Some(path) = paths.into_iter().next()
+                            {
+                                let _ = this.update(cx, |win, cx| {
+                                    match TemplateManager::load_default()
+                                        .and_then(|m| m.import_typ_file(&path))
+                                    {
+                                        Ok(tpl) => {
+                                            win.refresh_templates();
+                                            win.select_template(tpl.id, cx);
+                                            win.status_message = tr("已导入自定义模板。").into();
+                                        }
+                                        Err(e) => win.status_message = e,
+                                    }
+                                    cx.notify();
+                                });
+                            }
+                        })
+                        .detach();
+                    },
+                )),
+            )
+            .child(
+                ui_button("tpl-import-zip", tr("导入 .zip…"), false, c).on_click(cx.listener(
+                    |_, _, _, cx| {
+                        let prompt = cx.prompt_for_paths(PathPromptOptions {
+                            files: true,
+                            directories: false,
+                            multiple: false,
+                            prompt: Some(tr("选择 .zip 模板包").into()),
+                        });
+                        cx.spawn(async move |this, cx| {
+                            if let Ok(Ok(Some(paths))) = prompt.await
+                                && let Some(path) = paths.into_iter().next()
+                            {
+                                let _ = this.update(cx, |win, cx| {
+                                    match TemplateManager::load_default()
+                                        .and_then(|m| m.import_zip_bundle(&path))
+                                    {
+                                        Ok(tpl) => {
+                                            win.refresh_templates();
+                                            win.select_template(tpl.id, cx);
+                                            win.status_message = tr("已导入自定义模板。").into();
+                                        }
+                                        Err(e) => win.status_message = e,
+                                    }
+                                    cx.notify();
+                                });
+                            }
+                        })
+                        .detach();
+                    },
+                )),
+            )
+            .child(
+                ui_button("tpl-open-dir", tr("打开模板目录"), false, c).on_click(cx.listener(
+                    |w, _, _, cx| match TemplateManager::load_default() {
+                        Ok(mgr) => open_with_system_path(mgr.user_dir(), cx),
+                        Err(e) => {
+                            w.status_message = e;
+                            cx.notify();
+                        }
+                    },
+                )),
+            ),
+    );
+
+    for (idx, tpl) in win.templates.iter().enumerate() {
+        let active = tpl.id == win.selected_template_id;
+        let id = tpl.id.clone();
+        let id_dup = tpl.id.clone();
+        let id_exp = tpl.id.clone();
+        let id_del = tpl.id.clone();
+        let entry_path = tpl.dir_path.as_ref().map(|d| d.join(&tpl.entry));
+
+        let badge = if tpl.builtin {
+            tr("内置")
+        } else {
+            tr("自定义")
+        };
+        let mode = if tpl.has_placeholders {
+            tr("占位符模板")
+        } else {
+            tr("兼容模式")
+        };
+
+        let mut tags_row = div()
+            .flex()
+            .flex_wrap()
+            .gap(px(5.))
+            .child(tag_chip(badge, true, c))
+            .child(tag_chip(mode, false, c));
+        for tag in tpl.display_tags() {
+            tags_row = tags_row.child(tag_chip(tag.clone(), false, c));
+        }
+
+        let mut actions = div()
+            .flex()
+            .flex_wrap()
+            .gap(px(6.))
+            .child(
+                ui_button(
+                    ("tpl-use", idx),
+                    if active {
+                        tr("已选用")
+                    } else {
+                        tr("选用")
+                    },
+                    active,
+                    c,
+                )
+                .on_click(cx.listener(move |w, _, _, cx| w.select_template(id.clone(), cx))),
+            )
+            .child(
+                ui_button(("tpl-dup", idx), tr("复制"), false, c).on_click(cx.listener(
+                    move |w, _, _, cx| {
+                        match TemplateManager::load_default()
+                            .and_then(|m| m.duplicate_template(&id_dup))
+                        {
+                            Ok(copy) => {
+                                w.refresh_templates();
+                                w.select_template(copy.id, cx);
+                                w.status_message = tr("已复制为自定义模板。").into();
+                            }
+                            Err(e) => w.status_message = e,
+                        }
+                        cx.notify();
+                    },
+                )),
+            )
+            .child(
+                ui_button(("tpl-exp", idx), tr("导出 .zip"), false, c).on_click(cx.listener(
+                    move |_, _, _, cx| {
+                        let id_save = id_exp.clone();
+                        let suggested = format!("{id_save}.zip");
+                        let base_dir = crate::preferences::data_dir()
+                            .unwrap_or_else(|_| Path::new(".").to_path_buf());
+                        let picker = cx.prompt_for_new_path(&base_dir, Some(&suggested));
+                        cx.spawn(async move |this, cx| {
+                            if let Ok(Ok(Some(dest))) = picker.await {
+                                let _ = this.update(cx, |win, cx| {
+                                    match TemplateManager::load_default()
+                                        .and_then(|m| m.export_template_zip(&id_save, &dest))
+                                    {
+                                        Ok(()) => {
+                                            win.status_message = tr("已将模板导出为压缩包。").into()
+                                        }
+                                        Err(e) => win.status_message = e,
+                                    }
+                                    cx.notify();
+                                });
+                            }
+                        })
+                        .detach();
+                    },
+                )),
+            );
+
+        if let Some(typ_path) = entry_path {
+            actions = actions.child(
+                ui_button(("tpl-edit", idx), tr("打开 .typ"), false, c).on_click(cx.listener(
+                    move |_, _, _, cx| {
+                        open_with_system_path(&typ_path, cx);
+                    },
+                )),
+            );
+        }
+        if !tpl.builtin {
+            actions = actions.child(ui_button(("tpl-del", idx), tr("删除"), false, c).on_click(
+                cx.listener(move |w, _, _, cx| {
+                    match TemplateManager::load_default().and_then(|m| m.delete_template(&id_del)) {
+                        Ok(()) => {
+                            w.refresh_templates();
+                            w.status_message = tr("已删除自定义模板。").into();
+                        }
+                        Err(e) => w.status_message = e,
+                    }
+                    cx.notify();
+                }),
+            ));
+        }
+
+        let desc = tpl.display_description().to_string();
+        root = root.child(
+            div()
+                .p(px(12.))
+                .rounded(px(6.))
+                .border_1()
+                .border_color(rgb(if active { c.accent } else { c.line }))
+                .bg(rgb(if active { c.selected } else { c.panel }))
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_size(gpui::rems(13. / 16.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(tpl.display_name().to_string()),
+                        )
+                        .child(
+                            div()
+                                .text_size(gpui::rems(11. / 16.))
+                                .text_color(rgb(c.muted))
+                                .child(format!("v{} · {}", tpl.version, tpl.display_author())),
+                        ),
+                )
+                .when(!desc.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .text_size(gpui::rems(12. / 16.))
+                            .text_color(rgb(c.muted))
+                            .child(desc),
+                    )
+                })
+                .child(tags_row)
+                .child(actions),
+        );
+    }
+
+    root
+}
+
+fn tag_chip(label: impl Into<SharedString>, accent: bool, c: ThemeColors) -> Div {
+    div()
+        .px(px(6.))
+        .py(px(2.))
+        .rounded(px(3.))
+        .border_1()
+        .border_color(rgb(if accent { c.accent } else { c.line }))
+        .bg(rgb(c.paper))
+        .text_size(gpui::rems(11. / 16.))
+        .text_color(rgb(if accent { c.accent } else { c.muted }))
+        .child(label.into())
+}
