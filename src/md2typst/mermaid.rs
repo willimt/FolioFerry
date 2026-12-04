@@ -248,33 +248,51 @@ pub fn load_mermaid_script() -> Result<String, String> {
     Ok(script)
 }
 
-pub fn resolve_browser_path(configured: &str) -> Option<PathBuf> {
-    if let Some(env_path) = std::env::var_os("PAPERSAIL_MERMAID_BROWSER") {
-        let p = PathBuf::from(env_path);
-        if p.is_file() {
-            return Some(p);
+pub fn resolve_browser_candidates(configured: &str) -> Vec<PathBuf> {
+    let mut candidates = Vec::new();
+    let mut push_unique = |p: PathBuf| {
+        if p.is_file() && !candidates.iter().any(|existing: &PathBuf| existing == &p) {
+            candidates.push(p);
         }
+    };
+
+    if let Some(env_path) = std::env::var_os("PAPERSAIL_MERMAID_BROWSER") {
+        push_unique(PathBuf::from(env_path));
     }
     let trimmed = configured.trim();
     if !trimmed.is_empty() {
-        let p = PathBuf::from(trimmed);
-        if p.is_file() {
-            return Some(p);
+        push_unique(PathBuf::from(trimmed));
+    }
+
+    push_unique(PathBuf::from(
+        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+    ));
+    push_unique(PathBuf::from(
+        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+    ));
+    push_unique(PathBuf::from(
+        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+    ));
+    push_unique(PathBuf::from(
+        r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+    ));
+
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        let base = PathBuf::from(local);
+        push_unique(base.join(r"Microsoft\Edge\Application\msedge.exe"));
+        push_unique(base.join(r"Google\Chrome\Application\chrome.exe"));
+        push_unique(base.join(r"BraveSoftware\Brave-Browser\Application\brave.exe"));
+    }
+
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            for bin in ["msedge.exe", "chrome.exe", "brave.exe"] {
+                push_unique(dir.join(bin));
+            }
         }
     }
 
-    let mut candidates = vec![
-        PathBuf::from(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"),
-        PathBuf::from(r"C:\Program Files\Microsoft\Edge\Application\msedge.exe"),
-        PathBuf::from(r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
-    ];
-    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-        let base = PathBuf::from(local);
-        candidates.push(base.join(r"Microsoft\Edge\Application\msedge.exe"));
-        candidates.push(base.join(r"Google\Chrome\Application\chrome.exe"));
-    }
-
-    candidates.into_iter().find(|p| p.is_file())
+    candidates
 }
 
 struct BrowserGuard {
@@ -310,18 +328,20 @@ impl ActiveCdpSession {
         browser: &Path,
         mermaid_script: &str,
         scale: u8,
+        headless_arg: &str,
         cancel: &AtomicBool,
     ) -> Result<Self, String> {
         let profile_dir = tempfile::Builder::new()
             .prefix("ps-mmd-")
             .tempdir()
             .map_err(|e| e.to_string())?;
+        let profile_path = profile_dir.path().to_path_buf();
 
         let mut cmd = Command::new(browser);
         #[cfg(windows)]
         cmd.creation_flags(CREATE_NO_WINDOW);
         cmd.args([
-            "--headless=new",
+            headless_arg,
             "--disable-gpu",
             "--no-sandbox",
             "--disable-extensions",
@@ -329,8 +349,10 @@ impl ActiveCdpSession {
             "--no-first-run",
             "--no-default-browser-check",
             "--remote-debugging-port=0",
+            "--remote-debugging-address=127.0.0.1",
+            "--remote-allow-origins=*",
         ])
-        .arg(format!("--user-data-dir={}", profile_dir.path().display()))
+        .arg(format!("--user-data-dir={}", profile_path.display()))
         .arg("about:blank")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -346,7 +368,7 @@ impl ActiveCdpSession {
             _profile_dir: profile_dir,
         };
 
-        let port = read_devtools_port(stderr, cancel)?;
+        let port = read_devtools_port(stderr, &profile_path, browser, cancel)?;
         let ws_url = fetch_page_ws_url(port, cancel)?;
         let (mut socket, _) = tungstenite::connect(&ws_url).map_err(|e| {
             crate::tr_format!(
@@ -360,7 +382,7 @@ impl ActiveCdpSession {
             let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
         }
 
-        let init_timeout = Duration::from_secs(10);
+        let init_timeout = Duration::from_secs(25);
         let mut next_id = 1u64;
         cdp_call(
             &mut socket,
@@ -1257,13 +1279,14 @@ impl MermaidSession {
 
         let scale = scale.clamp(1, 4);
         if self.active.is_none() {
-            let Some(browser) = resolve_browser_path(&self.browser_path) else {
+            let browsers = resolve_browser_candidates(&self.browser_path);
+            if browsers.is_empty() {
                 output.warnings.push(crate::tr_format!(
                     "未检测到 Edge 或 Chrome 浏览器，Mermaid 图表将保留为代码块。",
                     "Edge or Chrome browser not found; Mermaid diagrams were kept as code blocks."
                 ));
                 return output;
-            };
+            }
             if self.cached_script.is_none() {
                 match load_mermaid_script() {
                     Ok(s) => self.cached_script = Some(s),
@@ -1278,16 +1301,34 @@ impl MermaidSession {
                 }
             }
             let script = self.cached_script.as_deref().unwrap_or("");
-            match ActiveCdpSession::start(&browser, script, scale, cancel) {
-                Ok(session) => self.active = Some(session),
-                Err(e) => {
-                    output.warnings.push(crate::tr_format!(
-                        "Mermaid 离屏渲染失败（已降级为代码块）：{}",
-                        "Mermaid headless rendering failed (kept as code block): {}",
-                        e
-                    ));
-                    return output;
+            let mut last_err = String::new();
+            'outer: for browser in &browsers {
+                for headless_arg in ["--headless=new", "--headless"] {
+                    if cancel.load(Ordering::Relaxed) {
+                        output.warnings.push(crate::tr_format!(
+                            "Mermaid 渲染已取消。",
+                            "Mermaid rendering cancelled."
+                        ));
+                        return output;
+                    }
+                    match ActiveCdpSession::start(browser, script, scale, headless_arg, cancel) {
+                        Ok(session) => {
+                            self.active = Some(session);
+                            break 'outer;
+                        }
+                        Err(e) => {
+                            last_err = e;
+                        }
+                    }
                 }
+            }
+            if self.active.is_none() {
+                output.warnings.push(crate::tr_format!(
+                    "Mermaid 离屏渲染失败（已降级为代码块）：{}",
+                    "Mermaid headless rendering failed (kept as code block): {}",
+                    last_err
+                ));
+                return output;
             }
         }
 
@@ -1318,43 +1359,127 @@ pub fn render_mermaid_diagrams(
     session.render(blocks, out_dir, theme, scale, cancel)
 }
 
-fn read_devtools_port(
-    stderr: std::process::ChildStderr,
-    cancel: &AtomicBool,
-) -> Result<u16, String> {
-    let (tx, rx) = mpsc::channel::<Result<u16, String>>();
-    std::thread::spawn(move || {
-        let reader = BufReader::new(stderr);
-        for line in reader.lines() {
-            let Ok(line) = line else {
-                break;
-            };
-            if let Some(idx) = line.find("ws://127.0.0.1:") {
-                let rest = &line[idx + "ws://127.0.0.1:".len()..];
-                let port_str: String = rest.chars().take_while(char::is_ascii_digit).collect();
-                if let Ok(port) = port_str.parse::<u16>() {
-                    let _ = tx.send(Ok(port));
-                    return;
+fn parse_devtools_port_from_line(line: &str) -> Option<u16> {
+    for prefix in [
+        "ws://127.0.0.1:",
+        "ws://localhost:",
+        "ws://[::1]:",
+        "ws://0.0.0.0:",
+    ] {
+        if let Some(idx) = line.find(prefix) {
+            let rest = &line[idx + prefix.len()..];
+            let port_str: String = rest.chars().take_while(char::is_ascii_digit).collect();
+            if let Ok(port) = port_str.parse::<u16>()
+                && port > 0
+            {
+                return Some(port);
+            }
+        }
+    }
+    None
+}
+
+fn read_devtools_active_port_file(profile_dir: &Path) -> Option<u16> {
+    let text = fs::read_to_string(profile_dir.join("DevToolsActivePort")).ok()?;
+    let first_line = text.lines().next()?.trim();
+    first_line.parse::<u16>().ok().filter(|&p| p > 0)
+}
+
+fn scan_devtools_stderr<R: BufRead>(mut reader: R) -> (Option<u16>, Vec<String>) {
+    let mut recent = Vec::new();
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        match reader.read_until(b'\n', &mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {
+                let line = String::from_utf8_lossy(&buf).trim().to_string();
+                if !line.is_empty() {
+                    if let Some(port) = parse_devtools_port_from_line(&line) {
+                        return (Some(port), recent);
+                    }
+                    if recent.len() >= 3 {
+                        recent.remove(0);
+                    }
+                    recent.push(line);
                 }
             }
         }
-        let _ = tx.send(Err("浏览器未输出 DevTools 调试端口。".into()));
+    }
+    (None, recent)
+}
+
+fn read_devtools_port(
+    stderr: std::process::ChildStderr,
+    profile_dir: &Path,
+    browser: &Path,
+    cancel: &AtomicBool,
+) -> Result<u16, String> {
+    let (tx, rx) = mpsc::channel::<Result<u16, Vec<String>>>();
+    std::thread::spawn(move || {
+        let (port, recent) = scan_devtools_stderr(BufReader::new(stderr));
+        if let Some(port) = port {
+            let _ = tx.send(Ok(port));
+        } else {
+            let _ = tx.send(Err(recent));
+        }
     });
 
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let browser_name = browser
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("browser");
+    let deadline = Instant::now() + Duration::from_secs(20);
     loop {
         if cancel.load(Ordering::Relaxed) {
-            return Err("用户已取消转换。".into());
+            return Err(crate::tr_format!(
+                "用户已取消转换。",
+                "Conversion cancelled by user."
+            ));
+        }
+        if let Some(port) = read_devtools_active_port_file(profile_dir) {
+            return Ok(port);
         }
         match rx.recv_timeout(Duration::from_millis(50)) {
-            Ok(res) => return res,
+            Ok(Ok(port)) => return Ok(port),
+            Ok(Err(recent)) => {
+                for _ in 0..8 {
+                    if let Some(port) = read_devtools_active_port_file(profile_dir) {
+                        return Ok(port);
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                let detail = recent.join(" | ");
+                return Err(if detail.is_empty() {
+                    crate::tr_format!(
+                        "{} 未输出 DevTools 调试端口（可能被策略禁用或进程闪退）。",
+                        "{} did not expose a DevTools port (blocked by policy or exited early).",
+                        browser_name
+                    )
+                } else {
+                    crate::tr_format!(
+                        "{} 未输出 DevTools 调试端口: {}",
+                        "{} did not expose a DevTools port: {}",
+                        browser_name,
+                        detail
+                    )
+                });
+            }
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 if Instant::now() >= deadline {
-                    return Err("等待无头浏览器启动超时。".into());
+                    return Err(crate::tr_format!(
+                        "等待无头浏览器（{}）启动超时。",
+                        "Timed out waiting for headless browser ({}) to start.",
+                        browser_name
+                    ));
                 }
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => {
-                return Err("无头浏览器意外退出。".into());
+                return Err(crate::tr_format!(
+                    "无头浏览器（{}）意外退出。",
+                    "Headless browser ({}) exited unexpectedly.",
+                    browser_name
+                ));
             }
         }
     }
@@ -1667,9 +1792,56 @@ mod tests {
             &cancel,
         );
         // Only assert graceful degradation if no system browser is found OR warnings handle it
-        if resolve_browser_path("").is_none() {
+        if resolve_browser_candidates("").is_empty() {
             assert!(out.rendered.is_empty());
             assert!(!out.warnings.is_empty());
         }
+    }
+
+    #[test]
+    fn parses_devtools_ports_across_hosts_and_gbk_noise() {
+        assert_eq!(
+            parse_devtools_port_from_line(
+                "DevTools listening on ws://127.0.0.1:54321/devtools/browser/abc"
+            ),
+            Some(54321)
+        );
+        assert_eq!(
+            parse_devtools_port_from_line(
+                "DevTools listening on ws://localhost:9222/devtools/browser/abc"
+            ),
+            Some(9222)
+        );
+        assert_eq!(
+            parse_devtools_port_from_line(
+                "DevTools listening on ws://[::1]:61234/devtools/browser/abc"
+            ),
+            Some(61234)
+        );
+        assert_eq!(parse_devtools_port_from_line("ws://127.0.0.1:0/bad"), None);
+
+        // Simulate Windows GBK/non-UTF-8 bytes in a line before DevTools output.
+        let mut raw = Vec::new();
+        raw.extend_from_slice(b"C:\\Users\\\xD5\xC5\xC8\xFD\\AppData local warning\r\n");
+        raw.extend_from_slice(
+            b"\r\nDevTools listening on ws://127.0.0.1:49999/devtools/browser/xyz\r\n",
+        );
+        let (port, recent) = scan_devtools_stderr(BufReader::new(&raw[..]));
+        assert_eq!(port, Some(49999));
+        assert_eq!(recent.len(), 1);
+    }
+
+    #[test]
+    fn reads_devtools_active_port_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert_eq!(read_devtools_active_port_file(tmp.path()), None);
+        fs::write(
+            tmp.path().join("DevToolsActivePort"),
+            "58888\n/devtools/browser/id\n",
+        )
+        .unwrap();
+        assert_eq!(read_devtools_active_port_file(tmp.path()), Some(58888));
+        fs::write(tmp.path().join("DevToolsActivePort"), "not-a-port\n").unwrap();
+        assert_eq!(read_devtools_active_port_file(tmp.path()), None);
     }
 }

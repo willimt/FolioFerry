@@ -83,8 +83,9 @@ pub(super) fn render(win: &MarkdownWindow, c: ThemeColors, cx: &Context<Markdown
                     .text_size(gpui::rems(12. / 16.))
                     .child(
                         div()
-                            .w(px(64.))
+                            .w(px(76.))
                             .flex_none()
+                            .whitespace_nowrap()
                             .text_color(rgb(level_color(evt.level, c)))
                             .child(format!("[{stage}]")),
                     )
