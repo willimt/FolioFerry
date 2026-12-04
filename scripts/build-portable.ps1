@@ -10,8 +10,13 @@ $previousEnv = @{}
 foreach ($name in 'PATH','CARGO_HOME','RUSTUP_HOME','TMP','TEMP') {
     $previousEnv[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
 }
+$previousOutputEncoding = $null
 Push-Location $root
 try {
+    try {
+        $previousOutputEncoding = [Console]::OutputEncoding
+        [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+    } catch {}
     $localBin = Join-Path $root '.build/rustup/toolchains/stable-x86_64-pc-windows-msvc/bin'
     if (!(Get-Command cargo -ErrorAction SilentlyContinue) -and (Test-Path -LiteralPath (Join-Path $localBin 'cargo.exe'))) {
         $env:CARGO_HOME = Join-Path $root '.build/cargo'
@@ -33,7 +38,7 @@ try {
     }
     & cargo build --release @cargoFlags
     if ($LASTEXITCODE -ne 0) { throw 'Cargo release build failed.' }
-    $metadataRaw = & cargo metadata --format-version 1 --filter-platform x86_64-pc-windows-msvc @cargoFlags
+    $metadataRaw = (& cargo metadata --format-version 1 --filter-platform x86_64-pc-windows-msvc @cargoFlags) -join "`n"
     if ($LASTEXITCODE -ne 0) { throw 'Unable to identify dependency licenses.' }
     $metadata = $metadataRaw | ConvertFrom-Json
     $out = Join-Path ([IO.Path]::GetFullPath($OutputDirectory)) 'PaperSail'
@@ -103,6 +108,11 @@ try {
     Write-Output "Archive: $zip"
 } finally {
     Pop-Location
+    try {
+        if ($null -ne $previousOutputEncoding) {
+            [Console]::OutputEncoding = $previousOutputEncoding
+        }
+    } catch {}
     foreach ($name in $previousEnv.Keys) {
         [Environment]::SetEnvironmentVariable($name, $previousEnv[$name], 'Process')
     }

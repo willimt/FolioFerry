@@ -16,6 +16,7 @@ pub enum MermaidThemeId {
     #[default]
     FormalBlue,
     ModernIndigo,
+    ClaudeWarm,
     CleanSlate,
 }
 

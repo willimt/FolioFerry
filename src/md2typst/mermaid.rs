@@ -82,21 +82,37 @@ pub fn theme_variables(theme: MermaidThemeId) -> Value {
             "clusterBkg": "#f8fafc",
             "clusterBorder": "#cbd5e1"
         }),
+        MermaidThemeId::ClaudeWarm => json!({
+            "fontFamily": "\"Microsoft YaHei\", \"Segoe UI\", sans-serif",
+            "fontSize": "15px",
+            "primaryColor": "#f4efe6",
+            "primaryBorderColor": "#c96a4b",
+            "primaryTextColor": "#1a1918",
+            "secondaryColor": "#faf9f5",
+            "secondaryBorderColor": "#b8b0a2",
+            "tertiaryColor": "#ffffff",
+            "tertiaryBorderColor": "#d6cfc3",
+            "lineColor": "#6b665e",
+            "textColor": "#1a1918",
+            "edgeLabelBackground": "#faf9f5",
+            "clusterBkg": "#f5f2ea",
+            "clusterBorder": "#d6cfc3"
+        }),
         MermaidThemeId::CleanSlate => json!({
             "fontFamily": "\"Microsoft YaHei\", \"Segoe UI\", sans-serif",
             "fontSize": "14px",
-            "primaryColor": "#f0fdfa",
-            "primaryBorderColor": "#0f766e",
-            "primaryTextColor": "#1e293b",
-            "secondaryColor": "#f8fafc",
-            "secondaryBorderColor": "#94a3b8",
+            "primaryColor": "#eef3f2",
+            "primaryBorderColor": "#3a6b68",
+            "primaryTextColor": "#171c1b",
+            "secondaryColor": "#fafaf7",
+            "secondaryBorderColor": "#b8c4c0",
             "tertiaryColor": "#ffffff",
-            "tertiaryBorderColor": "#cbd5e1",
-            "lineColor": "#64748b",
-            "textColor": "#1e293b",
-            "edgeLabelBackground": "#ffffff",
-            "clusterBkg": "#f8fafc",
-            "clusterBorder": "#cbd5e1"
+            "tertiaryBorderColor": "#d5ddd9",
+            "lineColor": "#5c6865",
+            "textColor": "#171c1b",
+            "edgeLabelBackground": "#fafaf7",
+            "clusterBkg": "#f2f4f2",
+            "clusterBorder": "#d2dad6"
         }),
     }
 }

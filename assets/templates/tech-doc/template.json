@@ -2,12 +2,12 @@
   "id": "tech-doc",
   "name": "现代技术文档",
   "nameEn": "Modern Tech Doc",
-  "description": "现代工程方案与白皮书版式：深海蓝渐变色块封面、反白编号一级标题与左侧色条二级标题、浅蓝表头斑马纹表格、圆角代码块与彩色提示框。",
-  "descriptionEn": "Modern engineering proposal & whitepaper layout: deep-blue gradient cover, badge-numbered H1 & accent-bar H2, zebra tables with light-blue headers, rounded code blocks, and callouts.",
-  "version": "1.1.0",
+  "description": "Claude 出版社编辑部美学风格：象牙暖纸底色、轻量衬线长文阅读与无衬线结构层级、#181715 深色代码块黑板、奶油色细分隔线与克制的赤陶点缀。",
+  "descriptionEn": "Claude publisher editorial layout: warm ivory parchment canvas, serif reading prose paired with restrained sans structural hierarchy, #181715 dark code blocks, melted cream rules, and minimal terracotta accents.",
+  "version": "1.3.0",
   "author": "MD2Typst",
-  "tags": ["渐变封面", "编号徽章", "无衬线", "代码块", "架构白皮书"],
-  "tagsEn": ["Gradient Cover", "Numbered Badges", "Sans-Serif", "Code Blocks", "Whitepaper"],
+  "tags": ["Claude美学", "暖纸衬线", "深色代码", "编辑式留白", "赤陶点缀"],
+  "tagsEn": ["Claude Editorial", "Warm Parchment", "Serif Reading", "Dark Code", "Terracotta"],
   "entry": "template.typ",
   "defaults": {
     "showCover": true,
@@ -15,6 +15,6 @@
     "tocDepth": 3,
     "shiftHeadings": true,
     "reviewNavToQuote": false,
-    "mermaidTheme": "modern-indigo"
+    "mermaidTheme": "claude-warm"
   }
 }
