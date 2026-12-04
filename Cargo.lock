@@ -3095,7 +3095,7 @@ dependencies = [
 
 [[package]]
 name = "papersail"
-version = "1.7.1"
+version = "1.7.2"
 dependencies = [
  "async-channel 2.5.0",
  "comrak",

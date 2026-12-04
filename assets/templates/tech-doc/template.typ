@@ -88,14 +88,16 @@
     paper: "a4",
     fill: C-PAPER,
     margin: (top: 2.7cm, bottom: 2.5cm, x: 2.9cm),
-    header: {
-      set text(font: F-SANS, size: 8pt, fill: C-MUTED)
-      set par(justify: false)
-      stack(
-        spacing: 6pt,
-        grid(columns: (1fr, auto), align: (left, right), title, subtitle),
-        line(length: 100%, stroke: 0.45pt + C-RULE),
-      )
+    header: context {
+      if show-cover or counter(page).get().first() > 1 {
+        set text(font: F-SANS, size: 8pt, fill: C-MUTED)
+        set par(justify: false)
+        stack(
+          spacing: 6pt,
+          grid(columns: (1fr, auto), align: (left, right), title, subtitle),
+          line(length: 100%, stroke: 0.45pt + C-RULE),
+        )
+      }
     },
     footer: context {
       set text(font: F-SANS, size: 8pt, fill: C-MUTED)
@@ -120,6 +122,12 @@
   // 链接：正文色加细赤陶下划线（路标，而非广告）
   show link: it => underline(stroke: 0.65pt + C-ACCENT.transparentize(20%), offset: 2.5pt, text(fill: C-INK, it))
   show strong: set text(fill: C-INK, weight: "semibold")
+  show emph: it => text(font: ("Georgia", "KaiTi", ..F-SERIF), style: "italic", fill: C-SECOND, it.body)
+  show line.where(length: 100%): it => if it.stroke == 0.5pt + luma(180) {
+    block(above: 14pt, below: 14pt, line(length: 100%, stroke: 0.55pt + C-RULE))
+  } else {
+    it
+  }
 
   // 注脚小字、弱色，细分隔线收束
   set footnote.entry(
@@ -204,7 +212,7 @@
 
   // ------------------------------ 表格（细线、暖灰表头、不画满格重边框） ------
   set table.cell(breakable: false)
-  set table.hline(stroke: 0.8pt + C-SECOND)
+  set table.hline(stroke: 0.6pt + C-RULE-STRONG)
   set table(
     inset: (x: 9pt, y: 7pt),
     stroke: (x, y) => (
@@ -220,13 +228,12 @@
     block(width: 100%, above: 14pt, below: 18pt, breakable: true, it)
   }
 
-  // ------------------------------ 列表与图片 --------------------------
+  // ------------------------------ 列表 --------------------------------
   set list(indent: 0.35em, body-indent: 0.65em, marker: (
     text(fill: C-MUTED)[•], text(fill: C-MUTED)[◦], text(fill: C-MUTED)[–]))
   set enum(indent: 0.35em, body-indent: 0.65em, numbering: n => text(font: F-SANS, fill: C-MUTED, weight: "medium")[#n.])
   show list: set par(spacing: 0.85em)
   show enum: set par(spacing: 0.85em)
-  show image: it => block(above: 14pt, below: 14pt, breakable: false, it)
 
   // ------------------------------ 封面 --------------------------------
   if show-cover {
@@ -255,22 +262,26 @@
         #line(length: 2.4cm, stroke: 1.5pt + C-ACCENT)
       ]
       #v(1fr)
-      #block(width: 100%, inset: (x: 2.9cm, bottom: 2.8cm))[
-        #line(length: 100%, stroke: 0.5pt + C-RULE)
-        #v(16pt)
-        #grid(
-          columns: (1fr, 1fr),
-          if author != [] [
-            #text(font: F-SANS, size: 8pt, fill: C-MUTED, tracking: 0.12em)[作者 / 团队] \
-            #v(5pt)
-            #text(font: F-SANS, size: 11pt, weight: "medium", fill: C-INK)[#author]
-          ],
-          align(right)[
-            #text(font: F-SANS, size: 8pt, fill: C-MUTED, tracking: 0.12em)[发布日期] \
-            #v(5pt)
-            #text(font: F-SANS, size: 11pt, weight: "medium", fill: C-INK)[#date]
-          ],
-        )
+      #if author != [] or date != [] [
+        #block(width: 100%, inset: (x: 2.9cm, bottom: 2.8cm))[
+          #line(length: 100%, stroke: 0.5pt + C-RULE)
+          #v(16pt)
+          #grid(
+            columns: (1fr, 1fr),
+            if author != [] [
+              #text(font: F-SANS, size: 8pt, fill: C-MUTED, tracking: 0.12em)[作者 / 团队] \
+              #v(5pt)
+              #text(font: F-SANS, size: 11pt, weight: "medium", fill: C-INK)[#author]
+            ] else [],
+            if date != [] [
+              #align(right)[
+                #text(font: F-SANS, size: 8pt, fill: C-MUTED, tracking: 0.12em)[发布日期] \
+                #v(5pt)
+                #text(font: F-SANS, size: 11pt, weight: "medium", fill: C-INK)[#date]
+              ]
+            ] else [],
+          )
+        ]
       ]
     ]
   } else {
@@ -300,26 +311,43 @@
 
   // ------------------------------ 目录 --------------------------------
   if show-toc {
-    page(fill: C-PAPER, header: none, footer: none)[
-      #text(font: F-SANS, size: 8pt, weight: "medium", fill: C-MUTED, tracking: 0.22em)[CONTENTS]
-      #v(4pt)
-      #text(font: F-SERIF, size: 22pt, weight: "regular", tracking: -0.015em, fill: C-INK)[目录]
-      #v(12pt)
-      #line(length: 100%, stroke: 0.5pt + C-RULE)
-      #v(10pt)
-      #set text(font: F-SANS)
-      #set outline.entry(fill: box(width: 1fr, repeat(text(fill: C-RULE-STRONG)[·], gap: 3pt)))
-      #show outline.entry.where(level: 1): it => {
-        set text(weight: "medium", fill: C-INK, size: 10.2pt)
-        block(above: 12pt, it)
-      }
-      #show outline.entry.where(level: 2): set text(size: 9.8pt, fill: C-SECOND)
-      #show outline.entry.where(level: 3): set text(size: 9.2pt, fill: C-MUTED)
-      #outline(title: none, depth: toc-depth, indent: 1.4em)
-    ]
+    if show-cover {
+      page(fill: C-PAPER, header: none, footer: none)[
+        #text(font: F-SANS, size: 8pt, weight: "medium", fill: C-MUTED, tracking: 0.22em)[CONTENTS]
+        #v(4pt)
+        #text(font: F-SERIF, size: 22pt, weight: "regular", tracking: -0.015em, fill: C-INK)[目录]
+        #v(12pt)
+        #line(length: 100%, stroke: 0.5pt + C-RULE)
+        #v(10pt)
+        #set text(font: F-SANS)
+        #set outline.entry(fill: box(width: 1fr, repeat(text(fill: C-RULE-STRONG)[·], gap: 3pt)))
+        #show outline.entry.where(level: 1): it => {
+          set text(weight: "medium", fill: C-INK, size: 10.2pt)
+          block(above: 12pt, it)
+        }
+        #show outline.entry.where(level: 2): set text(size: 9.8pt, fill: C-SECOND)
+        #show outline.entry.where(level: 3): set text(size: 9.2pt, fill: C-MUTED)
+        #outline(title: none, depth: toc-depth, indent: 1.4em)
+      ]
+    } else {
+      block(
+        width: 100%, above: 0pt, below: 20pt,
+        fill: C-CARD, stroke: 0.5pt + C-RULE, radius: 8pt,
+        inset: (x: 16pt, y: 12pt),
+      )[
+        #text(font: F-SANS, size: 9.5pt, weight: "semibold", fill: C-INK)[目录]
+        #v(6pt)
+        #set text(font: F-SANS, size: 9.4pt, fill: C-SECOND)
+        #set outline.entry(fill: box(width: 1fr, repeat(text(fill: C-RULE-STRONG)[·], gap: 3pt)))
+        #show outline.entry.where(level: 1): set text(weight: "medium", fill: C-INK)
+        #outline(title: none, depth: toc-depth, indent: 1.2em)
+      ]
+    }
   }
 
-  counter(page).update(1)
+  if show-cover {
+    counter(page).update(1)
+  }
   body
 }
 

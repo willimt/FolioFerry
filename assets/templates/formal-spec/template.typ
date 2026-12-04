@@ -51,7 +51,7 @@
     {
       set par(first-line-indent: 0pt, leading: 9pt, spacing: 8pt, justify: true)
       set text(size: 11pt)
-      block(above: 0pt, below: 6pt, text(font: F-HEAD, size: 11pt, fill: accent)[#label])
+      block(above: 0pt, below: 6pt, sticky: true, text(font: F-HEAD, size: 11pt, fill: accent)[#label])
       body
     },
   )
@@ -172,7 +172,11 @@
     paper: "a4",
     margin: MARGIN,
     header-ascent: 35%,
-    header: page-header(title, subtitle),
+    header: context {
+      if show-cover or counter(page).get().first() > 1 {
+        page-header(title, subtitle)
+      }
+    },
     footer: page-footer("1"),
   )
 
@@ -185,6 +189,16 @@
   show strong: it => bd(it.body)
   show emph: it => text(font: ("Times New Roman", "KaiTi", ..F-SONG), it.body)
   show link: it => text(fill: C-TITLE, it)
+
+  set footnote.entry(
+    separator: line(length: 30%, stroke: 0.5pt + C-RULE),
+    clearance: 8pt,
+  )
+  show footnote.entry: it => {
+    set text(font: F-BODY, size: 9.5pt, fill: C-MUTED)
+    set par(first-line-indent: 0pt, leading: 6pt)
+    it
+  }
 
   // ------------------------------ 标题 --------------------------------
   // 黑体标题，自带视觉重量，无需仿粗
@@ -261,15 +275,14 @@
     )
   }
 
-  // ------------------------------ 图片 --------------------------------
-  show image: it => block(above: 12pt, below: 12pt, breakable: false, it)
+  // ------------------------------ 居中图表 ----------------------------
   show figure: it => block(width: 100%, above: 14pt, below: 18pt, breakable: false, align(center, it.body))
 
   // ------------------------------ 封面 --------------------------------
   if show-cover {
     cover-page(title, subtitle, author, date)
   } else {
-    block(width: 100%, above: 0pt, below: 24pt)[
+    block(width: 100%, above: 0pt, below: 20pt)[
       #set par(first-line-indent: 0pt, leading: 8pt, justify: false)
       #align(center)[
         #text(font: F-HEAD, size: 20pt, fill: C-TITLE)[#title]
@@ -285,17 +298,33 @@
 
   // ------------------------------ 目录 --------------------------------
   if show-toc {
-    counter(page).update(1)
-    page(footer: page-footer("I"))[
-      #v(12pt)
-      #align(center, text(font: F-HEAD, size: 16pt, tracking: 1em)[目录])
-      #v(20pt)
-      #show outline.entry: toc-entry
-      #outline(title: none, depth: toc-depth)
-    ]
+    if show-cover {
+      counter(page).update(1)
+      page(footer: page-footer("I"))[
+        #v(12pt)
+        #align(center, text(font: F-HEAD, size: 16pt, tracking: 1em)[目录])
+        #v(20pt)
+        #show outline.entry: toc-entry
+        #outline(title: none, depth: toc-depth)
+      ]
+    } else {
+      block(
+        width: 100%, above: 0pt, below: 18pt,
+        fill: C-SOFT, stroke: 0.5pt + C-FAINT,
+        inset: (x: 14pt, y: 10pt),
+      )[
+        #set par(first-line-indent: 0pt)
+        #text(font: F-HEAD, size: 11pt, fill: C-TITLE)[目录]
+        #v(6pt)
+        #show outline.entry: toc-entry
+        #outline(title: none, depth: toc-depth)
+      ]
+    }
   }
 
-  counter(page).update(1)
+  if show-cover {
+    counter(page).update(1)
+  }
   body
 }
 

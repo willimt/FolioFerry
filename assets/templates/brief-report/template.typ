@@ -152,6 +152,12 @@
   set heading(numbering: "1.1")
   show link: it => underline(stroke: 0.65pt + C-ACCENT.transparentize(25%), offset: 2.2pt, text(fill: C-INK, it))
   show strong: set text(fill: C-INK, weight: "semibold")
+  show emph: it => text(font: ("Segoe UI", "KaiTi", ..F-SANS), style: "italic", fill: C-SECOND, it.body)
+  show line.where(length: 100%): it => if it.stroke == 0.5pt + luma(180) {
+    block(above: 10pt, below: 10pt, line(length: 100%, stroke: 0.55pt + C-RULE))
+  } else {
+    it
+  }
 
   // 注脚小字、弱色，细线收束
   set footnote.entry(
@@ -231,7 +237,7 @@
 
   // ------------------------------ 表格（轻量咨询风格细线表） ------------
   set table.cell(breakable: false)
-  set table.hline(stroke: 0.8pt + C-ACCENT-INK)
+  set table.hline(stroke: 0.6pt + C-RULE-STRONG)
   set table(
     inset: (x: 8pt, y: 6pt),
     stroke: (x, y) => (
@@ -247,13 +253,12 @@
     block(width: 100%, above: 10pt, below: 12pt, breakable: true, it)
   }
 
-  // ------------------------------ 列表与图片 --------------------------
+  // ------------------------------ 列表 --------------------------------
   set list(indent: 0.25em, body-indent: 0.55em, marker: (
     text(fill: C-ACCENT)[•], text(fill: C-MUTED)[◦], text(fill: C-MUTED)[–]))
   set enum(indent: 0.25em, body-indent: 0.55em, numbering: n => text(fill: C-ACCENT-INK, weight: "medium")[#n.])
   show list: set par(spacing: 0.65em)
   show enum: set par(spacing: 0.65em)
-  show image: it => block(above: 10pt, below: 11pt, breakable: false, it)
 
   // ------------------------------ 封面 / 顶部信息卡 --------------------
   if show-cover {

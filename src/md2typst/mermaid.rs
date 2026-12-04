@@ -39,10 +39,12 @@ pub fn print_width_percent(width: u32, height: u32) -> u8 {
         return 100;
     }
     let ratio = height as f64 / width as f64;
-    if ratio > 1.05 {
-        62
-    } else if ratio > 0.8 {
-        78
+    if ratio > 1.85 {
+        72
+    } else if ratio > 1.45 {
+        86
+    } else if ratio > 1.20 {
+        94
     } else {
         100
     }
@@ -53,11 +55,11 @@ pub fn theme_variables(theme: MermaidThemeId) -> Value {
         MermaidThemeId::FormalBlue => json!({
             "fontFamily": "\"Noto Sans CJK SC\", \"Microsoft YaHei\", sans-serif",
             "fontSize": "15px",
-            "primaryColor": "#eef3f9",
-            "primaryBorderColor": "#1f4e79",
+            "primaryColor": "#f3f6fa",
+            "primaryBorderColor": "#b6c5d6",
             "primaryTextColor": "#1a1a1a",
-            "secondaryColor": "#f4f7fa",
-            "secondaryBorderColor": "#9fb3c8",
+            "secondaryColor": "#e6eef7",
+            "secondaryBorderColor": "#1f4e79",
             "tertiaryColor": "#ffffff",
             "tertiaryBorderColor": "#9fb3c8",
             "lineColor": "#5b6b7c",
@@ -70,10 +72,10 @@ pub fn theme_variables(theme: MermaidThemeId) -> Value {
             "fontFamily": "\"Microsoft YaHei\", \"Segoe UI\", sans-serif",
             "fontSize": "15px",
             "primaryColor": "#eff6ff",
-            "primaryBorderColor": "#1d4ed8",
+            "primaryBorderColor": "#93c5fd",
             "primaryTextColor": "#0f172a",
-            "secondaryColor": "#f8fafc",
-            "secondaryBorderColor": "#94a3b8",
+            "secondaryColor": "#eef2ff",
+            "secondaryBorderColor": "#2563eb",
             "tertiaryColor": "#ffffff",
             "tertiaryBorderColor": "#cbd5e1",
             "lineColor": "#475569",
@@ -83,30 +85,30 @@ pub fn theme_variables(theme: MermaidThemeId) -> Value {
             "clusterBorder": "#cbd5e1"
         }),
         MermaidThemeId::ClaudeWarm => json!({
-            "fontFamily": "\"Microsoft YaHei\", \"Segoe UI\", sans-serif",
+            "fontFamily": "\"Noto Sans CJK SC\", \"Microsoft YaHei\", \"Segoe UI\", sans-serif",
             "fontSize": "15px",
-            "primaryColor": "#f4efe6",
-            "primaryBorderColor": "#c96a4b",
-            "primaryTextColor": "#1a1918",
-            "secondaryColor": "#faf9f5",
-            "secondaryBorderColor": "#b8b0a2",
-            "tertiaryColor": "#ffffff",
+            "primaryColor": "#f2efe7",
+            "primaryBorderColor": "#c5beb3",
+            "primaryTextColor": "#1e1d1b",
+            "secondaryColor": "#f7e8e1",
+            "secondaryBorderColor": "#c96a4b",
+            "tertiaryColor": "#faf9f5",
             "tertiaryBorderColor": "#d6cfc3",
-            "lineColor": "#6b665e",
-            "textColor": "#1a1918",
+            "lineColor": "#6d675f",
+            "textColor": "#1e1d1b",
             "edgeLabelBackground": "#faf9f5",
             "clusterBkg": "#f5f2ea",
             "clusterBorder": "#d6cfc3"
         }),
         MermaidThemeId::CleanSlate => json!({
-            "fontFamily": "\"Microsoft YaHei\", \"Segoe UI\", sans-serif",
-            "fontSize": "14px",
-            "primaryColor": "#eef3f2",
-            "primaryBorderColor": "#3a6b68",
+            "fontFamily": "\"Noto Sans CJK SC\", \"Microsoft YaHei\", \"Segoe UI\", sans-serif",
+            "fontSize": "15px",
+            "primaryColor": "#eff3f2",
+            "primaryBorderColor": "#b8c4c0",
             "primaryTextColor": "#171c1b",
-            "secondaryColor": "#fafaf7",
-            "secondaryBorderColor": "#b8c4c0",
-            "tertiaryColor": "#ffffff",
+            "secondaryColor": "#e6f0ee",
+            "secondaryBorderColor": "#3a6b68",
+            "tertiaryColor": "#fafaf7",
             "tertiaryBorderColor": "#d5ddd9",
             "lineColor": "#5c6865",
             "textColor": "#171c1b",
@@ -115,6 +117,80 @@ pub fn theme_variables(theme: MermaidThemeId) -> Value {
             "clusterBorder": "#d2dad6"
         }),
     }
+}
+
+pub fn theme_postprocess_palette(theme: MermaidThemeId) -> Value {
+    match theme {
+        MermaidThemeId::ClaudeWarm => json!({
+            "accentFill": "#f7e8e1",
+            "accentStroke": "#c96a4b",
+            "lineColor": "#6d675f",
+            "backEdgeColor": "#b85a3a",
+            "labelColor": "#b05538",
+            "labelBg": "#faf9f5",
+            "textColor": "#1e1d1b"
+        }),
+        MermaidThemeId::CleanSlate => json!({
+            "accentFill": "#e6f0ee",
+            "accentStroke": "#3a6b68",
+            "lineColor": "#5c6865",
+            "backEdgeColor": "#a84b42",
+            "labelColor": "#2a5250",
+            "labelBg": "#fafaf7",
+            "textColor": "#171c1b"
+        }),
+        MermaidThemeId::FormalBlue => json!({
+            "accentFill": "#e6eef7",
+            "accentStroke": "#1f4e79",
+            "lineColor": "#5b6b7c",
+            "backEdgeColor": "#9b1c1c",
+            "labelColor": "#1f4e79",
+            "labelBg": "#ffffff",
+            "textColor": "#1a1a1a"
+        }),
+        MermaidThemeId::ModernIndigo => json!({
+            "accentFill": "#eef2ff",
+            "accentStroke": "#2563eb",
+            "lineColor": "#475569",
+            "backEdgeColor": "#dc2626",
+            "labelColor": "#1e40af",
+            "labelBg": "#ffffff",
+            "textColor": "#0f172a"
+        }),
+    }
+}
+
+pub fn theme_init_config(theme: MermaidThemeId) -> Value {
+    let vars = theme_variables(theme);
+    let pal = theme_postprocess_palette(theme);
+    let label_color = pal["labelColor"].as_str().unwrap_or("#1f4e79");
+    let text_color = pal["textColor"].as_str().unwrap_or("#1a1a1a");
+    let theme_css = format!(
+        ".edgeLabel, .edgeLabel p, .edgeLabel span, .edgeLabel .labelBkg, .edgeLabel div {{ \
+         color: {label_color} !important; font-size: 14px !important; font-weight: 500 !important; \
+         border: none !important; outline: none !important; box-shadow: none !important; }} \
+         .edgeLabel rect, .edgeLabel .background {{ \
+         stroke: none !important; stroke-width: 0 !important; opacity: 1 !important; }} \
+         .flowchart-link {{ stroke-width: 1.35px !important; stroke-linecap: round; stroke-linejoin: round; }} \
+         .node .label, .nodeLabel {{ color: {text_color}; font-weight: 400; }}"
+    );
+    json!({
+        "startOnLoad": false,
+        "theme": "base",
+        "securityLevel": "loose",
+        "themeVariables": vars,
+        "flowchart": {
+            "htmlLabels": true,
+            "useMaxWidth": false,
+            "curve": "basis",
+            "nodeSpacing": 36,
+            "rankSpacing": 28,
+            "padding": 12,
+            "diagramPadding": 12,
+            "wrappingWidth": 220
+        },
+        "themeCSS": theme_css
+    })
 }
 
 const EMBEDDED_MERMAID_GZ: &[u8] = include_bytes!("../../assets/mermaid/mermaid.min.js.gz");
@@ -315,6 +391,14 @@ impl ActiveCdpSession {
             cancel,
             init_timeout,
         )?;
+        cdp_call(
+            &mut socket,
+            &mut next_id,
+            "Emulation.setDefaultBackgroundColorOverride",
+            json!({ "color": { "r": 0, "g": 0, "b": 0, "a": 0 } }),
+            cancel,
+            init_timeout,
+        )?;
 
         let frame_tree = cdp_call(
             &mut socket,
@@ -334,7 +418,7 @@ impl ActiveCdpSession {
             })?
             .to_string();
 
-        let html = "<!doctype html><html><head><meta charset=\"utf-8\"></head><body style=\"margin:0;padding:0;background:#fff;\"><div id=\"c\"></div></body></html>";
+        let html = "<!doctype html><html style=\"background:transparent;\"><head><meta charset=\"utf-8\"></head><body style=\"margin:0;padding:0;background:transparent;\"><div id=\"c\" style=\"display:inline-block;padding:6px;background:transparent;\"></div></body></html>";
         cdp_call(
             &mut socket,
             &mut next_id,
@@ -391,17 +475,7 @@ impl ActiveCdpSession {
         }
 
         if self.theme != Some(theme) {
-            let init_cfg = json!({
-                "startOnLoad": false,
-                "theme": "base",
-                "securityLevel": "loose",
-                "themeVariables": theme_variables(theme),
-                "flowchart": {
-                    "htmlLabels": true,
-                    "useMaxWidth": false,
-                    "curve": "basis"
-                }
-            });
+            let init_cfg = theme_init_config(theme);
             cdp_eval(
                 &mut self.socket,
                 &mut self.next_id,
@@ -413,6 +487,8 @@ impl ActiveCdpSession {
             self.theme = Some(theme);
         }
 
+        let palette_json =
+            serde_json::to_string(&theme_postprocess_palette(theme)).map_err(|e| e.to_string())?;
         for block in blocks {
             if cancel.load(Ordering::Relaxed) {
                 return Err(crate::tr_format!(
@@ -427,18 +503,632 @@ impl ActiveCdpSession {
             let expr = format!(
                 r#"(async () => {{
   try {{
+    const P = {palette_json};
     const {{ svg }} = await window.mermaid.render({id_json}, {code_json});
     const host = document.getElementById('c');
     host.innerHTML = svg;
     const el = host.querySelector('svg');
     if (!el) return {{ error: 'missing svg element' }};
     el.removeAttribute('style');
+    el.style.background = 'transparent';
+    el.style.backgroundColor = 'transparent';
     if (el.viewBox && el.viewBox.baseVal && el.viewBox.baseVal.width > 0) {{
       el.setAttribute('width', el.viewBox.baseVal.width);
       el.setAttribute('height', el.viewBox.baseVal.height);
     }}
+    {{
+      const svgNs = 'http://www.w3.org/2000/svg';
+      const hasCustomStyle = (nodeEl, shape) => {{
+        const s1 = (nodeEl && nodeEl.getAttribute('style')) || '';
+        const s2 = (shape && shape.getAttribute('style')) || '';
+        return /fill\s*:|stroke\s*:/i.test(s1 + ';' + s2);
+      }};
+      const parseNodeId = (nodeEl) => {{
+        const did = nodeEl.getAttribute('data-id');
+        if (did) return did;
+        let id = nodeEl.getAttribute('id') || '';
+        const prefix = {id_json} + '-';
+        if (id.startsWith(prefix)) id = id.slice(prefix.length);
+        const m = id.match(/^flowchart-(.+)-\d+$/);
+        return m ? m[1] : id;
+      }};
+      const parseTranslate = (tr) => {{
+        const m = (tr || '').match(/translate\(\s*([-\d.eE]+)(?:[\s,]+([-\d.eE]+))?\s*\)/);
+        return m ? [parseFloat(m[1]) || 0, parseFloat(m[2]) || 0] : [0, 0];
+      }};
+      const isFlowchart = Boolean(
+        el.querySelector('g.edgePaths')
+        && el.querySelector('g.nodes')
+        && el.querySelectorAll('g.node').length > 0
+      );
+      const hasClusters = el.querySelectorAll('g.cluster').length > 0;
+
+      // Pass A: Parse nodes & basic styling
+      const nodes = new Map();
+      for (const n of el.querySelectorAll('g.node')) {{
+        const nid = parseNodeId(n);
+        if (!nid) continue;
+        const [cx, cy] = parseTranslate(n.getAttribute('transform'));
+        const rect = n.querySelector(':scope > rect.basic, :scope > rect');
+        const poly = n.querySelector(':scope > polygon');
+        const shape = rect || poly || n.querySelector(':scope > path, :scope > circle');
+        let w = 140;
+        let h = 44;
+        if (shape) {{
+          try {{
+            const bb = shape.getBBox();
+            if (bb.width > 0 && bb.height > 0) {{
+              w = bb.width;
+              h = bb.height;
+            }}
+          }} catch (_) {{}}
+        }}
+        if (rect && !hasCustomStyle(n, rect)) {{
+          const rx = rect.getAttribute('rx');
+          if (!rx || rx === '0') {{
+            rect.setAttribute('rx', '8');
+            rect.setAttribute('ry', '8');
+          }}
+          rect.setAttribute('stroke-width', '1.15');
+        }}
+        if (poly && !hasCustomStyle(n, poly)) {{
+          poly.style.fill = P.accentFill;
+          poly.style.stroke = P.accentStroke;
+          poly.style.strokeWidth = '1.2px';
+        }}
+        nodes.set(nid, {{
+          id: nid,
+          el: n,
+          rect,
+          poly,
+          isDiamond: Boolean(poly),
+          customStyle: hasCustomStyle(n, shape),
+          cx,
+          cy,
+          w,
+          h,
+          origH: h,
+        }});
+      }}
+
+      const edgePaths = Array.from(el.querySelectorAll('g.edgePaths path.flowchart-link, g.edgePath path'));
+      const edgeLabels = Array.from(el.querySelectorAll('g.edgeLabels > g.edgeLabel'));
+      const knownIds = Array.from(nodes.keys()).sort((a, b) => b.length - a.length);
+      const parseEdgeEndpoints = (rawId) => {{
+        if (!rawId) return null;
+        let body = rawId;
+        const pfx = {id_json} + '-';
+        if (body.startsWith(pfx)) body = body.slice(pfx.length);
+        body = body.replace(/^(?:L[-_])/, '').replace(/[-_]\d+$/, '');
+        for (const sep of ['_', '-']) {{
+          for (const src of knownIds) {{
+            if (!body.startsWith(src + sep)) continue;
+            const rest = body.slice(src.length + 1);
+            if (nodes.has(rest)) return [src, rest];
+          }}
+        }}
+        return null;
+      }};
+      const labelByEdgeId = new Map();
+      const labelElByEdgeId = new Map();
+      for (const lbl of edgeLabels) {{
+        const inner = lbl.querySelector('[data-id]');
+        const lid = lbl.getAttribute('data-id') || (inner ? inner.getAttribute('data-id') : '') || '';
+        if (lid) {{
+          labelByEdgeId.set(lid, (lbl.textContent || '').trim());
+          labelElByEdgeId.set(lid, lbl);
+        }}
+      }}
+      const edges = [];
+      const outgoing = new Map();
+      const incoming = new Map();
+      for (const nid of nodes.keys()) {{
+        outgoing.set(nid, []);
+        incoming.set(nid, []);
+      }}
+      edgePaths.forEach((p, idx) => {{
+        const eid = p.getAttribute('data-id') || p.getAttribute('id') || '';
+        const endpoints = parseEdgeEndpoints(eid);
+        const lblEl = labelElByEdgeId.get(eid) || edgeLabels[idx] || null;
+        const labelText = (labelByEdgeId.get(eid) || (lblEl ? (lblEl.textContent || '').trim() : '')).trim();
+        const edge = {{ pathEl: p, labelEl: lblEl, labelText, src: null, dst: null }};
+        if (endpoints) {{
+          edge.src = endpoints[0];
+          edge.dst = endpoints[1];
+          outgoing.get(edge.src).push(edge);
+          incoming.get(edge.dst).push(edge);
+        }}
+        edges.push(edge);
+      }});
+
+      const ensureMarker = (idSuffix, color) => {{
+        let defs = el.querySelector('defs');
+        if (!defs) {{
+          defs = document.createElementNS(svgNs, 'defs');
+          el.insertBefore(defs, el.firstChild);
+        }}
+        const mid = `ps-claude-arrow-${{idSuffix}}-${{{id_json}}}`;
+        if (!el.querySelector('#' + CSS.escape(mid))) {{
+          const marker = document.createElementNS(svgNs, 'marker');
+          marker.setAttribute('id', mid);
+          marker.setAttribute('viewBox', '0 0 10 10');
+          marker.setAttribute('refX', '8');
+          marker.setAttribute('refY', '4.5');
+          marker.setAttribute('markerUnits', 'userSpaceOnUse');
+          marker.setAttribute('markerWidth', '8.5');
+          marker.setAttribute('markerHeight', '8.5');
+          marker.setAttribute('orient', 'auto');
+          const arrow = document.createElementNS(svgNs, 'path');
+          arrow.setAttribute('d', 'M 0 1 L 8.5 4.5 L 0 8 z');
+          arrow.setAttribute('fill', color);
+          arrow.setAttribute('stroke', color);
+          marker.appendChild(arrow);
+          defs.appendChild(marker);
+        }}
+        return mid;
+      }};
+
+      const rejectRe = /(退回|驳回|打回|失败|拒绝|reject|retry|back)/i;
+      const passRe = /^(是|通过|完成|结束|关闭|成功|yes|done|pass|ok)$/i;
+      const termTextRe = /(关闭|结束|完成|done|close|finish)/i;
+
+      // Positive terminal / sink node highlight
+      const sinks = Array.from(nodes.values()).filter((nd) => {{
+        const out = outgoing.get(nd.id) || [];
+        const inc = incoming.get(nd.id) || [];
+        return out.length === 0 && inc.length > 0;
+      }});
+      for (const nd of sinks) {{
+        if (!nd.rect || nd.customStyle) continue;
+        const inc = incoming.get(nd.id) || [];
+        const nodeText = (nd.el.textContent || '').trim();
+        const highlight = sinks.length === 1
+          || inc.some((e) => passRe.test(e.labelText))
+          || termTextRe.test(nodeText);
+        if (highlight) {{
+          nd.rect.style.fill = P.accentFill;
+          nd.rect.style.stroke = P.accentStroke;
+          nd.rect.style.strokeWidth = '1.15px';
+        }}
+      }}
+
+      // Pass B & C: Clean orthogonal column alignment + port-to-port re-routing
+      const parsedEdges = edges.filter((e) => e.src && e.dst);
+      let horizVotes = 0;
+      let vertVotes = 0;
+      for (const e of parsedEdges) {{
+        const s = nodes.get(e.src);
+        const d = nodes.get(e.dst);
+        const dx = Math.abs(d.cx - s.cx);
+        const dy = Math.abs(d.cy - s.cy);
+        if (dx > dy * 1.15) horizVotes++;
+        else vertVotes++;
+      }}
+      const isHorizontal = horizVotes > vertVotes;
+
+      if (isFlowchart && !hasClusters && parsedEdges.length > 0 && parsedEdges.length === edges.length) {{
+        if (!isHorizontal) {{
+          // Snap nearly vertical chains onto exact column X so forward arrows never jog
+          for (let pass = 0; pass < 3; pass++) {{
+            for (const e of parsedEdges) {{
+              const s = nodes.get(e.src);
+              const d = nodes.get(e.dst);
+              if (s.cy >= d.cy - 4) continue;
+              const sOut = (outgoing.get(s.id) || []).filter((x) => nodes.get(x.dst).cy > s.cy);
+              const dInc = (incoming.get(d.id) || []).filter((x) => nodes.get(x.src).cy < d.cy);
+              if (sOut.length === 1 && dInc.length === 1 && Math.abs(s.cx - d.cx) < 52 && !s.isDiamond && !d.isDiamond) {{
+                const midX = (s.cx + d.cx) / 2;
+                s.cx = midX;
+                d.cx = midX;
+              }}
+            }}
+          }}
+
+          // Align columns & harmonize rect node widths within each column
+          const rectNodes = Array.from(nodes.values()).filter((nd) => nd.rect && !nd.isDiamond);
+          const cols = [];
+          for (const nd of rectNodes.slice().sort((a, b) => a.cx - b.cx)) {{
+            let col = cols.find((c) => Math.abs(c.cx - nd.cx) < 42);
+            if (!col) {{
+              col = {{ cx: nd.cx, nodes: [] }};
+              cols.push(col);
+            }}
+            col.nodes.push(nd);
+            col.cx = col.nodes.reduce((acc, x) => acc + x.cx, 0) / col.nodes.length;
+          }}
+          for (const col of cols) {{
+            const maxW = Math.max(186, ...col.nodes.map((x) => x.w));
+            for (const nd of col.nodes) {{
+              nd.cx = col.cx;
+              nd.w = maxW;
+              nd.rect.setAttribute('x', (-maxW / 2).toFixed(1));
+              nd.rect.setAttribute('width', maxW.toFixed(1));
+              nd.el.setAttribute('transform', `translate(${{nd.cx.toFixed(1)}}, ${{nd.cy.toFixed(1)}})`);
+            }}
+          }}
+          // If only 2 main parallel columns plus a center spine/diamond, ensure symmetry around center spine
+          const diamonds = Array.from(nodes.values()).filter((nd) => nd.isDiamond);
+          if (diamonds.length === 1 && cols.length === 3) {{
+            const sortedCols = cols.slice().sort((a, b) => a.cx - b.cx);
+            const leftCol = sortedCols[0];
+            const midCol = sortedCols[1];
+            const rightCol = sortedCols[2];
+            const diam = diamonds[0];
+            if (Math.abs(midCol.cx - diam.cx) < 35) {{
+              const axisX = (midCol.cx + diam.cx) / 2;
+              const offset = Math.max(
+                Math.abs(axisX - leftCol.cx),
+                Math.abs(rightCol.cx - axisX),
+                leftCol.nodes[0].w / 2 + 44,
+                rightCol.nodes[0].w / 2 + 44
+              );
+              const targetW = Math.max(leftCol.nodes[0].w, rightCol.nodes[0].w);
+              diam.cx = axisX;
+              for (const nd of midCol.nodes) {{
+                nd.cx = axisX;
+                nd.w = Math.max(nd.w, targetW * 0.94);
+                nd.rect.setAttribute('x', (-nd.w / 2).toFixed(1));
+                nd.rect.setAttribute('width', nd.w.toFixed(1));
+                nd.el.setAttribute('transform', `translate(${{nd.cx.toFixed(1)}}, ${{nd.cy.toFixed(1)}})`);
+              }}
+              for (const nd of leftCol.nodes) {{
+                nd.cx = axisX - offset;
+                nd.w = targetW;
+                nd.rect.setAttribute('x', (-targetW / 2).toFixed(1));
+                nd.rect.setAttribute('width', targetW.toFixed(1));
+                nd.el.setAttribute('transform', `translate(${{nd.cx.toFixed(1)}}, ${{nd.cy.toFixed(1)}})`);
+              }}
+              for (const nd of rightCol.nodes) {{
+                nd.cx = axisX + offset;
+                nd.w = targetW;
+                nd.rect.setAttribute('x', (-targetW / 2).toFixed(1));
+                nd.rect.setAttribute('width', targetW.toFixed(1));
+                nd.el.setAttribute('transform', `translate(${{nd.cx.toFixed(1)}}, ${{nd.cy.toFixed(1)}})`);
+              }}
+            }}
+          }}
+
+          // Reshape diamonds into wide sleek editorial diamonds & close excessive vertical gap below
+          for (const nd of diamonds) {{
+            const lbl = nd.el.querySelector('g.label');
+            let lw = 140;
+            let lh = 22;
+            if (lbl) {{
+              try {{
+                const lbb = lbl.getBBox();
+                if (lbb.width > 0) lw = lbb.width;
+                if (lbb.height > 0) lh = lbb.height;
+              }} catch (_) {{}}
+            }}
+            const halfW = Math.max(lw / 2 + 44, 118);
+            const halfH = Math.max(lh / 2 + 22, 42);
+            const deltaY = Math.max(0, nd.origH / 2 - halfH);
+            nd.poly.removeAttribute('transform');
+            nd.poly.setAttribute(
+              'points',
+              `0,${{(-halfH).toFixed(1)}} ${{halfW.toFixed(1)}},0 0,${{halfH.toFixed(1)}} ${{-halfW.toFixed(1)}},0`
+            );
+            nd.w = halfW * 2;
+            nd.h = halfH * 2;
+            if (deltaY > 4) {{
+              nd.cy -= deltaY * 0.45;
+              for (const other of nodes.values()) {{
+                if (other.id !== nd.id && other.cy > nd.cy + 10) {{
+                  other.cy -= deltaY * 1.15;
+                  other.el.setAttribute('transform', `translate(${{other.cx.toFixed(1)}}, ${{other.cy.toFixed(1)}})`);
+                }}
+              }}
+            }}
+            nd.el.setAttribute('transform', `translate(${{nd.cx.toFixed(1)}}, ${{nd.cy.toFixed(1)}})`);
+          }}
+
+          // Re-route edges cleanly using node ports
+          const stdMarker = ensureMarker('std', P.lineColor);
+          const accMarker = ensureMarker('acc', P.backEdgeColor);
+          const allX = Array.from(nodes.values()).map((nd) => nd.cx);
+          const diagramMidX = (Math.min(...allX) + Math.max(...allX)) / 2;
+
+          const downBySrc = new Map();
+          for (const e of parsedEdges) {{
+            const s = nodes.get(e.src);
+            const d = nodes.get(e.dst);
+            if (s.cy <= d.cy + 4) {{
+              if (!downBySrc.has(e.src)) downBySrc.set(e.src, []);
+              downBySrc.get(e.src).push(e);
+            }}
+          }}
+
+          let leftLoopLane = 0;
+          let rightLoopLane = 0;
+          const cleanEdgeLabel = (lblEl, transparentBg) => {{
+            if (!lblEl) return;
+            for (const r of lblEl.querySelectorAll('rect')) {{
+              r.setAttribute('stroke', 'none');
+              r.style.stroke = 'none';
+              r.style.strokeWidth = '0';
+              if (transparentBg) {{
+                r.setAttribute('fill', 'none');
+                r.style.fill = 'none';
+              }} else {{
+                r.setAttribute('fill', P.labelBg);
+                r.style.fill = P.labelBg;
+              }}
+            }}
+            for (const hEl of lblEl.querySelectorAll('span, div, p, .labelBkg')) {{
+              hEl.style.border = 'none';
+              hEl.style.outline = 'none';
+              hEl.style.boxShadow = 'none';
+              hEl.style.padding = '0';
+              hEl.style.backgroundColor = transparentBg ? 'transparent' : P.labelBg;
+            }}
+            if (!transparentBg) {{
+              const fo = lblEl.querySelector('foreignObject');
+              const innerG = lblEl.querySelector('g.label');
+              if (fo && innerG) {{
+                const fw = parseFloat(fo.getAttribute('width') || '0');
+                const fh = parseFloat(fo.getAttribute('height') || '0');
+                if (fw > 0 && fh > 0) {{
+                  const ew = fw + 8;
+                  const eh = fh + 4;
+                  fo.setAttribute('width', ew.toFixed(1));
+                  fo.setAttribute('height', eh.toFixed(1));
+                  innerG.setAttribute('transform', `translate(${{(-ew / 2).toFixed(1)}}, ${{(-eh / 2).toFixed(1)}})`);
+                  const bkg = fo.querySelector('.labelBkg');
+                  if (bkg) bkg.style.padding = '2px 4px';
+                }}
+              }}
+            }}
+          }};
+          const placeLabel = (lblEl, x, y, onLine) => {{
+            if (!lblEl) return;
+            lblEl.setAttribute('transform', `translate(${{x.toFixed(1)}}, ${{y.toFixed(1)}})`);
+            cleanEdgeLabel(lblEl, !onLine);
+          }};
+
+          for (const e of parsedEdges) {{
+            const s = nodes.get(e.src);
+            const d = nodes.get(e.dst);
+            const sLeft = s.cx - s.w / 2;
+            const sRight = s.cx + s.w / 2;
+            const sBottom = s.cy + s.h / 2;
+            const dLeft = d.cx - d.w / 2;
+            const dRight = d.cx + d.w / 2;
+            const dTop = d.cy - d.h / 2;
+
+            const isUpward = s.cy > d.cy + 4;
+            const isAccent = isUpward || rejectRe.test(e.labelText);
+            let pts = [];
+            let lx = (s.cx + d.cx) / 2;
+            let ly = (s.cy + d.cy) / 2;
+            let onLine = true;
+
+            if (isUpward) {{
+              const onLeft = s.cx <= diagramMidX;
+              const lane = onLeft ? leftLoopLane++ : rightLoopLane++;
+              const gutter = onLeft
+                ? Math.min(sLeft, dLeft) - 28 - lane * 24
+                : Math.max(sRight, dRight) + 28 + lane * 24;
+              const sx = onLeft ? sLeft : sRight;
+              const dx = onLeft ? dLeft - 2 : dRight + 2;
+              pts = [
+                [sx, s.cy],
+                [gutter, s.cy],
+                [gutter, d.cy],
+                [dx, d.cy],
+              ];
+              lx = gutter;
+              ly = (s.cy + d.cy) / 2;
+              onLine = true;
+            }} else if (d.isDiamond && Math.abs(s.cx - d.cx) > 24) {{
+              const fromLeft = s.cx < d.cx;
+              const tipX = fromLeft ? dLeft - 2 : dRight + 2;
+              pts = [
+                [s.cx, sBottom],
+                [s.cx, d.cy],
+                [tipX, d.cy],
+              ];
+              lx = s.cx + (fromLeft ? 22 : -22);
+              ly = sBottom + (d.cy - sBottom) * 0.52;
+              onLine = false;
+            }} else {{
+              const siblings = downBySrc.get(e.src) || [e];
+              if (siblings.length === 1 && Math.abs(s.cx - d.cx) <= 6) {{
+                pts = [
+                  [s.cx, sBottom],
+                  [s.cx, dTop - 2],
+                ];
+                lx = s.cx;
+                ly = (sBottom + dTop) / 2;
+                onLine = true;
+              }} else if (siblings.length >= 2) {{
+                const minChildTop = Math.min(...siblings.map((x) => {{
+                  const cd = nodes.get(x.dst);
+                  return cd.cy - cd.h / 2;
+                }}));
+                const forkY = sBottom + Math.max(14, (minChildTop - sBottom) * 0.44);
+                pts = [
+                  [s.cx, sBottom],
+                  [s.cx, forkY],
+                  [d.cx, forkY],
+                  [d.cx, dTop - 2],
+                ];
+                lx = d.cx + (d.cx <= s.cx ? 14 : -14);
+                ly = forkY + (dTop - forkY) * 0.48;
+                onLine = false;
+              }} else {{
+                const midY = (sBottom + dTop) / 2;
+                pts = [
+                  [s.cx, sBottom],
+                  [s.cx, midY],
+                  [d.cx, midY],
+                  [d.cx, dTop - 2],
+                ];
+                lx = (s.cx + d.cx) / 2;
+                ly = midY;
+                onLine = true;
+              }}
+            }}
+
+            const dStr = pts
+              .map((pt, i) => `${{i === 0 ? 'M' : 'L'}} ${{pt[0].toFixed(1)}} ${{pt[1].toFixed(1)}}`)
+              .join(' ');
+            e.pathEl.setAttribute('d', dStr);
+            if (!/stroke\s*:/i.test(e.pathEl.getAttribute('style') || '')) {{
+              if (isAccent) {{
+                e.pathEl.style.stroke = P.backEdgeColor;
+                e.pathEl.setAttribute('marker-end', `url(#${{accMarker}})`);
+              }} else {{
+                e.pathEl.style.stroke = P.lineColor;
+                e.pathEl.setAttribute('marker-end', `url(#${{stdMarker}})`);
+              }}
+            }}
+            if (e.labelText) {{
+              placeLabel(e.labelEl, lx, ly, onLine);
+            }}
+          }}
+        }} else {{
+          // Clean horizontal orthogonal routing for LR/RL flowcharts
+          const stdMarker = ensureMarker('std', P.lineColor);
+          const accMarker = ensureMarker('acc', P.backEdgeColor);
+          const rightBySrc = new Map();
+          for (const e of parsedEdges) {{
+            const s = nodes.get(e.src);
+            const d = nodes.get(e.dst);
+            if (s.cx <= d.cx + 4) {{
+              if (!rightBySrc.has(e.src)) rightBySrc.set(e.src, []);
+              rightBySrc.get(e.src).push(e);
+            }}
+          }}
+          const placeLabel = (lblEl, x, y) => {{
+            if (!lblEl) return;
+            lblEl.setAttribute('transform', `translate(${{x.toFixed(1)}}, ${{y.toFixed(1)}})`);
+            for (const r of lblEl.querySelectorAll('rect')) {{
+              r.setAttribute('stroke', 'none');
+              r.style.stroke = 'none';
+              r.style.strokeWidth = '0';
+              r.setAttribute('fill', P.labelBg);
+              r.style.fill = P.labelBg;
+            }}
+            for (const hEl of lblEl.querySelectorAll('span, div, p, .labelBkg')) {{
+              hEl.style.border = 'none';
+              hEl.style.outline = 'none';
+              hEl.style.boxShadow = 'none';
+              hEl.style.padding = '0';
+              hEl.style.backgroundColor = P.labelBg;
+            }}
+          }};
+          for (const e of parsedEdges) {{
+            const s = nodes.get(e.src);
+            const d = nodes.get(e.dst);
+            const sRight = s.cx + s.w / 2;
+            const dLeft = d.cx - d.w / 2;
+            const isBackward = s.cx > d.cx + 4;
+            const isAccent = isBackward || rejectRe.test(e.labelText);
+            let pts = [];
+            let lx = (s.cx + d.cx) / 2;
+            let ly = (s.cy + d.cy) / 2;
+            if (isBackward) {{
+              const topY = Math.min(s.cy - s.h / 2, d.cy - d.h / 2) - 30;
+              pts = [
+                [s.cx, s.cy - s.h / 2],
+                [s.cx, topY],
+                [d.cx, topY],
+                [d.cx, d.cy - d.h / 2 - 2],
+              ];
+              lx = (s.cx + d.cx) / 2;
+              ly = topY;
+            }} else if (Math.abs(s.cy - d.cy) <= 6) {{
+              pts = [
+                [sRight, s.cy],
+                [dLeft - 2, d.cy],
+              ];
+              lx = (sRight + dLeft) / 2;
+              ly = s.cy;
+            }} else {{
+              const siblings = rightBySrc.get(e.src) || [e];
+              const targetMinLeft = Math.min(...siblings.map((x) => {{
+                const cd = nodes.get(x.dst);
+                return cd.cx - cd.w / 2;
+              }}));
+              const midX = siblings.length >= 2
+                ? sRight + Math.max(16, (targetMinLeft - sRight) * 0.45)
+                : (sRight + dLeft) / 2;
+              pts = [
+                [sRight, s.cy],
+                [midX, s.cy],
+                [midX, d.cy],
+                [dLeft - 2, d.cy],
+              ];
+              lx = midX + (dLeft - midX) * 0.48;
+              ly = d.cy;
+            }}
+            const dStr = pts
+              .map((pt, i) => `${{i === 0 ? 'M' : 'L'}} ${{pt[0].toFixed(1)}} ${{pt[1].toFixed(1)}}`)
+              .join(' ');
+            e.pathEl.setAttribute('d', dStr);
+            if (!/stroke\s*:/i.test(e.pathEl.getAttribute('style') || '')) {{
+              if (isAccent) {{
+                e.pathEl.style.stroke = P.backEdgeColor;
+                e.pathEl.setAttribute('marker-end', `url(#${{accMarker}})`);
+              }} else {{
+                e.pathEl.style.stroke = P.lineColor;
+                e.pathEl.setAttribute('marker-end', `url(#${{stdMarker}})`);
+              }}
+            }}
+            if (e.labelText) {{
+              placeLabel(e.labelEl, lx, ly);
+            }}
+          }}
+        }}
+
+        // Pass D: Recompute tight SVG viewBox so outer loops & reshaped nodes never clip
+        try {{
+          const pad = 16;
+          const bb = el.getBBox();
+          if (bb.width > 0 && bb.height > 0) {{
+            const vx = bb.x - pad;
+            const vy = bb.y - pad;
+            const vw = bb.width + pad * 2;
+            const vh = bb.height + pad * 2;
+            el.setAttribute('viewBox', `${{vx.toFixed(1)}} ${{vy.toFixed(1)}} ${{vw.toFixed(1)}} ${{vh.toFixed(1)}}`);
+            el.setAttribute('width', Math.ceil(vw).toString());
+            el.setAttribute('height', Math.ceil(vh).toString());
+          }}
+        }} catch (_) {{}}
+      }} else {{
+        // Fallback for non-flowchart or subgraph diagrams: tint loopback edges & strip label borders
+        const accMarker = ensureMarker('acc', P.backEdgeColor);
+        for (const e of edges) {{
+          if (e.labelEl) {{
+            for (const r of e.labelEl.querySelectorAll('rect')) {{
+              r.setAttribute('stroke', 'none');
+              r.style.stroke = 'none';
+              r.style.strokeWidth = '0';
+              r.setAttribute('fill', P.labelBg);
+              r.style.fill = P.labelBg;
+            }}
+            for (const hEl of e.labelEl.querySelectorAll('span, div, p, .labelBkg')) {{
+              hEl.style.border = 'none';
+              hEl.style.outline = 'none';
+              hEl.style.boxShadow = 'none';
+              hEl.style.backgroundColor = P.labelBg;
+            }}
+          }}
+          let isLoopback = rejectRe.test(e.labelText);
+          if (e.src && e.dst) {{
+            const s = nodes.get(e.src);
+            const d = nodes.get(e.dst);
+            if (s && d && s.cy > d.cy + 8) isLoopback = true;
+          }}
+          if (isLoopback && !/stroke\s*:/i.test(e.pathEl.getAttribute('style') || '')) {{
+            e.pathEl.style.stroke = P.backEdgeColor;
+            e.pathEl.setAttribute('marker-end', `url(#${{accMarker}})`);
+          }}
+        }}
+      }}
+    }}
     await document.fonts.ready;
-    const box = el.getBoundingClientRect();
+    const box = host.getBoundingClientRect();
     return {{
       width: Math.max(1, Math.ceil(box.width)),
       height: Math.max(1, Math.ceil(box.height))
@@ -483,6 +1173,7 @@ impl ActiveCdpSession {
                 "Page.captureScreenshot",
                 json!({
                     "format": "png",
+                    "omitBackground": true,
                     "clip": {
                         "x": 0,
                         "y": 0,
@@ -909,8 +1600,10 @@ mod tests {
 
     #[test]
     fn computes_print_width_by_aspect_ratio() {
-        assert_eq!(print_width_percent(531, 1004), 62);
-        assert_eq!(print_width_percent(500, 450), 78);
+        assert_eq!(print_width_percent(531, 1004), 72);
+        assert_eq!(print_width_percent(500, 750), 86);
+        assert_eq!(print_width_percent(500, 650), 94);
+        assert_eq!(print_width_percent(500, 550), 100);
         assert_eq!(print_width_percent(1304, 432), 100);
         assert_eq!(print_width_percent(0, 100), 100);
     }
@@ -927,6 +1620,34 @@ mod tests {
         let script = load_mermaid_script().unwrap();
         assert!(script.len() > 100_000);
         assert!(script.contains("mermaid"));
+    }
+
+    #[test]
+    fn claude_warm_mermaid_theme_uses_orthogonal_curves_and_warm_palette() {
+        let vars = theme_variables(MermaidThemeId::ClaudeWarm);
+        assert_eq!(vars["primaryColor"], "#f2efe7");
+        assert_eq!(vars["primaryBorderColor"], "#c5beb3");
+        assert_eq!(vars["secondaryColor"], "#f7e8e1");
+        assert_eq!(vars["secondaryBorderColor"], "#c96a4b");
+        assert_eq!(vars["edgeLabelBackground"], "#faf9f5");
+
+        let cfg = theme_init_config(MermaidThemeId::ClaudeWarm);
+        assert_eq!(cfg["flowchart"]["curve"], "basis");
+        assert!(
+            cfg["themeCSS"]
+                .as_str()
+                .is_some_and(|css| css.contains("#b05538"))
+        );
+
+        let slate = theme_postprocess_palette(MermaidThemeId::CleanSlate);
+        assert_eq!(slate["accentStroke"], "#3a6b68");
+        assert_eq!(slate["labelBg"], "#fafaf7");
+        let formal = theme_init_config(MermaidThemeId::FormalBlue);
+        assert!(
+            formal["themeCSS"]
+                .as_str()
+                .is_some_and(|css| css.contains("#1f4e79"))
+        );
     }
 
     #[test]
